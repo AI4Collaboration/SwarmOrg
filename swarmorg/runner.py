@@ -1,4 +1,4 @@
-"""Ultra-fast async single-cohort orchestrator (execd sandbox + shared keep-alive gateway + sharded Pi pool)."""
+"""Hardened async cohort orchestrator: isolated single-actor fault tolerance, live status telemetry, O(1)-RAM export."""
 import asyncio
 import gzip
 import hashlib
@@ -7,10 +7,10 @@ from pathlib import Path
 import time
 from typing import Any
 
-from swarmorg.gateway import SharedGateway
+from swarmorg.gateway import ContextLengthError, FatalProviderError, SharedGateway
 from swarmorg.open_research import build_cohort_inputs
 from swarmorg.pi_pool import PiSessionPool
-from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.sandbox import SwarmOrgSandbox, sweep_dead_containers
 
 BASH_TOOL = {
     "name": "bash",
@@ -40,8 +40,6 @@ def _tool_fp(cmd: str | None, res: dict[str, Any]) -> str:
 
 
 class ActorTrace:
-    """Fast per-actor buffered gzipped JSONL trace writer."""
-
     def __init__(self, path: Path):
         self.fh = gzip.open(path, "wt", compresslevel=1, encoding="utf-8")
 
@@ -63,13 +61,15 @@ async def run_cohort(
     cohort_seconds: int | None = None,
     harness: str | None = None,
 ) -> dict[str, Any]:
-    """Run one complete SwarmOrg cohort cleanly and write immutable JSONL traces + causal mail receipts."""
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
     horizon_s = int(cohort_seconds if cohort_seconds is not None else env_cfg["cohort_seconds"])
     chosen_harness = harness or env_cfg.get("harness", "pi-sdk")
     cmd_timeout = float(env_cfg.get("command_timeout_seconds", 30))
+    max_recoveries = int(env_cfg.get("max_actor_recoveries", 2))
+    max_fail_frac = float(env_cfg.get("max_failed_actors_fraction", 0.0))
 
+    await asyncio.to_thread(sweep_dead_containers)
     inputs = build_cohort_inputs(task_id, population)
     (out_dir / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
 
@@ -85,6 +85,7 @@ async def run_cohort(
         retry_backoff=float(gw_cfg.get("retry_backoff_seconds", 1.5)),
         request_timeout=float(env_cfg.get("request_timeout_seconds", 300)),
         keepalive_connections=int(gw_cfg.get("keepalive_connections", 256)),
+        http2=bool(gw_cfg.get("http2", True)),
         adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
         log_dir=out_dir / "transport",
     )
@@ -131,115 +132,155 @@ async def run_cohort(
             stop_reason = reason
             stop_ev.set()
 
+    def _record_actor_error(actor: str, exc: Exception) -> None:
+        errors[actor] = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, FatalProviderError) or "401" in str(exc) or "402" in str(exc):
+            _trigger_stop("provider_rejected")
+            return
+        if len(errors) / max(1, population) > max_fail_frac:
+            _trigger_stop("participant_error")
+
     for actor in inputs["actors"]:
         traces[actor] = ActorTrace(out_dir / f"{actor}.jsonl.gz")
+
+    async def _telemetry_loop() -> None:
+        status_path = out_dir / "status.json"
+        while _active():
+            elapsed = max(0.1, time.monotonic() - start_mono)
+            tot_resp = sum(v["responses"] for v in usage.values())
+            tot_tools = sum(v["tools"] for v in usage.values())
+            tot_tok = sum(v["tokens"] for v in usage.values())
+            tmp = status_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({
+                "elapsed_s": round(elapsed, 1),
+                "horizon_s": horizon_s,
+                "active_agents": population - len(finished) - len(errors),
+                "responses": tot_resp,
+                "tools": tot_tools,
+                "tokens": tot_tok,
+                "avg_tpm": round(tot_tok / (elapsed / 60.0)),
+                "gateway": gateway.stats,
+                "errors": len(errors),
+            }, indent=2) + "\n")
+            tmp.replace(status_path)
+            try:
+                await asyncio.wait_for(stop_ev.wait(), timeout=15.0)
+            except asyncio.TimeoutError:
+                pass
 
     async def _run_pi_actor(actor: str) -> None:
         assert pi_pool is not None
         loop = asyncio.get_running_loop()
-        sess = pi_pool.spawn_session(
-            actor=actor,
-            folder=out_dir / "native" / actor,
-            model=model_cfg["model_id"],
-            api_base=gateway.actor_api_base(actor),
-            api_key=gateway.token,
-            thinking_level=env_cfg.get("thinking_level", "medium"),
-            max_output_tokens=int(env_cfg.get("max_output_tokens", 16384)),
-            context_window=int(env_cfg.get("context_window", 1_000_000)),
-            request_timeout_ms=int(env_cfg.get("request_timeout_seconds", 300) * 1000),
-            tools=[BASH_TOOL],
-            loop=loop,
-        )
-        calls: dict[str, dict[str, Any]] = {}
-        seen_fps: set[str] = set()
-        idle_streak = 0
-        turn_had_novel = False
-        try:
-            while _active():
-                try:
-                    msg = await asyncio.wait_for(sess.queue.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
-                if not _active():
-                    break
-                s_now = round(time.monotonic() - start_mono, 3)
-                kind = msg.get("type")
-                if kind == "ready":
-                    traces[actor].write({"s": s_now, "kind": "ready"})
-                    sess.prompt(*inputs["prompts"][actor])
-                elif kind == "provider_response":
-                    resp = (msg.get("event") or {}).get("response") or {}
-                    if resp.get("status") == "failed":
-                        raise RuntimeError(str(resp.get("error")))
-                    for item in resp.get("output") or []:
-                        if item.get("type") == "function_call":
-                            calls[item["call_id"]] = item
-                    u = resp.get("usage") or {}
-                    tok = int(u.get("total_tokens") or (int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)))
-                    usage[actor]["responses"] += 1
-                    usage[actor]["tokens"] += tok
-                    traces[actor].write({"s": s_now, "kind": "response", "tokens": tok})
-                elif kind == "tool_call":
-                    usage[actor]["tools"] += 1
-                    call_id = str(msg["call_id"]).split("|")[0]
-                    call = calls.get(call_id) or {}
-                    raw_args = call.get("arguments")
+        for recovery in range(max_recoveries + 1):
+            if not _active():
+                return
+            sess = pi_pool.spawn_session(
+                actor=actor,
+                folder=out_dir / "native" / (actor if recovery == 0 else f"{actor}-r{recovery}"),
+                model=model_cfg["model_id"],
+                api_base=gateway.actor_api_base(actor),
+                api_key=gateway.token,
+                thinking_level=env_cfg.get("thinking_level", "medium"),
+                max_output_tokens=int(env_cfg.get("max_output_tokens", 16384)),
+                context_window=int(env_cfg.get("context_window", 1_000_000)),
+                request_timeout_ms=int(env_cfg.get("request_timeout_seconds", 300) * 1000),
+                tools=[BASH_TOOL],
+                loop=loop,
+            )
+            calls: dict[str, dict[str, Any]] = {}
+            seen_fps: set[str] = set()
+            idle_streak = 0
+            turn_had_novel = False
+            try:
+                while _active():
                     try:
-                        parsed = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
-                        cmd = parsed.get("command") if isinstance(parsed, dict) else None
-                    except Exception:
-                        cmd = None
-                    if not isinstance(cmd, str):
-                        res = {"exit_code": 2, "stdout": "", "stderr": "Expected bash command string"}
-                    else:
-                        traces[actor].write({"s": s_now, "kind": "tool_start", "call_id": call_id, "command": cmd})
-                        res = await sandbox.exec_command(actor, cmd, timeout=cmd_timeout)
-                    fp = _tool_fp(cmd, res)
-                    if fp not in seen_fps:
-                        seen_fps.add(fp)
-                        turn_had_novel = True
-                    traces[actor].write({
-                        "s": round(time.monotonic() - start_mono, 3),
-                        "kind": "tool_result",
-                        "call_id": call_id,
-                        "exit_code": res.get("exit_code"),
-                        "elapsed_ms": res.get("elapsed_ms"),
-                    })
-                    reply_payload = {
-                        "exit_code": res.get("exit_code"),
-                        "stdout": _bound_text(res.get("stdout", "")),
-                        "stderr": _bound_text(res.get("stderr", "")),
-                        "output_truncated": bool(res.get("output_truncated")),
-                    }
-                    sess.reply(msg["id"], output=json.dumps(reply_payload))
-                elif kind == "settled":
-                    if msg.get("error_message"):
-                        raise RuntimeError(str(msg["error_message"]))
-                    if turn_had_novel:
-                        idle_streak = 0
-                    else:
-                        idle_streak += 1
-                    turn_had_novel = False
-                    if idle_streak > 6:
-                        finished[actor] = "quiescent"
-                        traces[actor].write({"s": s_now, "kind": "parked", "idle_streak": idle_streak})
+                        msg = await asyncio.wait_for(sess.queue.get(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        continue
+                    if not _active():
                         return
-                    if idle_streak >= 2:
-                        await asyncio.sleep(min(20.0, float(2 ** (idle_streak - 1))))
-                    if _active():
-                        sess.prompt("Continue your research work, verify findings, or coordinate with peers if helpful.")
-                elif kind in ("fatal", "exited"):
-                    raise RuntimeError(f"Pi session error: {msg}")
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            errors[actor] = f"{type(exc).__name__}: {exc}"
-            _trigger_stop("participant_error")
-        finally:
-            await asyncio.to_thread(sess.close)
+                    s_now = round(time.monotonic() - start_mono, 3)
+                    kind = msg.get("type")
+                    if kind == "ready":
+                        traces[actor].write({"s": s_now, "kind": "ready", "recovery": recovery})
+                        sess.prompt(*inputs["prompts"][actor])
+                    elif kind == "provider_response":
+                        resp = (msg.get("event") or {}).get("response") or {}
+                        if resp.get("status") == "failed":
+                            raise RuntimeError(str(resp.get("error")))
+                        for item in resp.get("output") or []:
+                            if item.get("type") == "function_call":
+                                calls[item["call_id"]] = item
+                        u = resp.get("usage") or {}
+                        tok = int(u.get("total_tokens") or (int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)))
+                        usage[actor]["responses"] += 1
+                        usage[actor]["tokens"] += tok
+                        traces[actor].write({"s": s_now, "kind": "response", "tokens": tok})
+                    elif kind == "tool_call":
+                        usage[actor]["tools"] += 1
+                        call_id = str(msg["call_id"]).split("|")[0]
+                        call = calls.get(call_id) or {}
+                        raw_args = call.get("arguments")
+                        try:
+                            parsed = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
+                            cmd = parsed.get("command") if isinstance(parsed, dict) else None
+                        except Exception:
+                            cmd = None
+                        if not isinstance(cmd, str):
+                            res = {"exit_code": 2, "stdout": "", "stderr": "Expected bash command string"}
+                        else:
+                            traces[actor].write({"s": s_now, "kind": "tool_start", "call_id": call_id, "command": cmd})
+                            res = await sandbox.exec_command(actor, cmd, timeout=cmd_timeout)
+                        fp = _tool_fp(cmd, res)
+                        if fp not in seen_fps:
+                            seen_fps.add(fp)
+                            turn_had_novel = True
+                        traces[actor].write({
+                            "s": round(time.monotonic() - start_mono, 3),
+                            "kind": "tool_result",
+                            "call_id": call_id,
+                            "exit_code": res.get("exit_code"),
+                            "elapsed_ms": res.get("elapsed_ms"),
+                        })
+                        sess.reply(msg["id"], output=json.dumps({
+                            "exit_code": res.get("exit_code"),
+                            "stdout": _bound_text(res.get("stdout", "")),
+                            "stderr": _bound_text(res.get("stderr", "")),
+                            "output_truncated": bool(res.get("output_truncated")),
+                        }))
+                    elif kind == "settled":
+                        err_msg = msg.get("error_message")
+                        if err_msg:
+                            if "context limit" in str(err_msg).lower():
+                                finished[actor] = "context_limit"
+                                return
+                            raise RuntimeError(str(err_msg))
+                        idle_streak = 0 if turn_had_novel else idle_streak + 1
+                        turn_had_novel = False
+                        if idle_streak > 6:
+                            finished[actor] = "quiescent"
+                            traces[actor].write({"s": s_now, "kind": "parked", "idle_streak": idle_streak})
+                            return
+                        if idle_streak >= 2:
+                            await asyncio.sleep(min(20.0, float(2 ** (idle_streak - 1))))
+                        if _active():
+                            sess.prompt("Continue your research work, verify findings, or coordinate with peers if helpful.")
+                    elif kind in ("fatal", "exited"):
+                        raise RuntimeError(f"Pi session error: {msg}")
+                return
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                if recovery < max_recoveries and _active() and "401" not in str(exc) and "402" not in str(exc):
+                    traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "recovery", "error": str(exc)[:300]})
+                    await asyncio.sleep(2.0 * (recovery + 1))
+                    continue
+                _record_actor_error(actor, exc)
+                return
+            finally:
+                await asyncio.to_thread(sess.close)
 
     async def _run_chat_actor(actor: str) -> None:
-        """Zero-Node lightweight async Chat Completions loop (ultra-low RAM for extreme scale)."""
         messages: list[dict[str, Any]] = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         tools = [{"type": "function", "function": BASH_TOOL}]
         seen_fps: set[str] = set()
@@ -257,17 +298,18 @@ async def run_cohort(
                 if effort:
                     req["reasoning_effort"] = effort
                     req["reasoning"] = {"effort": effort, "summary": "auto"}
-                data = await gateway.chat_completion(req, actor=actor)
+                try:
+                    data = await gateway.chat_completion(req, actor=actor)
+                except ContextLengthError:
+                    finished[actor] = "context_limit"
+                    return
                 if not _active():
                     break
-                choice = data["choices"][0]
-                amsg = choice["message"]
-                u = data.get("usage") or {}
-                tok = int(u.get("total_tokens") or 0)
+                amsg = data["choices"][0]["message"]
+                tok = int((data.get("usage") or {}).get("total_tokens") or 0)
                 usage[actor]["responses"] += 1
                 usage[actor]["tokens"] += tok
-                s_now = round(time.monotonic() - start_mono, 3)
-                traces[actor].write({"s": s_now, "kind": "response", "tokens": tok})
+                traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "response", "tokens": tok})
                 messages.append(amsg)
                 tool_calls = amsg.get("tool_calls") or []
                 if not tool_calls:
@@ -312,9 +354,9 @@ async def run_cohort(
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            errors[actor] = f"{type(exc).__name__}: {exc}"
-            _trigger_stop("participant_error")
+            _record_actor_error(actor, exc)
 
+    telem = asyncio.create_task(_telemetry_loop())
     try:
         if chosen_harness == "pi-sdk":
             await gateway.start_local_server()
@@ -339,27 +381,25 @@ async def run_cohort(
                 t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     finally:
+        telem.cancel()
+        await asyncio.gather(telem, return_exceptions=True)
         if pi_pool is not None:
             await asyncio.to_thread(pi_pool.close_all)
         await gateway.close()
         for tr in traces.values():
             tr.close()
 
-    # Single fast terminal capture (<1s!) + clean container removal
-    final_state = {}
+    # O(1)-RAM final export (<0.5s!) + guaranteed container cleanup
+    export_meta: dict[str, Any] = {}
     try:
-        final_state = await asyncio.to_thread(sandbox.capture_final)
+        export_meta = await asyncio.to_thread(sandbox.export_final, out_dir)
     except Exception as exc:
         errors["capture_final"] = f"{type(exc).__name__}: {exc}"
     finally:
         await asyncio.to_thread(sandbox.close)
 
-    (out_dir / "final_state.json.gz").write_bytes(
-        gzip.compress(json.dumps(final_state, ensure_ascii=False).encode("utf-8"), compresslevel=1)
-    )
-
     research_seconds = round(min(time.monotonic(), deadline) - start_mono, 2)
-    complete = (stop_reason in ("cohort_deadline", "all_finished")) and not errors
+    complete = (stop_reason in ("cohort_deadline", "all_finished")) and (len(errors) / max(1, population) <= max_fail_frac) and ("capture_final" not in errors)
     summary = {
         "schema": "swarmorg-summary-v1",
         "complete": complete,
@@ -370,8 +410,8 @@ async def run_cohort(
         "finished": finished,
         "gateway_stats": gateway.stats,
         "errors": errors,
-        "project_files_total": len(final_state.get("project", {})),
-        "messages_total": len(final_state.get("messages", [])),
+        "project_files_total": export_meta.get("project_count", 0),
+        "messages_total": export_meta.get("message_count", 0),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary

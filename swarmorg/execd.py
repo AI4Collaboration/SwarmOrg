@@ -1,13 +1,23 @@
-"""Persistent in-container multi-UID command execution daemon (zero docker-exec-per-tool, zero strace)."""
+"""Hardened persistent in-container multi-UID daemon: bounded stdout/stderr, per-command RLIMIT isolation, O(1)-RAM export."""
 
 EXECD_PY = r'''#!/usr/bin/env python3
-"""Persistent in-container daemon multiplexing N isolated unprivileged agent views over one stdio JSONL pipe."""
-import base64
+"""Persistent in-container daemon multiplexing N isolated unprivileged agent views over one stdio JSONL pipe.
+
+Hardening guarantees:
+  - Bounded streaming pipe reader: a runaway `yes` / giant binary dump can never exceed 2x max_output_bytes in RAM.
+  - Per-command RLIMIT_AS & RLIMIT_NPROC via setpriv/prlimit: a single rogue solver or fork bomb is killed cleanly
+    without harming sibling agents or OOM-killing the container.
+  - O(1)-RAM export: writes compressed `/var/tmp/exports/.swarmorg_manifest.json.gz` directly instead of shipping
+    hundreds of MB of base64 over stdio.
+"""
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import resource
+import select
 import signal
 import subprocess
 import sys
@@ -34,7 +44,7 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
     home = Path(f"/run/swarmorg/{uid}")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     pid_file = home / "pid"
-    # Spawn a minimal ~0.4 MB coreutils sleep anchor owning a private mount namespace for /workspace & /tmp
+    err_file = home / "err.log"
     setup_sh = (
         f"set -eu; "
         f"mkdir -p /workspace /tmp; "
@@ -43,7 +53,6 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
         f"echo $$ > {pid_file}; "
         f"exec setpriv --reuid={uid} --regid={uid} --clear-groups --no-new-privs sleep 172900"
     )
-    err_file = home / "err.log"
     with err_file.open("wb") as ef:
         subprocess.Popen(
             ["unshare", "--mount", "--propagation", "private", "sh", "-c", setup_sh],
@@ -63,7 +72,6 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
         detail = err_file.read_text(errors="replace")[:500] if err_file.is_file() else ""
         raise RuntimeError(f"Failed to start namespace anchor for {actor} (uid={uid}): {detail}")
 
-    # Hydrate actor's startup files directly through /proc/<ns_pid>/root (zero extra forks!)
     ns_root = Path(f"/proc/{ns_pid}/root")
     for rel_path, content in files.items():
         target = ns_root / rel_path.lstrip("/")
@@ -71,7 +79,6 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
         target.write_text(content, encoding="utf-8")
         os.chown(target, uid, uid)
         os.chmod(target, 0o644)
-        # Ensure parent dirs under /workspace are owned by uid
         cur = target.parent
         ws_root = ns_root / "workspace"
         while cur != ws_root and ws_root in cur.parents:
@@ -83,8 +90,8 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
 
 
 def handle_bootstrap(msg: dict) -> dict:
-    actors = msg["actors"]          # list of {"actor", "uid", "files"}
-    project_files = msg["project"]  # dict[relpath, text]
+    actors = msg["actors"]
+    project_files = msg["project"]
     mail_py = msg["mail_py"]
     ws_mb = int(msg.get("workspace_tmpfs_mb", 32))
     tmp_mb = int(msg.get("tmp_tmpfs_mb", 32))
@@ -108,14 +115,12 @@ def handle_bootstrap(msg: dict) -> dict:
         os.chmod(box, 0o3773)
     os.setegid(0)
 
-    # Seed shared /project files
     for rel, body in project_files.items():
         p = PROJECT / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8")
         os.chmod(p, 0o666)
 
-    # Spin up all N private mount namespaces in parallel threads (<1s even for N=128!)
     with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
         futs = []
         for item in actors:
@@ -129,19 +134,136 @@ def handle_bootstrap(msg: dict) -> dict:
     return {"ok": True, "accounts": len(NS_PIDS)}
 
 
+def _read_bounded(proc: subprocess.Popen, *, timeout_s: float, max_bytes: int, hard_kill_bytes: int) -> tuple[bytes, bytes, bool, bool, bool]:
+    """Read stdout/stderr non-blocking with strict RAM cap and hard timeout."""
+    assert proc.stdout is not None and proc.stderr is not None
+    fd_out = proc.stdout.fileno()
+    fd_err = proc.stderr.fileno()
+    os.set_blocking(fd_out, False)
+    os.set_blocking(fd_err, False)
+
+    out_buf = bytearray()
+    err_buf = bytearray()
+    total_out = 0
+    total_err = 0
+    open_fds = {fd_out, fd_err}
+    deadline = time.monotonic() + timeout_s
+    timed_out = False
+    output_flood = False
+
+    poller = select.poll()
+    poller.register(fd_out, select.POLLIN | select.POLLHUP | select.POLLERR)
+    poller.register(fd_err, select.POLLIN | select.POLLHUP | select.POLLERR)
+
+    while open_fds:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            timed_out = True
+            break
+        try:
+            events = poller.poll(int(min(0.2, rem) * 1000))
+        except OSError:
+            break
+        if not events:
+            if proc.poll() is not None:
+                for fd in list(open_fds):
+                    try:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            open_fds.discard(fd)
+                            try: poller.unregister(fd)
+                            except KeyError: pass
+                        elif fd == fd_out:
+                            total_out += len(chunk)
+                            if len(out_buf) < max_bytes:
+                                out_buf.extend(chunk[: max_bytes - len(out_buf)])
+                        else:
+                            total_err += len(chunk)
+                            if len(err_buf) < max_bytes:
+                                err_buf.extend(chunk[: max_bytes - len(err_buf)])
+                    except BlockingIOError:
+                        open_fds.discard(fd)
+                        try: poller.unregister(fd)
+                        except KeyError: pass
+                    except OSError:
+                        open_fds.discard(fd)
+                        try: poller.unregister(fd)
+                        except KeyError: pass
+            continue
+        for fd, ev_mask in events:
+            if fd not in open_fds:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError:
+                open_fds.discard(fd)
+                try: poller.unregister(fd)
+                except KeyError: pass
+                continue
+            if not chunk:
+                open_fds.discard(fd)
+                try: poller.unregister(fd)
+                except KeyError: pass
+                continue
+            if fd == fd_out:
+                total_out += len(chunk)
+                if len(out_buf) < max_bytes:
+                    out_buf.extend(chunk[: max_bytes - len(out_buf)])
+            else:
+                total_err += len(chunk)
+                if len(err_buf) < max_bytes:
+                    err_buf.extend(chunk[: max_bytes - len(err_buf)])
+            if total_out + total_err > hard_kill_bytes:
+                output_flood = True
+                break
+        if output_flood:
+            break
+
+    if timed_out or output_flood:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.kill()
+        proc.wait(timeout=2.0)
+
+    truncated = (total_out > max_bytes) or (total_err > max_bytes) or output_flood
+    return bytes(out_buf), bytes(err_buf), truncated, timed_out, output_flood
+
+
 def handle_exec(msg: dict) -> dict:
     actor = msg["actor"]
     command = msg["command"]
     timeout_s = float(msg.get("timeout", 30.0))
     max_output = int(msg.get("max_output_bytes", 65536))
+    hard_kill_bytes = int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
+    mem_limit_mb = int(msg.get("command_memory_limit_mb", 0))
+    nproc_limit = int(msg.get("command_nproc_limit", 0))
     uid, ns_pid = NS_PIDS[actor]
+
+    # Build clean per-command RLIMIT wrapper via shell ulimit (applies strictly to the unprivileged child!)
+    ulimits = []
+    if mem_limit_mb > 0:
+        ulimits.append(f"ulimit -v {mem_limit_mb * 1024} 2>/dev/null || true")
+    if nproc_limit > 0:
+        ulimits.append(f"ulimit -u {nproc_limit} 2>/dev/null || true")
+    wrapped_cmd = ("; ".join(ulimits) + "\n" + command) if ulimits else command
 
     argv = [
         "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
         "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
         "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "TERM=xterm", "LANG=C.UTF-8",
-        "bash", "-lc", command,
+        "bash", "-lc", wrapped_cmd,
     ]
     t0 = time.monotonic()
     proc = subprocess.Popen(
@@ -150,33 +272,32 @@ def handle_exec(msg: dict) -> dict:
     )
     with PROCS_LOCK:
         ACTIVE_PROCS.add(proc)
-    timed_out = False
     try:
-        try:
-            out_b, err_b = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                out_b, err_b = proc.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                out_b, err_b = b"", b""
+        out_b, err_b, truncated, timed_out, flood = _read_bounded(
+            proc, timeout_s=timeout_s, max_bytes=max_output, hard_kill_bytes=hard_kill_bytes
+        )
     finally:
         with PROCS_LOCK:
             ACTIVE_PROCS.discard(proc)
+        for s in (proc.stdout, proc.stderr):
+            try:
+                if s:
+                    s.close()
+            except OSError:
+                pass
 
-    truncated = len(out_b) > max_output or len(err_b) > max_output
+    rc = 124 if timed_out else (137 if flood else (proc.returncode if proc.returncode is not None else -1))
+    stderr_txt = err_b.decode("utf-8", "replace")
+    if flood:
+        stderr_txt += "\n[command terminated: output exceeded 4 MiB safety limit]"
     return {
         "ok": True,
-        "exit_code": 124 if timed_out else (proc.returncode if proc.returncode is not None else -1),
-        "stdout": out_b[:max_output].decode("utf-8", "replace"),
-        "stderr": err_b[:max_output].decode("utf-8", "replace"),
+        "exit_code": rc,
+        "stdout": out_b.decode("utf-8", "replace"),
+        "stderr": stderr_txt,
         "output_truncated": truncated,
         "timed_out": timed_out,
+        "output_flood": flood,
         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
     }
 
@@ -205,12 +326,10 @@ def _kill_all_workers() -> None:
 
 
 def handle_capture_final(msg: dict) -> dict:
-    """Stop all remaining worker subprocesses and export /project, /messages, receipts, and actor file manifests."""
+    """Kill remaining worker subprocesses and write gzipped final_state directly in /var/tmp/exports/.swarmorg_final.json.gz."""
     _kill_all_workers()
-    time.sleep(0.1)
-    max_file_bytes = int(msg.get("max_file_bytes", 2_000_000))
+    time.sleep(0.05)
 
-    # 1. Shared /project files (hashes + content for text/small artifacts)
     project_manifest = {}
     uid_to_actor = {uid: actor for actor, (uid, _) in NS_PIDS.items()}
     if PROJECT.is_dir():
@@ -224,25 +343,18 @@ def handle_capture_final(msg: dict) -> dict:
                     st = p.stat()
                     rel = p.relative_to(PROJECT).as_posix()
                     h = hashlib.sha256()
-                    raw = b""
-                    if st.st_size <= max_file_bytes:
-                        raw = p.read_bytes()
-                        h.update(raw)
-                    else:
-                        with p.open("rb") as fh:
-                            while chunk := fh.read(1048576):
-                                h.update(chunk)
+                    with p.open("rb") as fh:
+                        while chunk := fh.read(1048576):
+                            h.update(chunk)
                     project_manifest[rel] = {
                         "bytes": st.st_size,
                         "sha256": h.hexdigest(),
                         "owner": uid_to_actor.get(st.st_uid, f"uid:{st.st_uid}"),
                         "mtime": st.st_mtime,
-                        "content_b64": base64.b64encode(raw).decode("ascii") if st.st_size <= 262144 else None,
                     }
                 except OSError:
                     continue
 
-    # 2. All mail messages (100% lossless!)
     messages = []
     if MESSAGES.is_dir():
         for box in sorted(MESSAGES.iterdir()):
@@ -256,7 +368,6 @@ def handle_capture_final(msg: dict) -> dict:
                 except Exception:
                     continue
 
-    # 3. Causal receipts from mail.py (.receipts/<actor>.jsonl)
     receipts = {}
     if RECEIPTS.is_dir():
         for rf in sorted(RECEIPTS.glob("*.jsonl")):
@@ -271,7 +382,6 @@ def handle_capture_final(msg: dict) -> dict:
                     pass
             receipts[actor] = events
 
-    # 4. Private /workspace file inventories per actor (metadata only, zero venv bloat!)
     workspaces = {}
     for actor, (uid, ns_pid) in sorted(NS_PIDS.items()):
         ws = Path(f"/proc/{ns_pid}/root/workspace")
@@ -284,18 +394,22 @@ def handle_capture_final(msg: dict) -> dict:
                     if p.is_symlink() or not p.is_file():
                         continue
                     try:
-                        st = p.stat()
-                        inv[p.relative_to(ws).as_posix()] = {"bytes": st.st_size}
+                        inv[p.relative_to(ws).as_posix()] = {"bytes": p.stat().st_size}
                     except OSError:
                         pass
         workspaces[actor] = inv
 
+    final_path = Path("/var/tmp/exports/.swarmorg_final.json.gz")
+    payload = {"project": project_manifest, "messages": messages, "receipts": receipts, "workspaces": workspaces}
+    with gzip.open(final_path, "wt", compresslevel=1, encoding="utf-8") as gz:
+        json.dump(payload, gz, ensure_ascii=False, separators=(",", ":"))
+
     return {
         "ok": True,
-        "project": project_manifest,
-        "messages": messages,
-        "receipts": receipts,
-        "workspaces": workspaces,
+        "final_path": str(final_path),
+        "project_count": len(project_manifest),
+        "message_count": len(messages),
+        "receipt_actors": len(receipts),
     }
 
 

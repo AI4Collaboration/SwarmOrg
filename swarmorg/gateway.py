@@ -1,8 +1,9 @@
-"""Single shared async HTTP keep-alive OpenRouter gateway with header-adaptive TPM pacing & 15x 429 retry."""
+"""Hardened single shared async HTTP/2 keep-alive OpenRouter gateway: chunked + keep-alive local server, header-adaptive TPM pacing, 15x 429 retry."""
 import asyncio
 from collections import deque
 from copy import deepcopy
 import gzip
+import importlib.util
 import json
 from pathlib import Path
 import random
@@ -16,8 +17,18 @@ import httpx
 
 RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 NON_RETRYABLE_CODES = frozenset({400, 401, 402, 403, 404, 422})
+AUTH_FATAL_CODES = frozenset({401, 402, 403})
 BYOK_STRIP_STRICT_PREFIXES = ("deepseek/", "z-ai/", "moonshotai/", "nvidia/")
 _RESET_RE = re.compile(r"(?:(\d+)m)?(\d+(?:\.\d+)?)s")
+_HAS_H2 = importlib.util.find_spec("h2") is not None
+
+
+class FatalProviderError(RuntimeError):
+    """Non-recoverable auth/billing error (401/402/403) that should halt the cohort."""
+
+
+class ContextLengthError(RuntimeError):
+    """Provider rejected request because a single actor exceeded the context limit."""
 
 
 def _parse_reset_seconds(val: str | None) -> float | None:
@@ -146,19 +157,36 @@ def _chat_to_responses_sse(data: dict[str, Any], model_name: str, cache: dict[st
         events.append({"type": "response.output_item.added", "output_index": idx, "item": item})
         events.append({"type": "response.output_item.done", "output_index": idx, "item": item})
     events.append({"type": "response.completed", "response": resp})
-    chunks = [f"event: {ev['type']}\ndata: {json.dumps(ev, separators=(',', ':'))}\n\n".encode("utf-8") for ev in events]
-    return b"".join(chunks)
+    return b"".join(f"event: {ev['type']}\ndata: {json.dumps(ev, separators=(',', ':'))}\n\n".encode("utf-8") for ev in events)
+
+
+async def _read_chunked_body(reader: asyncio.StreamReader) -> bytes:
+    """Decode RFC 9112 Transfer-Encoding: chunked request bodies safely."""
+    out = bytearray()
+    while True:
+        size_line = await reader.readline()
+        if not size_line:
+            break
+        size_hex = size_line.split(b";", 1)[0].strip()
+        if not size_hex:
+            continue
+        n = int(size_hex, 16)
+        if n == 0:
+            # Consume trailing headers / final CRLF
+            while True:
+                trailer = await reader.readline()
+                if trailer in (b"", b"\r\n", b"\n"):
+                    break
+            break
+        out.extend(await reader.readexactly(n))
+        crlf = await reader.readexactly(2)
+        if crlf != b"\r\n":
+            break
+    return bytes(out)
 
 
 class SharedGateway:
-    """One shared async keep-alive gateway for an entire cohort (or multi-cohort process).
-
-    Features:
-      - Persistent HTTP keep-alive connection pool (zero per-request TLS handshakes!)
-      - Per-model adaptive TPM pacer reacting to live `X-Ratelimit-Remaining-Tokens` headers
-      - 15x transient retry on 429 / 5xx with jittered backoff
-      - Single compressed `transport/<actor>.jsonl.gz` log per actor (zero small-file explosion!)
-    """
+    """One shared async keep-alive / HTTP2 gateway with chunked keep-alive local server & adaptive TPM pacing."""
 
     def __init__(
         self,
@@ -172,6 +200,7 @@ class SharedGateway:
         retry_backoff: float = 1.5,
         request_timeout: float = 300.0,
         keepalive_connections: int = 256,
+        http2: bool = True,
         adaptive_header_pacing: bool = True,
         log_dir: Path | None = None,
     ):
@@ -192,12 +221,13 @@ class SharedGateway:
         self._caches: dict[str, dict[str, dict]] = {}
         self._log_handles: dict[str, gzip.GzipFile] = {}
         self._client = httpx.AsyncClient(
+            http2=bool(http2 and _HAS_H2),
             timeout=httpx.Timeout(request_timeout, connect=30.0),
             limits=httpx.Limits(max_connections=keepalive_connections, max_keepalive_connections=keepalive_connections, keepalive_expiry=60.0),
             headers={
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "SwarmOrg-Gateway/0.1",
+                "User-Agent": "SwarmOrg-Gateway/0.2",
             },
         )
         self._server: asyncio.AbstractServer | None = None
@@ -217,7 +247,7 @@ class SharedGateway:
         while True:
             now = time.monotonic()
             if self._cooldown_until > now:
-                await asyncio.sleep(min(self._cooldown_until - now + random.uniform(0.05, 0.4), 10.0))
+                await asyncio.sleep(min(self._cooldown_until - now + random.uniform(0.05, 0.35), 10.0))
                 continue
             if self.tpm_limit > 0:
                 while self._token_window and now - self._token_window[0][0] >= 60.0:
@@ -238,7 +268,6 @@ class SharedGateway:
             try:
                 rem_f, lim_f = float(rem), float(lim)
                 if lim_f > 0 and rem_f < lim_f * 0.08:
-                    # Gently pace right before exhausting the OpenRouter TPM bucket
                     reset_s = _parse_reset_seconds(headers.get("x-ratelimit-reset-tokens")) or 2.0
                     pace_s = min(3.0, max(0.3, reset_s * 0.1))
                     self._cooldown_until = max(self._cooldown_until, time.monotonic() + pace_s)
@@ -246,7 +275,6 @@ class SharedGateway:
                 pass
 
     async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared") -> dict[str, Any]:
-        """Execute one OpenAI Chat Completions call with adaptive pacing and 15x transient retry."""
         url = f"{self.api_base}/chat/completions"
         self.stats["requests"] += 1
         t0 = time.monotonic()
@@ -262,8 +290,13 @@ class SharedGateway:
                     if isinstance(data, dict) and isinstance(data.get("error"), dict):
                         err_obj = data["error"]
                         code = err_obj.get("code")
+                        msg_low = json.dumps(err_obj).lower()
                         numeric = int(code) if isinstance(code, (int, str)) and str(code).isdigit() else None
-                        transient_400 = numeric == 400 and "rejected by the upstream model" in json.dumps(err_obj).lower()
+                        if numeric in AUTH_FATAL_CODES:
+                            raise FatalProviderError(f"Auth/billing error ({code}): {msg_low[:300]}")
+                        if "context length" in msg_low or "maximum context" in msg_low:
+                            raise ContextLengthError(f"Context limit: {msg_low[:300]}")
+                        transient_400 = numeric == 400 and "rejected by the upstream model" in msg_low
                         if (numeric in NON_RETRYABLE_CODES and not transient_400) or attempt == self.max_retries:
                             raise RuntimeError(f"Upstream error ({code}): {json.dumps(err_obj)[:400]}")
                         delay = min(45.0, self.retry_backoff * (1.7 ** min(attempt - 1, 5)) + random.uniform(0, 0.8))
@@ -293,6 +326,10 @@ class SharedGateway:
                     })
                     return data
 
+                if resp.status_code in AUTH_FATAL_CODES:
+                    raise FatalProviderError(f"HTTP {resp.status_code}: {resp.text[:400]}")
+                if resp.status_code == 400 and ("context length" in resp.text.lower() or "maximum context" in resp.text.lower()):
+                    raise ContextLengthError(f"HTTP 400 context limit: {resp.text[:300]}")
                 if resp.status_code not in RETRYABLE_STATUS or attempt == self.max_retries:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
 
@@ -321,70 +358,93 @@ class SharedGateway:
         raise RuntimeError(f"Request failed: {last_err}")
 
     async def start_local_server(self) -> str:
-        """Start one lightweight asyncio HTTP/1.1 server translating Pi SDK /a/<actor>/v1/responses -> Chat Completions."""
+        """Start keep-alive + chunked-capable local HTTP/1.1 server translating Pi SDK /a/<actor>/v1/responses."""
         async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             try:
-                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
-                lines = head.decode("latin1").split("\r\n")
-                method, raw_path, _ = lines[0].split(" ", 2)
-                hdrs = {}
-                for ln in lines[1:]:
-                    if ":" in ln:
-                        k, v = ln.split(":", 1)
-                        hdrs[k.strip().lower()] = v.strip()
-                if hdrs.get("authorization") != f"Bearer {self.token}":
-                    self._write_resp(writer, 401, b'{"error":"unauthorized"}', "application/json")
-                    return
-                clen = int(hdrs.get("content-length") or 0)
-                body_bytes = await reader.readexactly(clen) if clen > 0 else b""
-                path = raw_path.split("?", 1)[0].rstrip("/")
-                # Route: /a/<actor>/v1/responses or /v1/responses
-                actor = "shared"
-                parts = [p for p in path.split("/") if p]
-                if len(parts) >= 3 and parts[0] == "a":
-                    actor = parts[1]
-                    endpoint = "/" + "/".join(parts[2:])
-                else:
-                    endpoint = path
-                if method == "GET" and endpoint == "/v1/models":
-                    payload = json.dumps({"object": "list", "data": [{"id": self.model_id, "object": "model", "context_window": 1_000_000}]}).encode()
-                    self._write_resp(writer, 200, payload, "application/json")
-                    return
-                if method == "POST" and endpoint == "/v1/responses":
-                    req_body = json.loads(body_bytes)
-                    cache = self._caches.setdefault(actor, {})
-                    chat_req = _responses_to_chat(req_body, self.model_id, cache)
-                    data = await self.chat_completion(chat_req, actor=actor)
-                    sse = _chat_to_responses_sse(data, req_body.get("model") or self.model_id, cache)
-                    self._write_resp(writer, 200, sse, "text/event-stream")
-                    return
-                self._write_resp(writer, 404, b'{"error":"not_found"}', "application/json")
-            except Exception as exc:
-                err_payload = json.dumps({"error": {"message": str(exc)}}).encode("utf-8")
-                try:
-                    self._write_resp(writer, 502, err_payload, "application/json")
-                except Exception:
-                    pass
+                while True:
+                    try:
+                        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=120.0)
+                    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
+                        break
+                    lines = head.decode("latin1").split("\r\n")
+                    if not lines or len(lines[0].split(" ")) < 3:
+                        break
+                    method, raw_path, _ = lines[0].split(" ", 2)
+                    hdrs = {}
+                    for ln in lines[1:]:
+                        if ":" in ln:
+                            k, v = ln.split(":", 1)
+                            hdrs[k.strip().lower()] = v.strip()
+                    keep_alive = hdrs.get("connection", "").lower() != "close"
+                    if hdrs.get("expect", "").lower() == "100-continue":
+                        writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                        await writer.drain()
+                    if "chunked" in hdrs.get("transfer-encoding", "").lower():
+                        body_bytes = await _read_chunked_body(reader)
+                    else:
+                        clen = int(hdrs.get("content-length") or 0)
+                        body_bytes = await reader.readexactly(clen) if clen > 0 else b""
+
+                    if hdrs.get("authorization") != f"Bearer {self.token}":
+                        self._write_resp(writer, 401, b'{"error":"unauthorized"}', "application/json", keep_alive=False)
+                        await writer.drain()
+                        break
+
+                    path = raw_path.split("?", 1)[0].rstrip("/")
+                    actor = "shared"
+                    parts = [p for p in path.split("/") if p]
+                    if len(parts) >= 3 and parts[0] == "a":
+                        actor = parts[1]
+                        endpoint = "/" + "/".join(parts[2:])
+                    else:
+                        endpoint = path
+
+                    if method == "GET" and endpoint == "/v1/models":
+                        payload = json.dumps({"object": "list", "data": [{"id": self.model_id, "object": "model", "context_window": 1_000_000}]}).encode()
+                        self._write_resp(writer, 200, payload, "application/json", keep_alive=keep_alive)
+                    elif method == "POST" and endpoint == "/v1/responses":
+                        try:
+                            req_body = json.loads(body_bytes)
+                            cache = self._caches.setdefault(actor, {})
+                            chat_req = _responses_to_chat(req_body, self.model_id, cache)
+                            data = await self.chat_completion(chat_req, actor=actor)
+                            sse = _chat_to_responses_sse(data, req_body.get("model") or self.model_id, cache)
+                            self._write_resp(writer, 200, sse, "text/event-stream", keep_alive=keep_alive)
+                        except FatalProviderError as exc:
+                            self._write_resp(writer, 401, json.dumps({"error": {"message": str(exc)}}).encode(), "application/json", keep_alive=False)
+                            await writer.drain()
+                            break
+                        except ContextLengthError as exc:
+                            self._write_resp(writer, 400, json.dumps({"error": {"message": str(exc)}}).encode(), "application/json", keep_alive=keep_alive)
+                        except Exception as exc:
+                            self._write_resp(writer, 502, json.dumps({"error": {"message": str(exc)}}).encode(), "application/json", keep_alive=keep_alive)
+                    else:
+                        self._write_resp(writer, 404, b'{"error":"not_found"}', "application/json", keep_alive=keep_alive)
+                    await writer.drain()
+                    if not keep_alive:
+                        break
+            except Exception:
+                pass
             finally:
                 try:
-                    await writer.drain()
                     writer.close()
                 except Exception:
                     pass
 
-        self._server = await asyncio.start_server(_handle, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(_handle, "127.0.0.1", 0, limit=16 * 1024 * 1024)
         port = self._server.sockets[0].getsockname()[1]
         self.base_url = f"http://127.0.0.1:{port}"
         return self.base_url
 
     @staticmethod
-    def _write_resp(writer: asyncio.StreamWriter, status: int, body: bytes, ctype: str) -> None:
-        reason = {200: "OK", 401: "Unauthorized", 404: "Not Found", 502: "Bad Gateway"}.get(status, "Error")
+    def _write_resp(writer: asyncio.StreamWriter, status: int, body: bytes, ctype: str, *, keep_alive: bool = True) -> None:
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 502: "Bad Gateway"}.get(status, "Error")
+        conn = "keep-alive" if keep_alive else "close"
         hdr = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {ctype}\r\n"
             f"Content-Length: {len(body)}\r\n"
-            f"Connection: close\r\n\r\n"
+            f"Connection: {conn}\r\n\r\n"
         ).encode("latin1")
         writer.write(hdr + body)
 

@@ -1,7 +1,9 @@
-"""Host-side single-container Docker sandbox talking to persistent in-container execd over one stdio pipe."""
+"""Host-side single-container Docker sandbox with persistent execd, per-command RLIMITs, and O(1)-RAM artifact export."""
 import asyncio
+import gzip
 import json
 import os
+from pathlib import Path
 import secrets
 import subprocess
 import threading
@@ -18,7 +20,6 @@ def resolve_docker_image(configured: str) -> str:
     """Resolve an available local Docker image (supports explicit ID/tag or fallback to swarmform-base)."""
     candidates = [configured]
     if configured == "swarmform-base:latest":
-        # Auto-discover locally built swarmform-base:* or python:3.12-slim images
         try:
             out = subprocess.check_output(
                 ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
@@ -39,6 +40,34 @@ def resolve_docker_image(configured: str) -> str:
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
     raise RuntimeError(f"No suitable Docker image found (tried: {candidates}). Set SWARMORG_DOCKER_IMAGE or configs/env.default.json.")
+
+
+def sweep_dead_containers() -> int:
+    """Remove any managed swarmorg containers whose owning host PID no longer exists."""
+    removed = 0
+    try:
+        out = subprocess.check_output(
+            ["docker", "ps", "-aq", "--filter", "label=org.swarmorg.managed=true"],
+            text=True, timeout=10,
+        ).split()
+        for cid in out:
+            pid_str = subprocess.check_output(
+                ["docker", "inspect", "--format", "{{index .Config.Labels \"org.swarmorg.owner-pid\"}}", cid],
+                text=True, timeout=5,
+            ).strip()
+            if pid_str.isdigit():
+                try:
+                    os.kill(int(pid_str), 0)
+                    continue
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    continue
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=15)
+            removed += 1
+    except Exception:
+        pass
+    return removed
 
 
 class SwarmOrgSandbox:
@@ -64,8 +93,8 @@ class SwarmOrgSandbox:
         sb = self.env_cfg["sandbox"]
         mem_mb = compute_account_memory_mb(self.env_cfg, self.population)
         pids_limit = int(sb.get("pids_per_agent", 64)) * self.population + 128
+        exports_mb = int(sb.get("exports_tmpfs_mb", 1024))
 
-        # Check AppArmor presence for unshare --mount
         sec_opts = []
         try:
             sec = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True, timeout=10))
@@ -87,14 +116,13 @@ class SwarmOrgSandbox:
             f"--pids-limit={pids_limit}",
             "--tmpfs", "/run/swarmorg:rw,nosuid,nodev,size=4m,mode=0700",
             "--tmpfs", "/workspace:rw,nosuid,nodev,size=1m,mode=0700",
-            "--tmpfs", "/var/tmp/exports:rw,nodev,size=1024m,mode=1777",
+            "--tmpfs", f"/var/tmp/exports:rw,nodev,size={exports_mb}m,mode=1777",
             self.image_id, "sleep", "infinity",
         ]
         res = subprocess.run(run_cmd, capture_output=True, text=True, timeout=60)
         if res.returncode != 0:
             raise RuntimeError(f"docker run failed ({res.returncode}): {res.stderr[-1000:]}")
 
-        # Launch single persistent execd inside the container (zero per-tool docker CLI forks!)
         self.proc = subprocess.Popen(
             ["docker", "exec", "-i", "--user", "0:0", self.name, "python3", "-I", "-u", "-c", EXECD_PY],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -103,7 +131,10 @@ class SwarmOrgSandbox:
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()
 
-        uids = account_ids(self.population)
+        # Allocate a container-unique unprivileged UID block so parallel cohorts on the same host
+        # (e.g. Aurora multi-model nodes) never collide on kernel host-wide per-UID RLIMIT_NPROC!
+        uid_base = 100_000 + secrets.randbelow(200_000) * 256
+        uids = [uid_base + i for i in range(self.population)]
         actors_payload = [
             {"actor": actor, "uid": uid, "files": self.inputs["startup"][actor]}
             for actor, uid in zip(self.inputs["actors"], uids)
@@ -153,7 +184,6 @@ class SwarmOrgSandbox:
                 slot["result"] = msg
                 slot["event"].set()
 
-        # Fail any remaining waiters if execd exits unexpectedly
         with self._pending_lock:
             leftover = list(self._pending.values())
             self._pending.clear()
@@ -191,17 +221,40 @@ class SwarmOrgSandbox:
     async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0) -> dict[str, Any]:
         if "\x00" in command:
             return {"ok": True, "exit_code": 2, "stdout": "", "stderr": "NUL byte in command", "output_truncated": False}
+        sb = self.env_cfg["sandbox"]
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         with self._pending_lock:
             self._req_seq += 1
             req_id = self._req_seq
             self._pending[req_id] = (loop, fut)
-        self._send({"id": req_id, "op": "exec", "actor": actor, "command": command, "timeout": timeout})
+        self._send({
+            "id": req_id,
+            "op": "exec",
+            "actor": actor,
+            "command": command,
+            "timeout": timeout,
+            "command_memory_limit_mb": int(sb.get("command_memory_limit_mb", 1024)),
+            "command_nproc_limit": int(sb.get("command_nproc_limit", 64)),
+        })
         return await asyncio.wait_for(fut, timeout=timeout + 15.0)
 
-    def capture_final(self) -> dict[str, Any]:
-        return self._call_sync({"op": "capture_final"}, timeout=120.0)
+    def export_final(self, out_dir: Path) -> dict[str, Any]:
+        """O(1)-RAM export: stream final_state.json.gz and full lossless project.tar.gz out of container."""
+        res = self._call_sync({"op": "capture_final"}, timeout=120.0)
+        if not res.get("ok"):
+            raise RuntimeError(f"capture_final failed: {res}")
+        final_dest = out_dir / "final_state.json.gz"
+        with final_dest.open("wb") as fh:
+            subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=60)
+        # Also stream the complete raw /var/tmp/exports/project tree (lossless for any file size!)
+        proj_tar = out_dir / "project.tar.gz"
+        with proj_tar.open("wb") as fh:
+            subprocess.run(
+                ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-czf", "-", "project"],
+                stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120,
+            )
+        return res
 
     def close(self) -> None:
         if self._closed:
