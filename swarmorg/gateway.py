@@ -329,9 +329,11 @@ class SharedGateway:
 
                 if resp.status_code in AUTH_FATAL_CODES:
                     raise FatalProviderError(f"HTTP {resp.status_code}: {resp.text[:400]}")
-                if resp.status_code == 400 and ("context length" in resp.text.lower() or "maximum context" in resp.text.lower()):
+                resp_low = resp.text.lower()
+                if resp.status_code == 400 and ("context length" in resp_low or "maximum context" in resp_low):
                     raise ContextLengthError(f"HTTP 400 context limit: {resp.text[:300]}")
-                if resp.status_code not in RETRYABLE_STATUS or attempt == self.max_retries:
+                transient_http_400 = resp.status_code == 400 and "rejected by the upstream model" in resp_low
+                if (resp.status_code not in RETRYABLE_STATUS and not transient_http_400) or attempt == self.max_retries:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
 
                 retry_after = _parse_reset_seconds(resp.headers.get("retry-after"))

@@ -194,7 +194,10 @@ def main() -> None:
     ap.add_argument("--json-out", type=Path, default=None)
     args = ap.parse_args()
     root = args.root.expanduser().resolve()
-    targets = [root] if (root.is_file() or (root / "summary.json").is_file()) else sorted(root.rglob("*.tar.gz"))
+    targets = [root] if (root.is_file() or (root / "summary.json").is_file()) else sorted(
+        p for p in root.rglob("*.tar.gz")
+        if p.name != "project.tar.gz" and p.with_name(p.name[:-7] + ".archive.json").is_file()
+    )
     rows = [analyze_cohort(p) for p in targets]
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
