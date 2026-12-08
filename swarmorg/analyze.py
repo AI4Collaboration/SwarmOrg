@@ -1,4 +1,4 @@
-"""Sub-second emergent-organization analyzer for SwarmOrg archives (causal receipts + governance + Brooks's Law)."""
+"""Sub-second emergent-organization analyzer for SwarmOrg archives (native MessageBus + legacy mail.py + governance + Brooks's Law)."""
 import argparse
 from collections import Counter, defaultdict
 import gzip
@@ -29,12 +29,14 @@ def freeman_centralization(degrees: list[int], n: int) -> float:
 
 def analyze_cohort(path: Path) -> dict[str, Any]:
     """Analyze either an unpacked cohort dir or a .tar.gz archive in <1s."""
+    reg = summ = final = comms = None
     if path.is_dir():
         reg = json.loads((path / "registration.json").read_text())
         summ = json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()).decode("utf-8"))
+        if (path / "comms.json.gz").is_file():
+            comms = json.loads(gzip.decompress((path / "comms.json.gz").read_bytes()).decode("utf-8"))
     else:
-        reg = summ = final = None
         with tarfile.open(path, "r|gz") as tf:
             for mem in tf:
                 name = mem.name.lstrip("./")
@@ -44,46 +46,77 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
                     summ = json.loads(tf.extractfile(mem).read())
                 elif name == "final_state.json.gz":
                     final = json.loads(gzip.decompress(tf.extractfile(mem).read()).decode("utf-8"))
+                elif name == "comms.json.gz":
+                    comms = json.loads(gzip.decompress(tf.extractfile(mem).read()).decode("utf-8"))
     assert reg and summ and final is not None
     N = int(reg["population"])
     actors = sorted(summ.get("usage", {}).keys())
+    actor_set = set(actors)
     seeds = set(reg.get("initial_project_sha256", {}).keys())
 
-    # 1. Exact causal mail topology from messages + .receipts
-    messages = final.get("messages", [])
-    receipts = final.get("receipts", {})
     send_counts = Counter()
     bcast_count = 0
     dm_count = 0
+    chan_count = 0
+    channels_list: list[str] = []
     directed_pairs: set[tuple[str, str]] = set()
     dm_pairs: set[tuple[str, str]] = set()
-    readers = set()
+    readers: set[str] = set()
 
-    for m in messages:
-        snd = m.get("sender")
-        rec = m.get("recipient")
-        if snd:
-            send_counts[snd] += 1
-            if rec == "all":
-                bcast_count += 1
-            else:
-                dm_count += 1
-                if rec in actors and rec != snd:
-                    dm_pairs.add((snd, rec))
-
-    for reader, evs in receipts.items():
-        for ev in evs:
-            if ev.get("op") == "inbox":
-                readers.add(reader)
+    if comms is not None:
+        # Native SwarmOrg MessageBus v1
+        channels_list = [c["name"] for c in comms.get("channels", [])]
+        for m in comms.get("messages", []):
+            snd = m.get("sender")
+            scope = m.get("scope")
+            if snd in actor_set:
+                send_counts[snd] += 1
+                if scope == "public":
+                    bcast_count += 1
+                elif scope == "channel":
+                    chan_count += 1
+                elif scope == "direct":
+                    dm_count += 1
+                    for rec in m.get("recipients", []):
+                        if rec in actor_set and rec != snd:
+                            dm_pairs.add((snd, rec))
+        for ev in comms.get("receipts", []):
+            if ev.get("op") in ("read", "read_empty"):
+                reader = ev.get("actor")
+                if reader in actor_set:
+                    readers.add(reader)
                 for m in ev.get("messages", []):
                     snd = m.get("sender")
-                    if snd and snd != reader and snd in actors:
+                    if snd in actor_set and snd != reader:
                         directed_pairs.add((snd, reader))
+    else:
+        # Legacy mail.py receipts inside final_state.json.gz
+        for m in final.get("messages", []):
+            snd = m.get("sender")
+            rec = m.get("recipient")
+            if snd in actor_set:
+                send_counts[snd] += 1
+                if rec == "all":
+                    bcast_count += 1
+                else:
+                    dm_count += 1
+                    if rec in actor_set and rec != snd:
+                        dm_pairs.add((snd, rec))
+        for reader, evs in final.get("receipts", {}).items():
+            for ev in evs:
+                if ev.get("op") == "inbox":
+                    readers.add(reader)
+                    for m in ev.get("messages", []):
+                        snd = m.get("sender")
+                        if snd in actor_set and snd != reader:
+                            directed_pairs.add((snd, reader))
 
     recip_pairs = {tuple(sorted((u, v))) for (u, v) in directed_pairs if (v, u) in directed_pairs}
+    dm_recip_pairs = {tuple(sorted((u, v))) for (u, v) in dm_pairs if (v, u) in dm_pairs}
     adj = defaultdict(set)
     for u, v in recip_pairs:
-        adj[u].add(v); adj[v].add(u)
+        adj[u].add(v)
+        adj[v].add(u)
     visited, lcc = set(), 0
     for a in actors:
         if a in visited:
@@ -102,7 +135,6 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
     tot_msgs = sum(s_vec)
     top_sender, top_cnt = send_counts.most_common(1)[0] if send_counts else (None, 0)
 
-    # 2. Shared /project governance & output taxonomy
     project = final.get("project", {})
     new_files = sorted(f for f in project if f not in seeds)
     subdirs = {f.split("/", 1)[0] for f in new_files if "/" in f}
@@ -112,19 +144,29 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
     p_vec = [owners.get(a, 0) for a in actors]
 
     u_vals = list(summ.get("usage", {}).values())
+    tot_resp = max(1, sum(v.get("responses", 0) for v in u_vals))
     return {
         "model": reg["model_alias"],
         "task": reg["task"],
         "N": N,
         "complete": bool(summ.get("complete")),
+        "comms_mode": (reg.get("comms") or {}).get("mode", "legacy_mail"),
         "senders": sum(1 for x in s_vec if x > 0),
+        "senders_pct": round(100.0 * sum(1 for x in s_vec if x > 0) / N, 1),
         "readers": len(readers),
+        "readers_pct": round(100.0 * len(readers) / N, 1),
         "total_msgs": tot_msgs,
+        "msgs_per_100resp": round(100.0 * tot_msgs / tot_resp, 2),
         "broadcast_msgs": bcast_count,
         "dm_msgs": dm_count,
+        "channel_msgs": chan_count,
+        "channels_created": len(channels_list),
+        "channel_names": channels_list[:10],
         "dm_frac": round(dm_count / tot_msgs, 3) if tot_msgs else 0.0,
+        "chan_frac": round(chan_count / tot_msgs, 3) if tot_msgs else 0.0,
         "directed_pairs": len(directed_pairs),
         "reciprocal_pairs": len(recip_pairs),
+        "dm_reciprocal_pairs": len(dm_recip_pairs),
         "lcc": lcc if recip_pairs else (1 if actors else 0),
         "centralization": round(freeman_centralization(deg, N), 3),
         "mail_gini": round(gini(s_vec), 3),
@@ -132,6 +174,7 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
         "top1_share": round(top_cnt / tot_msgs, 3) if tot_msgs else 0.0,
         "proj_new": len(new_files),
         "proj_per_agent": round(len(new_files) / N, 2),
+        "proj_per_100resp": round(100.0 * len(new_files) / tot_resp, 2),
         "proj_gini": round(gini(p_vec), 3),
         "personal_dirs": len(personal_dirs),
         "func_dirs": len(func_dirs),
@@ -139,7 +182,8 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
         "audit_docs": sum(1 for f in new_files if AUDIT_RE.search(f)),
         "synth_docs": sum(1 for f in new_files if SYNTH_RE.search(f)),
         "code_files": sum(1 for f in new_files if f.lower().endswith((".py", ".c", ".cpp", ".h", ".sh", ".rs"))),
-        "resp_per_agent": round(sum(v.get("responses", 0) for v in u_vals) / N, 1),
+        "code_per_100resp": round(100.0 * sum(1 for f in new_files if f.lower().endswith((".py", ".c", ".cpp", ".h", ".sh", ".rs"))) / tot_resp, 2),
+        "resp_per_agent": round(tot_resp / N, 1),
         "tokens_M": round(sum(v.get("tokens", 0) for v in u_vals) / 1e6, 2),
     }
 
@@ -154,14 +198,15 @@ def main() -> None:
     rows = [analyze_cohort(p) for p in targets]
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
-    print("| Model | Task | N | Senders | Readers | Msgs | DM% | LCC | Cent | MailGini | /proj | /proj/Ag | Gov | Audit | Synth | Code |")
+    print("| Model | Task | N | Resp/Ag | Senders% | Readers% | Msgs/100r | DM% | #Chan% | #Chans | LCC | MailGini | /proj/100r | Code/100r | Gov | Audit |")
     print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for r in sorted(rows, key=lambda x: (x["N"], x["model"], x["task"])):
+    for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"])):
         print(
-            f"| {r['model']} | {r['task']} | {r['N']} | {r['senders']}/{r['N']} | {r['readers']}/{r['N']} | "
-            f"{r['total_msgs']} | {100*r['dm_frac']:.0f}% | {r['lcc']}/{r['N']} | {r['centralization']:.3f} | "
-            f"{r['mail_gini']:.2f} | {r['proj_new']} | {r['proj_per_agent']:.2f} | "
-            f"{r['gov_docs']} | {r['audit_docs']} | {r['synth_docs']} | {r['code_files']} |"
+            f"| {r['model']} | {r['task']} | {r['N']} | {r['resp_per_agent']:.1f} | "
+            f"{r['senders_pct']:.0f}% | {r['readers_pct']:.0f}% | {r['msgs_per_100resp']:.2f} | "
+            f"{100*r['dm_frac']:.0f}% | {100*r['chan_frac']:.0f}% | {r['channels_created']} | "
+            f"{r['lcc']}/{r['N']} | {r['mail_gini']:.2f} | {r['proj_per_100resp']:.2f} | "
+            f"{r['code_per_100resp']:.2f} | {r['gov_docs']} | {r['audit_docs']} |"
         )
 
 

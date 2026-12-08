@@ -2,7 +2,18 @@
 
 High-throughput benchmark and analysis suite for **spontaneous emergent organization** in large autonomous multi-agent LLM swarms (`N = 32, 64, 128`) tackling ten open research problems.
 
-Every participant starts in an identical private `/workspace` with access to a shared `/var/tmp/exports/project` workspace and direct peer messaging (`/workspace/mail.py`), with **no assigned roles, no leader, no org chart, and no coordination script**.
+Every participant starts in an identical private `/workspace` with access to a shared `/var/tmp/exports/project` workspace and **first-class native messaging tools** (`send_message`, `read_messages`, `list_channels`) supporting direct messages, public broadcasts, and spontaneous self-named `#channels`, with **no assigned roles, no leader, no org chart, and no coordination script**.
+
+## Native Swarm Harness (Zero Discovery Bias, Zero Truncation)
+
+Prior CLI-script messaging (`bash` + `mail.py inbox`) introduced severe harness artifacts at `N = 128`: some models never discovered `interfaces.txt` (`0%` mail usage), while active cohorts suffered `25–33%` inbox output truncation at `12,000` chars. SwarmOrg replaces that with a clean host-side `MessageBus` (`swarmorg/comms.py`) exposed directly in every model's tool schema on Turn 1:
+
+- `bash(command)` — unprivileged command execution inside isolated per-agent `/workspace` + shared `/var/tmp/exports/project`
+- `send_message(to, body, subject?)` — send to `'all'`, one or more peer IDs (`'Research02,Research05'`), or any self-invented `'#channel'` (zero shell quoting errors)
+- `read_messages(unread_only?, scope?, limit?, after_seq?)` — cursor-paginated reads fitted under `max_read_chars` (0% truncation) with exact causal delivery/read receipts
+- `list_channels()` — discover spontaneous `#channels` created by peers
+- Optional passive unread badge (`comms.unread_badge: true`) and fixed per-agent turn budget (`--max-turns`) to eliminate API TPM rate-limit confounds when comparing across population sizes `N`.
+- Built-in causal ablations via `--comms-mode`: `native`, `no_broadcast`, `blackboard_only`, or `legacy_mail`.
 
 ## Architecture — Built for Speed & Stability (Cloud VMs & Aurora Docker)
 

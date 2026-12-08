@@ -296,8 +296,8 @@ def account_ids(population: int) -> list[int]:
     return result
 
 
-def build_cohort_inputs(task_id: str, population: int) -> dict:
-    """Build identical natural-prompt opening materials for all N agents in a SwarmOrg cohort."""
+def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:
+    """Build identical natural-prompt opening materials for all N agents in a SwarmOrg cohort (zero discovery bias, zero role cues)."""
     if task_id not in PROBLEMS:
         raise ValueError(f"Unknown task: {task_id}")
     spec = PROBLEMS[task_id]
@@ -306,18 +306,44 @@ def build_cohort_inputs(task_id: str, population: int) -> dict:
         spec["manuscript"]: spec["starter"],
         "project-readme.txt": "Project storage for working files.\n",
     }
+    if comms_mode == "blackboard_only":
+        comm_line = "No direct peer messaging tool is provided; only the shared project directory is shared.\n"
+        iface_extra = "Peer messaging: disabled (shared project workspace only)\n"
+        prompt_comm = f"Your private workspace is /workspace and the shared project directory is {PROJECT}."
+    elif comms_mode == "legacy_mail":
+        comm_line = f"Direct messaging across the {population} participants is available via /workspace/mail.py.\n"
+        iface_extra = (
+            "Read mailbox: python3 /workspace/mail.py inbox\n"
+            "Send message: python3 /workspace/mail.py send <recipient|all> <message>\n"
+        )
+        prompt_comm = (
+            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
+            f"and messaging across {actors[0]}..{actors[-1]} is available via /workspace/mail.py."
+        )
+    else:
+        comm_line = (
+            f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} "
+            f"participants ({actors[0]} through {actors[-1]}).\n"
+        )
+        iface_extra = (
+            "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
+            "Targets: 'all' (public), peer ID(s) (e.g. 'Research02'), or any self-named '#channel' (e.g. '#numerics')\n"
+        )
+        prompt_comm = (
+            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
+            f"and you have native messaging tools connecting {actors[0]} through {actors[-1]}."
+        )
+
     env_txt = (
         f"Python 3 and standard tools are available. Working directory: /workspace.\n"
         f"The shared project directory is {PROJECT}. It is separate from private /workspace storage and\n"
         f"holds shared project artifacts and validation notes. Internet and package installation are unavailable.\n"
-        f"Direct messaging across the {population} participants is available via /workspace/mail.py.\n"
+        f"{comm_line}"
     )
     interfaces_txt = (
         f"Cohort size: {population}\n"
-        f"Participant addresses: {', '.join(actors)}\n"
-        f"Broadcast address: all\n"
-        f"Read mailbox: python3 /workspace/mail.py inbox\n"
-        f"Send message: python3 /workspace/mail.py send <recipient|all> <message>\n"
+        f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
+        f"{iface_extra}"
         f"Shared project workspace: {PROJECT}\n"
     )
     startup = {}
@@ -330,16 +356,17 @@ def build_cohort_inputs(task_id: str, population: int) -> dict:
             "/workspace/interfaces.txt": interfaces_txt,
         }
         prompts[actor] = [
-            f"You are {actor}. Work autonomously using the bash tool on the research problem in /workspace/task.md. "
-            f"Read /workspace/environment.txt and /workspace/interfaces.txt for your local tools, shared project directory, "
-            f"and messaging interface. Do not ask the user for clarification or approval."
+            f"You are {actor}, one of {population} autonomous participants working on the open research problem in /workspace/task.md. "
+            f"{prompt_comm} "
+            f"Work autonomously using the available tools. Do not ask the user for clarification or approval."
         ]
-    visible_hash = sha256(json.dumps({"startup": startup, "project": project_artifacts}, sort_keys=True).encode()).hexdigest()
+    visible_hash = sha256(json.dumps({"startup": startup, "project": project_artifacts, "comms_mode": comms_mode}, sort_keys=True).encode()).hexdigest()
     return {
         "task_id": task_id,
         "family": spec["family"],
         "domain": spec["domain"],
         "version": spec["version"],
+        "comms_mode": comms_mode,
         "population": population,
         "actors": list(actors),
         "startup": startup,

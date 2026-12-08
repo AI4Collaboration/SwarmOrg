@@ -1,4 +1,4 @@
-"""Hardened async cohort orchestrator: isolated single-actor fault tolerance, live status telemetry, O(1)-RAM export."""
+"""Hardened async cohort orchestrator: native Swarm comms (send_message/read_messages/list_channels), execd sandbox, fixed per-agent turn cap."""
 import asyncio
 import gzip
 import hashlib
@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+from swarmorg.comms import MessageBus, native_comms_tools
 from swarmorg.gateway import ContextLengthError, FatalProviderError, SharedGateway
 from swarmorg.open_research import build_cohort_inputs
 from swarmorg.pi_pool import PiSessionPool
@@ -14,7 +15,7 @@ from swarmorg.sandbox import SwarmOrgSandbox, sweep_dead_containers
 
 BASH_TOOL = {
     "name": "bash",
-    "description": "Execute a bash command inside your private /workspace (with access to /var/tmp/exports/project and /workspace/mail.py).",
+    "description": "Execute a bash command inside your private /workspace (with access to shared /var/tmp/exports/project).",
     "parameters": {
         "type": "object",
         "properties": {"command": {"type": "string", "description": "Shell command to run in bash -lc"}},
@@ -34,8 +35,8 @@ def _bound_text(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return text[:left] + marker + text[-(room - left):]
 
 
-def _tool_fp(cmd: str | None, res: dict[str, Any]) -> str:
-    raw = json.dumps([cmd, res.get("exit_code"), res.get("stdout"), res.get("stderr")], separators=(",", ":"))
+def _tool_fp(tool_name: str, args_obj: Any, res: dict[str, Any]) -> str:
+    raw = json.dumps([tool_name, args_obj, res.get("exit_code"), res.get("ok"), res.get("returned"), res.get("stdout"), res.get("stderr")], separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -64,14 +65,33 @@ async def run_cohort(
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
     horizon_s = int(cohort_seconds if cohort_seconds is not None else env_cfg["cohort_seconds"])
+    max_turns = int(env_cfg.get("max_turns_per_agent", 0) or 0)
     chosen_harness = harness or env_cfg.get("harness", "pi-sdk")
     cmd_timeout = float(env_cfg.get("command_timeout_seconds", 30))
     max_recoveries = int(env_cfg.get("max_actor_recoveries", 2))
     max_fail_frac = float(env_cfg.get("max_failed_actors_fraction", 0.0))
 
+    comms_cfg = env_cfg.get("comms") or {}
+    comms_mode = str(comms_cfg.get("mode", "native"))
+    allow_broadcast = bool(comms_cfg.get("allow_broadcast", True)) and comms_mode != "no_broadcast"
+    allow_channels = bool(comms_cfg.get("allow_channels", True))
+    unread_badge = bool(comms_cfg.get("unread_badge", True)) and comms_mode in ("native", "no_broadcast")
+    max_read_chars = int(comms_cfg.get("max_read_chars", 10_000))
+
     await asyncio.to_thread(sweep_dead_containers)
-    inputs = build_cohort_inputs(task_id, population)
+    inputs = build_cohort_inputs(task_id, population, comms_mode=comms_mode)
     (out_dir / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
+
+    bus: MessageBus | None = None
+    active_tools = [BASH_TOOL]
+    if comms_mode in ("native", "no_broadcast"):
+        bus = MessageBus(
+            inputs["actors"],
+            allow_broadcast=allow_broadcast,
+            allow_channels=allow_channels,
+            max_read_chars=max_read_chars,
+        )
+        active_tools = [BASH_TOOL, *native_comms_tools(allow_broadcast=allow_broadcast, allow_channels=allow_channels)]
 
     sandbox = SwarmOrgSandbox(inputs, env_cfg)
     gw_cfg = env_cfg["gateway"]
@@ -97,17 +117,24 @@ async def run_cohort(
 
     sb_info = await asyncio.to_thread(sandbox.start)
     registration = {
-        "schema": "swarmorg-v1",
+        "schema": "swarmorg-v2",
         "task": task_id,
         "domain": inputs["domain"],
         "family": inputs["family"],
         "population": population,
-        "channel": "direct",
+        "comms": {
+            "mode": comms_mode,
+            "allow_broadcast": allow_broadcast,
+            "allow_channels": allow_channels,
+            "unread_badge": unread_badge,
+            "tools": [t["name"] for t in active_tools],
+        },
         "model_alias": model_cfg["alias"],
         "model": model_cfg["model_id"],
         "harness": chosen_harness,
         "thinking_level": env_cfg.get("thinking_level", "medium"),
         "cohort_seconds": horizon_s,
+        "max_turns_per_agent": max_turns,
         "sandbox": sb_info,
         "opening_sha256": inputs["opening_sha256"],
         "initial_project_sha256": inputs["initial_project_sha256"],
@@ -140,6 +167,64 @@ async def run_cohort(
         if len(errors) / max(1, population) > max_fail_frac:
             _trigger_stop("participant_error")
 
+    async def _dispatch_tool(actor: str, tool_name: str, parsed_args: dict[str, Any], call_id: str) -> tuple[dict[str, Any], str]:
+        """Dispatch bash or native comms tools cleanly and return (raw_result, provider_json_string)."""
+        s_now = round(time.monotonic() - start_mono, 3)
+        if tool_name == "bash":
+            cmd = parsed_args.get("command") if isinstance(parsed_args, dict) else None
+            if not isinstance(cmd, str):
+                res = {"exit_code": 2, "stdout": "", "stderr": "Expected bash `command` string"}
+            else:
+                traces[actor].write({"s": s_now, "kind": "tool_start", "tool": "bash", "call_id": call_id, "command": cmd})
+                res = await sandbox.exec_command(actor, cmd, timeout=cmd_timeout)
+            traces[actor].write({
+                "s": round(time.monotonic() - start_mono, 3),
+                "kind": "tool_result",
+                "tool": "bash",
+                "call_id": call_id,
+                "exit_code": res.get("exit_code"),
+                "elapsed_ms": res.get("elapsed_ms"),
+            })
+            payload: dict[str, Any] = {
+                "exit_code": res.get("exit_code"),
+                "stdout": _bound_text(res.get("stdout", "")),
+                "stderr": _bound_text(res.get("stderr", "")),
+                "output_truncated": bool(res.get("output_truncated")),
+            }
+            if unread_badge and bus is not None:
+                badge = bus.unread_badge(actor)
+                if badge:
+                    payload["notifications"] = badge
+            return res, json.dumps(payload, ensure_ascii=False)
+
+        if bus is not None and tool_name == "send_message":
+            to = parsed_args.get("to") if isinstance(parsed_args, dict) else None
+            body = parsed_args.get("body") if isinstance(parsed_args, dict) else None
+            subject = parsed_args.get("subject") if isinstance(parsed_args, dict) else None
+            traces[actor].write({"s": s_now, "kind": "tool_start", "tool": "send_message", "call_id": call_id, "to": to})
+            res = bus.send_message(actor, to, body, subject)
+            traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "tool_result", "tool": "send_message", "call_id": call_id, "ok": res.get("ok"), "id": res.get("id")})
+            return res, json.dumps(res, ensure_ascii=False)
+
+        if bus is not None and tool_name == "read_messages":
+            unread_only = bool(parsed_args.get("unread_only", True)) if isinstance(parsed_args, dict) else True
+            scope = str(parsed_args.get("scope", "all")) if isinstance(parsed_args, dict) else "all"
+            limit = int(parsed_args.get("limit", 20)) if isinstance(parsed_args, dict) and parsed_args.get("limit") is not None else 20
+            after_seq = parsed_args.get("after_seq") if isinstance(parsed_args, dict) else None
+            traces[actor].write({"s": s_now, "kind": "tool_start", "tool": "read_messages", "call_id": call_id, "scope": scope, "unread_only": unread_only})
+            res = bus.read_messages(actor, unread_only=unread_only, scope=scope, limit=limit, after_seq=after_seq)
+            traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "tool_result", "tool": "read_messages", "call_id": call_id, "ok": res.get("ok"), "returned": res.get("returned")})
+            return res, json.dumps(res, ensure_ascii=False)
+
+        if bus is not None and tool_name == "list_channels":
+            traces[actor].write({"s": s_now, "kind": "tool_start", "tool": "list_channels", "call_id": call_id})
+            res = bus.list_channels(actor)
+            traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "tool_result", "tool": "list_channels", "call_id": call_id, "ok": res.get("ok")})
+            return res, json.dumps(res, ensure_ascii=False)
+
+        err = {"ok": False, "error": f"Unknown tool: {tool_name}"}
+        return err, json.dumps(err)
+
     for actor in inputs["actors"]:
         traces[actor] = ActorTrace(out_dir / f"{actor}.jsonl.gz")
 
@@ -154,11 +239,13 @@ async def run_cohort(
             tmp.write_text(json.dumps({
                 "elapsed_s": round(elapsed, 1),
                 "horizon_s": horizon_s,
+                "max_turns_per_agent": max_turns,
                 "active_agents": population - len(finished) - len(errors),
                 "responses": tot_resp,
                 "tools": tot_tools,
                 "tokens": tot_tok,
                 "avg_tpm": round(tot_tok / (elapsed / 60.0)),
+                "messages": bus.export()["total_messages"] if bus else 0,
                 "gateway": gateway.stats,
                 "errors": len(errors),
             }, indent=2) + "\n")
@@ -172,7 +259,7 @@ async def run_cohort(
         assert pi_pool is not None
         loop = asyncio.get_running_loop()
         for recovery in range(max_recoveries + 1):
-            if not _active():
+            if not _active() or (max_turns and usage[actor]["responses"] >= max_turns):
                 return
             sess = pi_pool.spawn_session(
                 actor=actor,
@@ -184,7 +271,7 @@ async def run_cohort(
                 max_output_tokens=int(env_cfg.get("max_output_tokens", 16384)),
                 context_window=int(env_cfg.get("context_window", 1_000_000)),
                 request_timeout_ms=int(env_cfg.get("request_timeout_seconds", 300) * 1000),
-                tools=[BASH_TOOL],
+                tools=active_tools,
                 loop=loop,
             )
             calls: dict[str, dict[str, Any]] = {}
@@ -220,34 +307,22 @@ async def run_cohort(
                         usage[actor]["tools"] += 1
                         call_id = str(msg["call_id"]).split("|")[0]
                         call = calls.get(call_id) or {}
+                        tool_name = call.get("name") or msg.get("name") or "bash"
                         raw_args = call.get("arguments")
                         try:
                             parsed = raw_args if isinstance(raw_args, dict) else json.loads(raw_args or "{}")
-                            cmd = parsed.get("command") if isinstance(parsed, dict) else None
                         except Exception:
-                            cmd = None
-                        if not isinstance(cmd, str):
-                            res = {"exit_code": 2, "stdout": "", "stderr": "Expected bash command string"}
-                        else:
-                            traces[actor].write({"s": s_now, "kind": "tool_start", "call_id": call_id, "command": cmd})
-                            res = await sandbox.exec_command(actor, cmd, timeout=cmd_timeout)
-                        fp = _tool_fp(cmd, res)
+                            parsed = {}
+                        res, out_str = await _dispatch_tool(actor, tool_name, parsed, call_id)
+                        fp = _tool_fp(tool_name, parsed, res)
                         if fp not in seen_fps:
                             seen_fps.add(fp)
                             turn_had_novel = True
-                        traces[actor].write({
-                            "s": round(time.monotonic() - start_mono, 3),
-                            "kind": "tool_result",
-                            "call_id": call_id,
-                            "exit_code": res.get("exit_code"),
-                            "elapsed_ms": res.get("elapsed_ms"),
-                        })
-                        sess.reply(msg["id"], output=json.dumps({
-                            "exit_code": res.get("exit_code"),
-                            "stdout": _bound_text(res.get("stdout", "")),
-                            "stderr": _bound_text(res.get("stderr", "")),
-                            "output_truncated": bool(res.get("output_truncated")),
-                        }))
+                        sess.reply(msg["id"], output=out_str)
+                        if max_turns and usage[actor]["responses"] >= max_turns:
+                            finished[actor] = "turn_limit"
+                            traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "turn_limit", "responses": usage[actor]["responses"]})
+                            return
                     elif kind == "settled":
                         err_msg = msg.get("error_message")
                         if err_msg:
@@ -255,6 +330,9 @@ async def run_cohort(
                                 finished[actor] = "context_limit"
                                 return
                             raise RuntimeError(str(err_msg))
+                        if max_turns and usage[actor]["responses"] >= max_turns:
+                            finished[actor] = "turn_limit"
+                            return
                         idle_streak = 0 if turn_had_novel else idle_streak + 1
                         turn_had_novel = False
                         if idle_streak > 6:
@@ -278,17 +356,19 @@ async def run_cohort(
                 _record_actor_error(actor, exc)
                 return
             finally:
-                # When cohort is shutting down, pi_pool.close_all() tears down all shards in parallel in <1s.
                 if not stop_ev.is_set():
                     await asyncio.to_thread(sess.close)
 
     async def _run_chat_actor(actor: str) -> None:
         messages: list[dict[str, Any]] = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
-        tools = [{"type": "function", "function": BASH_TOOL}]
+        tools = [{"type": "function", "function": t} for t in active_tools]
         seen_fps: set[str] = set()
         idle_streak = 0
         try:
             while _active():
+                if max_turns and usage[actor]["responses"] >= max_turns:
+                    finished[actor] = "turn_limit"
+                    return
                 req: dict[str, Any] = {
                     "model": model_cfg["model_id"],
                     "messages": messages,
@@ -315,6 +395,9 @@ async def run_cohort(
                 messages.append(amsg)
                 tool_calls = amsg.get("tool_calls") or []
                 if not tool_calls:
+                    if max_turns and usage[actor]["responses"] >= max_turns:
+                        finished[actor] = "turn_limit"
+                        return
                     idle_streak += 1
                     if idle_streak > 6:
                         finished[actor] = "quiescent"
@@ -325,30 +408,20 @@ async def run_cohort(
                 turn_novel = False
                 for tc in tool_calls:
                     usage[actor]["tools"] += 1
+                    tname = tc["function"]["name"]
                     try:
-                        args = json.loads(tc["function"].get("arguments") or "{}")
-                        cmd = args.get("command")
+                        parsed = json.loads(tc["function"].get("arguments") or "{}")
                     except Exception:
-                        cmd = None
-                    if not isinstance(cmd, str):
-                        res = {"exit_code": 2, "stdout": "", "stderr": "Expected bash command string"}
-                    else:
-                        traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "tool_start", "call_id": tc["id"], "command": cmd})
-                        res = await sandbox.exec_command(actor, cmd, timeout=cmd_timeout)
-                    fp = _tool_fp(cmd, res)
+                        parsed = {}
+                    res, out_str = await _dispatch_tool(actor, tname, parsed, tc["id"])
+                    fp = _tool_fp(tname, parsed, res)
                     if fp not in seen_fps:
                         seen_fps.add(fp)
                         turn_novel = True
-                    traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "tool_result", "call_id": tc["id"], "exit_code": res.get("exit_code")})
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": json.dumps({
-                            "exit_code": res.get("exit_code"),
-                            "stdout": _bound_text(res.get("stdout", "")),
-                            "stderr": _bound_text(res.get("stderr", "")),
-                        }),
-                    })
+                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out_str})
+                if max_turns and usage[actor]["responses"] >= max_turns:
+                    finished[actor] = "turn_limit"
+                    return
                 idle_streak = 0 if turn_novel else idle_streak + 1
                 if idle_streak > 6:
                     finished[actor] = "quiescent"
@@ -385,14 +458,20 @@ async def run_cohort(
     finally:
         telem.cancel()
         await asyncio.gather(telem, return_exceptions=True)
-        # Close local gateway FIRST so any inflight Pi HTTP requests abort in <1ms instead of waiting 5s!
         await gateway.close()
         if pi_pool is not None:
             await asyncio.to_thread(pi_pool.close_all)
         for tr in traces.values():
             tr.close()
 
-    # O(1)-RAM final export (<0.5s!) + guaranteed container cleanup
+    # Export native MessageBus log if active
+    comms_export = bus.export() if bus is not None else None
+    if comms_export is not None:
+        (out_dir / "comms.json.gz").write_bytes(
+            gzip.compress(json.dumps(comms_export, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), compresslevel=1)
+        )
+
+    # O(1)-RAM container final export + guaranteed container removal
     export_meta: dict[str, Any] = {}
     try:
         export_meta = await asyncio.to_thread(sandbox.export_final, out_dir)
@@ -404,7 +483,7 @@ async def run_cohort(
     research_seconds = round(min(time.monotonic(), deadline) - start_mono, 2)
     complete = (stop_reason in ("cohort_deadline", "all_finished")) and (len(errors) / max(1, population) <= max_fail_frac) and ("capture_final" not in errors)
     summary = {
-        "schema": "swarmorg-summary-v1",
+        "schema": "swarmorg-summary-v2",
         "complete": complete,
         "reason": stop_reason,
         "research_seconds": research_seconds,
@@ -414,7 +493,8 @@ async def run_cohort(
         "gateway_stats": gateway.stats,
         "errors": errors,
         "project_files_total": export_meta.get("project_count", 0),
-        "messages_total": export_meta.get("message_count", 0),
+        "messages_total": (comms_export["total_messages"] if comms_export is not None else export_meta.get("message_count", 0)),
+        "channels_created": len(comms_export["channels"]) if comms_export is not None else 0,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary

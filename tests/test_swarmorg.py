@@ -11,6 +11,7 @@ import unittest
 import httpx
 
 from swarmorg.analyze import analyze_cohort
+from swarmorg.comms import MessageBus, native_comms_tools
 from swarmorg.config import compute_account_memory_mb, load_env, select_models
 from swarmorg.gateway import SharedGateway, _parse_reset_seconds
 from swarmorg.matrix import archive_cohort, build_plan
@@ -75,6 +76,45 @@ class SwarmOrgUnitTests(unittest.TestCase):
                 await gw.close()
 
         asyncio.run(_run())
+
+    def test_native_message_bus_channels_pagination_and_ablations(self):
+        actors = [f"Research{i:02d}" for i in range(1, 9)]
+        bus = MessageBus(actors, allow_broadcast=True, allow_channels=True, max_read_chars=400)
+        r1 = bus.send_message("Research01", "all", "Public kickoff " + "x" * 180)
+        self.assertTrue(r1["ok"])
+        r2 = bus.send_message("Research02", "#numerics", "Testing spectral solver " + "y" * 180, subject="grid")
+        self.assertTrue(r2["ok"])
+        r3 = bus.send_message("Research01", "Research02", "Private check")
+        self.assertTrue(r3["ok"])
+        r4 = bus.send_message("Research02", "Research01", "Private reply")
+        self.assertTrue(r4["ok"])
+
+        # Unread badge shows exact breakdown for Research03 (did not receive DM between R01/R02)
+        badge3 = bus.unread_badge("Research03")
+        self.assertIn("1 unread public", badge3)
+        self.assertIn("1 unread channel", badge3)
+        self.assertNotIn("unread direct", badge3)
+
+        # Cursor pagination never truncates & respects max_read_chars
+        page1 = bus.read_messages("Research03", unread_only=True)
+        self.assertEqual(page1["returned"], 1)
+        self.assertEqual(page1["remaining_unread"], 1)
+        page2 = bus.read_messages("Research03", unread_only=True)
+        self.assertEqual(page2["returned"], 1)
+        self.assertEqual(page2["remaining_unread"], 0)
+        page3 = bus.read_messages("Research03", unread_only=True)
+        self.assertEqual(page3["returned"], 0)
+
+        # Channels listing
+        ch = bus.list_channels("Research03")
+        self.assertEqual(len(ch["channels"]), 1)
+        self.assertEqual(ch["channels"][0]["name"], "#numerics")
+
+        # No-broadcast ablation cleanly blocks 'all' while keeping DMs and #channels
+        nb = MessageBus(actors, allow_broadcast=False, allow_channels=True)
+        self.assertFalse(nb.send_message("Research01", "all", "blocked")["ok"])
+        self.assertTrue(nb.send_message("Research01", "#proof", "allowed")["ok"])
+        self.assertEqual(len(native_comms_tools(allow_broadcast=True, allow_channels=True)), 3)
 
     def test_fast_archiving_and_analyzer(self):
         with tempfile.TemporaryDirectory() as tmp:
