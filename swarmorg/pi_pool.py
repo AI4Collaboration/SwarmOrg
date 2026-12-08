@@ -222,8 +222,11 @@ class PiSessionPool:
         with self._lock:
             shards = list(self._shards)
             self._shards.clear()
-        for sh in shards:
-            sh.shutdown()
+        if not shards:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(shards)) as pool:
+            list(pool.map(lambda sh: sh.shutdown(), shards))
 
 
 class PooledPiSession:

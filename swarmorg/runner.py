@@ -278,7 +278,9 @@ async def run_cohort(
                 _record_actor_error(actor, exc)
                 return
             finally:
-                await asyncio.to_thread(sess.close)
+                # When cohort is shutting down, pi_pool.close_all() tears down all shards in parallel in <1s.
+                if not stop_ev.is_set():
+                    await asyncio.to_thread(sess.close)
 
     async def _run_chat_actor(actor: str) -> None:
         messages: list[dict[str, Any]] = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
@@ -383,9 +385,10 @@ async def run_cohort(
     finally:
         telem.cancel()
         await asyncio.gather(telem, return_exceptions=True)
+        # Close local gateway FIRST so any inflight Pi HTTP requests abort in <1ms instead of waiting 5s!
+        await gateway.close()
         if pi_pool is not None:
             await asyncio.to_thread(pi_pool.close_all)
-        await gateway.close()
         for tr in traces.values():
             tr.close()
 

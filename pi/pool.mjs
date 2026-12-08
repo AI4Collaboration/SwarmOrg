@@ -358,7 +358,7 @@ class SessionSlot {
 	async shutdown() {
 		this.cancelAll({ aborted: true });
 		if (this.session) {
-			await Promise.race([this.session.abort(), new Promise((resolve) => setTimeout(resolve, 5000))]);
+			await Promise.race([this.session.abort(), new Promise((resolve) => setTimeout(resolve, 1000))]);
 			this.session.dispose();
 			this.session = null;
 		}

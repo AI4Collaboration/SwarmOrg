@@ -231,6 +231,7 @@ class SharedGateway:
             },
         )
         self._server: asyncio.AbstractServer | None = None
+        self._active_writers: set[asyncio.StreamWriter] = set()
         self.base_url = ""
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
 
@@ -360,6 +361,7 @@ class SharedGateway:
     async def start_local_server(self) -> str:
         """Start keep-alive + chunked-capable local HTTP/1.1 server translating Pi SDK /a/<actor>/v1/responses."""
         async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            self._active_writers.add(writer)
             try:
                 while True:
                     try:
@@ -426,6 +428,7 @@ class SharedGateway:
             except Exception:
                 pass
             finally:
+                self._active_writers.discard(writer)
                 try:
                     writer.close()
                 except Exception:
@@ -454,7 +457,15 @@ class SharedGateway:
     async def close(self) -> None:
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
+            for w in list(self._active_writers):
+                try:
+                    w.close()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
         await self._client.aclose()
         for fh in self._log_handles.values():
             try:
