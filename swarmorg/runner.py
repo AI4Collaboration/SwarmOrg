@@ -342,7 +342,7 @@ async def run_cohort(
                         if idle_streak >= 2:
                             await asyncio.sleep(min(20.0, float(2 ** (idle_streak - 1))))
                         if _active():
-                            sess.prompt("Continue your research work, verify findings, or coordinate with peers if helpful.")
+                            sess.prompt("Continue your work on the task in /workspace/task.md.")
                     elif kind in ("fatal", "exited"):
                         raise RuntimeError(f"Pi session error: {msg}")
                 return
@@ -403,7 +403,7 @@ async def run_cohort(
                         finished[actor] = "quiescent"
                         return
                     await asyncio.sleep(min(15.0, float(2 ** idle_streak)))
-                    messages.append({"role": "user", "content": "Continue your research work, verify findings, or coordinate with peers if helpful."})
+                    messages.append({"role": "user", "content": "Continue your work on the task in /workspace/task.md."})
                     continue
                 turn_novel = False
                 for tc in tool_calls:

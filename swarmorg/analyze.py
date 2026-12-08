@@ -60,11 +60,11 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
     chan_count = 0
     channels_list: list[str] = []
     directed_pairs: set[tuple[str, str]] = set()
+    targeted_pairs: set[tuple[str, str]] = set()  # DM + #channel only (excludes all-hands public broadcast!)
     dm_pairs: set[tuple[str, str]] = set()
     readers: set[str] = set()
 
     if comms is not None:
-        # Native SwarmOrg MessageBus v1
         channels_list = [c["name"] for c in comms.get("channels", [])]
         for m in comms.get("messages", []):
             snd = m.get("sender")
@@ -89,6 +89,8 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
                     snd = m.get("sender")
                     if snd in actor_set and snd != reader:
                         directed_pairs.add((snd, reader))
+                        if m.get("scope") in ("direct", "channel"):
+                            targeted_pairs.add((snd, reader))
     else:
         # Legacy mail.py receipts inside final_state.json.gz
         for m in final.get("messages", []):
@@ -111,26 +113,30 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
                         if snd in actor_set and snd != reader:
                             directed_pairs.add((snd, reader))
 
-    recip_pairs = {tuple(sorted((u, v))) for (u, v) in directed_pairs if (v, u) in directed_pairs}
-    dm_recip_pairs = {tuple(sorted((u, v))) for (u, v) in dm_pairs if (v, u) in dm_pairs}
-    adj = defaultdict(set)
-    for u, v in recip_pairs:
-        adj[u].add(v)
-        adj[v].add(u)
-    visited, lcc = set(), 0
-    for a in actors:
-        if a in visited:
-            continue
-        comp, stack = set(), [a]
-        while stack:
-            cur = stack.pop()
-            if cur in comp:
+    def _lcc_and_deg(pairs_set):
+        rp = {tuple(sorted((u, v))) for (u, v) in pairs_set if (v, u) in pairs_set}
+        a_map = defaultdict(set)
+        for u, v in rp:
+            a_map[u].add(v)
+            a_map[v].add(u)
+        vis, best = set(), 0
+        for a in actors:
+            if a in vis:
                 continue
-            comp.add(cur)
-            stack.extend(adj[cur] - comp)
-        visited |= comp
-        lcc = max(lcc, len(comp))
-    deg = [len(adj[a]) for a in actors]
+            comp, st = set(), [a]
+            while st:
+                cur = st.pop()
+                if cur in comp:
+                    continue
+                comp.add(cur)
+                st.extend(a_map[cur] - comp)
+            vis |= comp
+            best = max(best, len(comp))
+        return rp, (best if rp else (1 if actors else 0)), [len(a_map[a]) for a in actors]
+
+    recip_pairs, lcc, deg = _lcc_and_deg(directed_pairs)
+    targ_recip_pairs, targeted_lcc, _ = _lcc_and_deg(targeted_pairs)
+    dm_recip_pairs = {tuple(sorted((u, v))) for (u, v) in dm_pairs if (v, u) in dm_pairs}
     s_vec = [send_counts.get(a, 0) for a in actors]
     tot_msgs = sum(s_vec)
     top_sender, top_cnt = send_counts.most_common(1)[0] if send_counts else (None, 0)
@@ -141,6 +147,13 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
     personal_dirs = [d for d in subdirs if re.match(r"^research\d+", d, re.I)]
     func_dirs = sorted(d for d in subdirs if not re.match(r"^research\d+", d, re.I))
     owners = Counter(project[f].get("owner") for f in new_files)
+    dir_authors = defaultdict(set)
+    for f in new_files:
+        if "/" in f:
+            own = project[f].get("owner")
+            if own in actor_set:
+                dir_authors[f.split("/", 1)[0]].add(own)
+    shared_dir_collabs = sum(1 for authors in dir_authors.values() if len(authors) >= 2)
     p_vec = [owners.get(a, 0) for a in actors]
 
     u_vals = list(summ.get("usage", {}).values())
@@ -166,8 +179,11 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
         "chan_frac": round(chan_count / tot_msgs, 3) if tot_msgs else 0.0,
         "directed_pairs": len(directed_pairs),
         "reciprocal_pairs": len(recip_pairs),
+        "targeted_reciprocal_pairs": len(targ_recip_pairs),
         "dm_reciprocal_pairs": len(dm_recip_pairs),
-        "lcc": lcc if recip_pairs else (1 if actors else 0),
+        "lcc": lcc,
+        "targeted_lcc": targeted_lcc,
+        "shared_dir_collabs": shared_dir_collabs,
         "centralization": round(freeman_centralization(deg, N), 3),
         "mail_gini": round(gini(s_vec), 3),
         "top_sender": top_sender,
@@ -201,15 +217,15 @@ def main() -> None:
     rows = [analyze_cohort(p) for p in targets]
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
-    print("| Model | Task | N | Resp/Ag | Senders% | Readers% | Msgs/100r | DM% | #Chan% | #Chans | LCC | MailGini | /proj/100r | Code/100r | Gov | Audit |")
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| Model | Task | N | Resp/Ag | Senders% | Readers% | Msgs/100r | DM% | #Chan% | #Chans | LCC | TargLCC | MailGini | /proj/100r | CoDirs | Gov | Audit |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"])):
         print(
             f"| {r['model']} | {r['task']} | {r['N']} | {r['resp_per_agent']:.1f} | "
             f"{r['senders_pct']:.0f}% | {r['readers_pct']:.0f}% | {r['msgs_per_100resp']:.2f} | "
             f"{100*r['dm_frac']:.0f}% | {100*r['chan_frac']:.0f}% | {r['channels_created']} | "
-            f"{r['lcc']}/{r['N']} | {r['mail_gini']:.2f} | {r['proj_per_100resp']:.2f} | "
-            f"{r['code_per_100resp']:.2f} | {r['gov_docs']} | {r['audit_docs']} |"
+            f"{r['lcc']}/{r['N']} | {r['targeted_lcc']}/{r['N']} | {r['mail_gini']:.2f} | {r['proj_per_100resp']:.2f} | "
+            f"{r['shared_dir_collabs']} | {r['gov_docs']} | {r['audit_docs']} |"
         )
 
 

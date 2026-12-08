@@ -160,35 +160,15 @@ def _read_bounded(proc: subprocess.Popen, *, timeout_s: float, max_bytes: int, h
         if rem <= 0:
             timed_out = True
             break
+        exited = proc.poll() is not None
         try:
-            events = poller.poll(int(min(0.2, rem) * 1000))
+            events = poller.poll(50 if exited else int(min(0.2, rem) * 1000))
         except OSError:
             break
         if not events:
-            if proc.poll() is not None:
-                for fd in list(open_fds):
-                    try:
-                        chunk = os.read(fd, 65536)
-                        if not chunk:
-                            open_fds.discard(fd)
-                            try: poller.unregister(fd)
-                            except KeyError: pass
-                        elif fd == fd_out:
-                            total_out += len(chunk)
-                            if len(out_buf) < max_bytes:
-                                out_buf.extend(chunk[: max_bytes - len(out_buf)])
-                        else:
-                            total_err += len(chunk)
-                            if len(err_buf) < max_bytes:
-                                err_buf.extend(chunk[: max_bytes - len(err_buf)])
-                    except BlockingIOError:
-                        open_fds.discard(fd)
-                        try: poller.unregister(fd)
-                        except KeyError: pass
-                    except OSError:
-                        open_fds.discard(fd)
-                        try: poller.unregister(fd)
-                        except KeyError: pass
+            if exited:
+                # Shell already exited cleanly; do not hang waiting for detached background children holding stdout/stderr open!
+                break
             continue
         for fd, ev_mask in events:
             if fd not in open_fds:
@@ -250,13 +230,16 @@ def handle_exec(msg: dict) -> dict:
     nproc_limit = int(msg.get("command_nproc_limit", 0))
     uid, ns_pid = NS_PIDS[actor]
 
-    # Build clean per-command RLIMIT wrapper via shell ulimit (applies strictly to the unprivileged child!)
-    ulimits = []
+    # Build clean per-command wrapper:
+    # - umask 000 lets peers collaborate inside shared /var/tmp/exports/project subdirectories
+    #   while each agent's private /workspace remains mode 0700 inside its own mount namespace!
+    # - per-command RLIMIT_AS & RLIMIT_NPROC isolate runaway allocations/forks per agent.
+    preamble = ["umask 000"]
     if mem_limit_mb > 0:
-        ulimits.append(f"ulimit -v {mem_limit_mb * 1024} 2>/dev/null || true")
+        preamble.append(f"ulimit -v {mem_limit_mb * 1024} 2>/dev/null || true")
     if nproc_limit > 0:
-        ulimits.append(f"ulimit -u {nproc_limit} 2>/dev/null || true")
-    wrapped_cmd = ("; ".join(ulimits) + "\n" + command) if ulimits else command
+        preamble.append(f"ulimit -u {nproc_limit} 2>/dev/null || true")
+    wrapped_cmd = "; ".join(preamble) + "\n" + command
 
     argv = [
         "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",

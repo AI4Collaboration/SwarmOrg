@@ -217,6 +217,7 @@ class SharedGateway:
         self.token = secrets.token_urlsafe(24)
         self._sem = asyncio.Semaphore(max(1, int(max_inflight)))
         self._token_window: deque[tuple[float, int]] = deque()
+        self._inflight_est_tokens = 0
         self._cooldown_until = 0.0
         self._caches: dict[str, dict[str, dict]] = {}
         self._log_handles: dict[str, gzip.GzipFile] = {}
@@ -244,7 +245,7 @@ class SharedGateway:
             self._log_handles[actor] = fh
         fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
-    async def _pace(self) -> None:
+    async def _pace(self, est_tokens: int = 0) -> None:
         while True:
             now = time.monotonic()
             if self._cooldown_until > now:
@@ -254,8 +255,9 @@ class SharedGateway:
                 while self._token_window and now - self._token_window[0][0] >= 60.0:
                     self._token_window.popleft()
                 used = sum(tok for _, tok in self._token_window)
-                if used >= self.tpm_limit and self._token_window:
-                    wait_s = max(0.2, min(4.0, 60.05 - (now - self._token_window[0][0])))
+                # Predictive budget: include currently inflight estimated tokens so 100 agents don't burst into 429!
+                if used + self._inflight_est_tokens + est_tokens >= self.tpm_limit and (self._token_window or self._inflight_est_tokens > 0):
+                    wait_s = max(0.25, min(3.0, (60.05 - (now - self._token_window[0][0])) if self._token_window else 1.0))
                     await asyncio.sleep(wait_s)
                     continue
             return
@@ -268,9 +270,9 @@ class SharedGateway:
         if rem is not None and lim is not None:
             try:
                 rem_f, lim_f = float(rem), float(lim)
-                if lim_f > 0 and rem_f < lim_f * 0.08:
+                if lim_f > 0 and rem_f < max(lim_f * 0.20, self._inflight_est_tokens * 1.2):
                     reset_s = _parse_reset_seconds(headers.get("x-ratelimit-reset-tokens")) or 2.0
-                    pace_s = min(3.0, max(0.3, reset_s * 0.1))
+                    pace_s = min(4.0, max(0.4, reset_s * 0.15))
                     self._cooldown_until = max(self._cooldown_until, time.monotonic() + pace_s)
             except ValueError:
                 pass
@@ -279,12 +281,17 @@ class SharedGateway:
         url = f"{self.api_base}/chat/completions"
         self.stats["requests"] += 1
         t0 = time.monotonic()
+        est_tokens = max(2000, len(json.dumps(request_body, ensure_ascii=False)) // 4 + 2000)
         last_err: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
-            await self._pace()
+            await self._pace(est_tokens)
             try:
-                async with self._sem:
-                    resp = await self._client.post(url, json=request_body)
+                self._inflight_est_tokens += est_tokens
+                try:
+                    async with self._sem:
+                        resp = await self._client.post(url, json=request_body)
+                finally:
+                    self._inflight_est_tokens = max(0, self._inflight_est_tokens - est_tokens)
                 self._note_headers(resp.headers)
                 if resp.status_code == 200:
                     data = resp.json()

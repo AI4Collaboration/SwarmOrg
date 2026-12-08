@@ -105,15 +105,28 @@ class SwarmOrgUnitTests(unittest.TestCase):
         page3 = bus.read_messages("Research03", unread_only=True)
         self.assertEqual(page3["returned"], 0)
 
-        # Channels listing
-        ch = bus.list_channels("Research03")
+        # Channels listing + per-scope read tracking (reading #numerics marks it read & updates unread badge!)
+        ch = bus.list_channels("Research04")
         self.assertEqual(len(ch["channels"]), 1)
         self.assertEqual(ch["channels"][0]["name"], "#numerics")
+        self.assertEqual(ch["channels"][0]["unread"], 1)
+        ch_read = bus.read_messages("Research04", unread_only=True, scope="#numerics")
+        self.assertEqual(ch_read["returned"], 1)
+        # Re-reading #numerics with unread_only=True must now return 0 (per-message read state!)
+        self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="#numerics")["returned"], 0)
+        self.assertEqual(bus.list_channels("Research04")["channels"][0]["unread"], 0)
+        # Reading scope="channel" works cleanly too
+        bus.send_message("Research01", "#proofs,#numerics,Research04", "Cross-posted update", subject="sync")
+        self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="channel")["returned"], 2)
+        self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="direct")["returned"], 1)
+        self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="public")["returned"], 1)
+        self.assertEqual(bus.unread_badge("Research04"), "")
 
         # No-broadcast ablation cleanly blocks 'all' while keeping DMs and #channels
         nb = MessageBus(actors, allow_broadcast=False, allow_channels=True)
         self.assertFalse(nb.send_message("Research01", "all", "blocked")["ok"])
-        self.assertTrue(nb.send_message("Research01", "#proof", "allowed")["ok"])
+        self.assertFalse(nb.send_message("Research01", "all,#proof", "blocked")["ok"])
+        self.assertTrue(nb.send_message("Research01", "#proof,Research02", "allowed")["ok"])
         self.assertEqual(len(native_comms_tools(allow_broadcast=True, allow_channels=True)), 3)
 
     def test_fast_archiving_and_analyzer(self):
@@ -194,8 +207,8 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertTrue(flood["output_truncated"])
                 self.assertTrue(flood["output_flood"])
 
-                # 4. Runaway memory bomb containment (2 GB alloc killed by 1 GB RLIMIT_AS without harming peers!)
-                bomb = await sb.exec_command("Research04", "python3 -c 'a = bytearray(2 * 1024**3); print(len(a))'")
+                # 4. Runaway memory bomb containment (3 GB alloc killed by 2 GB RLIMIT_AS without harming peers!)
+                bomb = await sb.exec_command("Research04", "python3 -c 'a = bytearray(3 * 1024**3); print(len(a))'")
                 self.assertNotEqual(bomb["exit_code"], 0)
                 # Sibling agent remains 100% healthy!
                 peer_ok = await sb.exec_command("Research05", "echo still_alive")
@@ -207,6 +220,24 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 r6 = await sb.exec_command("Research06", "cat /workspace/mine.txt")
                 self.assertEqual(r6["exit_code"], 0)
                 self.assertEqual(r6["stdout"].strip(), "Research06")
+
+                # 4c. umask 000 enables true multi-agent co-editing inside shared /project subdirectories!
+                co1 = await sb.exec_command("Research07", "mkdir -p /var/tmp/exports/project/sections && echo 'part1' > /var/tmp/exports/project/sections/r07.md")
+                self.assertEqual(co1["exit_code"], 0, co1["stderr"])
+                co2 = await sb.exec_command("Research08", "echo 'part2' > /var/tmp/exports/project/sections/r08.md && echo 'appended' >> /var/tmp/exports/project/sections/r07.md")
+                self.assertEqual(co2["exit_code"], 0, co2["stderr"])
+
+                # 4d. Compiled binary executes cleanly inside /var/tmp/exports/project (no `noexec` exit 126!)
+                bin_test = await sb.exec_command("Research09", "printf '#!/bin/sh\\necho exec_ok\\n' > /var/tmp/exports/project/runme.sh && chmod +x /var/tmp/exports/project/runme.sh && /var/tmp/exports/project/runme.sh")
+                self.assertEqual(bin_test["exit_code"], 0, bin_test["stderr"])
+                self.assertEqual(bin_test["stdout"].strip(), "exec_ok")
+
+                # 4e. Backgrounded child (`sleep 30 &`) must NOT cause bash command to hang until timeout!
+                t_bg0 = time.monotonic()
+                bg_res = await sb.exec_command("Research10", "sleep 30 & echo bg_ok")
+                self.assertLess(time.monotonic() - t_bg0, 3.0)
+                self.assertEqual(bg_res["exit_code"], 0, bg_res["stderr"])
+                self.assertEqual(bg_res["stdout"].strip(), "bg_ok")
 
                 # 5. mail.py broadcast + targeted DM + causal receipts + shared /project write
                 s1 = await sb.exec_command("Research01", "python3 /workspace/mail.py send all 'hello cohort'")

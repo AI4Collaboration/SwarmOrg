@@ -17,9 +17,9 @@ from swarmorg.open_research import account_ids
 
 
 def resolve_docker_image(configured: str) -> str:
-    """Resolve an available local Docker image (supports explicit ID/tag or fallback to swarmform-base)."""
+    """Resolve an available local Docker image (prefers swarmorg-sci:latest, falls back cleanly to swarmform-base or python:3.12-slim)."""
     candidates = [configured]
-    if configured == "swarmform-base:latest":
+    if configured in ("swarmorg-sci:latest", "swarmform-base:latest"):
         try:
             out = subprocess.check_output(
                 ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
@@ -27,7 +27,7 @@ def resolve_docker_image(configured: str) -> str:
             )
             for line in out.splitlines():
                 if line.startswith("swarmform-base:"):
-                    candidates.insert(0, line.strip())
+                    candidates.append(line.strip())
                     break
             candidates.append("python:3.12-slim")
         except Exception:
@@ -115,8 +115,8 @@ class SwarmOrgSandbox:
             f"--memory={mem_mb * self.population}m",
             f"--pids-limit={pids_limit}",
             "--tmpfs", "/run/swarmorg:rw,nosuid,nodev,size=4m,mode=0700",
-            "--tmpfs", "/workspace:rw,nosuid,nodev,size=1m,mode=0700",
-            "--tmpfs", f"/var/tmp/exports:rw,nodev,size={exports_mb}m,mode=1777",
+            "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=1m,mode=0700",
+            "--tmpfs", f"/var/tmp/exports:rw,exec,nodev,size={exports_mb}m,mode=1777",
             self.image_id, "sleep", "infinity",
         ]
         res = subprocess.run(run_cmd, capture_output=True, text=True, timeout=60)

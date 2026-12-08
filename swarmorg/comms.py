@@ -1,8 +1,5 @@
-"""Native zero-truncation SwarmOrg MessageBus: DMs, broadcasts, spontaneous #channels, cursor pagination, causal receipts."""
-from collections import defaultdict
-import gzip
+"""Refined native zero-truncation SwarmOrg MessageBus: exact per-message read state, mixed multi-target sends, #channels, causal receipts."""
 import json
-from pathlib import Path
 import re
 import threading
 import time
@@ -13,7 +10,7 @@ MAX_BODY_CHARS = 8000
 
 
 class MessageBus:
-    """Thread-safe host-side communication fabric with exact causal delivery & read receipts (zero truncation, zero shell quoting errors)."""
+    """Thread-safe host-side communication fabric with exact per-message read tracking & mixed multi-target delivery."""
 
     def __init__(
         self,
@@ -32,26 +29,23 @@ class MessageBus:
         self._seq = 0
         self._messages: list[dict[str, Any]] = []
         self._channels: dict[str, dict[str, Any]] = {}
-        # Per-actor last-read message sequence cursor per scope ("__all__" global cursor for unread_only=True)
-        self._cursor: dict[str, int] = {a: 0 for a in actors}
+        # Exact set of message seqs already read by each actor (works identically across all/direct/public/channel/#topic!)
+        self._seen_seqs: dict[str, set[int]] = {a: set() for a in actors}
         self._receipts: list[dict[str, Any]] = []
         self._t0 = time.monotonic()
 
     def _visible_to(self, msg: dict[str, Any], actor: str) -> bool:
         scope = msg["scope"]
-        if scope == "public":
+        if scope in ("public", "channel"):
             return True
-        if scope == "channel":
-            return True
-        # Direct message visible to sender and explicit recipients
         return actor == msg["sender"] or actor in msg["recipients"]
 
     def unread_counts(self, actor: str) -> dict[str, int]:
         with self._lock:
-            cur = self._cursor.get(actor, 0)
+            seen = self._seen_seqs.get(actor, set())
             direct = public = channel = 0
             for m in self._messages:
-                if m["seq"] <= cur or m["sender"] == actor:
+                if m["seq"] in seen or m["sender"] == actor:
                     continue
                 if m["scope"] == "public":
                     public += 1
@@ -75,71 +69,106 @@ class MessageBus:
         extra = f" ({c['channels_total']} active #channels)" if c["channels_total"] else ""
         return f"[messages: {', '.join(parts)}{extra}]"
 
-    def send_message(self, sender: str, to: str, body: str, subject: str | None = None) -> dict[str, Any]:
+    def send_message(self, sender: str, to: Any, body: str, subject: str | None = None) -> dict[str, Any]:
         if sender not in self.actor_set:
             return {"ok": False, "error": f"Unknown sender {sender}"}
-        if not isinstance(to, str) or not to.strip():
-            return {"ok": False, "error": "Recipient `to` must be 'all', peer ID(s) like 'Research02' or 'Research02,Research03', or a '#channel' name."}
+        # Accept either comma-separated string or list of target strings
+        if isinstance(to, list):
+            tokens = [str(x).strip() for x in to if str(x).strip()]
+        elif isinstance(to, str):
+            tokens = [p.strip() for p in to.split(",") if p.strip()]
+        else:
+            tokens = []
+        if not tokens:
+            return {"ok": False, "error": "Recipient `to` must be 'all', peer ID(s) like 'Research02', or '#channel' name(s)."}
         if not isinstance(body, str) or not body.strip():
             return {"ok": False, "error": "Message `body` must be a non-empty string."}
 
-        raw_to = to.strip()
+        want_public = False
+        channels: list[str] = []
+        direct_peers: list[str] = []
+        invalid: list[str] = []
+        for tok in tokens:
+            if tok.lower() == "all":
+                want_public = True
+            elif tok.startswith("#"):
+                if not CHANNEL_RE.fullmatch(tok):
+                    invalid.append(tok)
+                else:
+                    ch = tok.lower()
+                    if ch not in channels:
+                        channels.append(ch)
+            elif tok in self.actor_set:
+                if tok not in direct_peers:
+                    direct_peers.append(tok)
+            else:
+                invalid.append(tok)
+
+        if invalid:
+            return {"ok": False, "error": f"Invalid target(s): {invalid}. Use 'all', peer IDs ({self.actors[0]}..{self.actors[-1]}), or '#channel' names."}
+        if want_public and not self.allow_broadcast:
+            return {"ok": False, "error": "Public broadcast (`all`) is disabled in this environment; send to specific peers or a #channel instead."}
+        if channels and not self.allow_channels:
+            return {"ok": False, "error": "Topic #channels are disabled in this environment."}
+
         trimmed_body = body[:MAX_BODY_CHARS]
         body_truncated = len(body) > MAX_BODY_CHARS
         subj = str(subject).strip()[:200] if subject else None
 
-        if raw_to.lower() == "all":
-            if not self.allow_broadcast:
-                return {"ok": False, "error": "Public broadcast (`to='all'`) is disabled in this environment; send to specific peers or a #channel instead."}
-            scope = "public"
-            channel_name = None
-            recipients = ["all"]
-        elif raw_to.startswith("#"):
-            if not self.allow_channels:
-                return {"ok": False, "error": "Channels (`#topic`) are disabled in this environment."}
-            if not CHANNEL_RE.fullmatch(raw_to):
-                return {"ok": False, "error": "Channel names must match #letters/digits/._- (2-48 chars), e.g. '#numerics'."}
-            scope = "channel"
-            channel_name = raw_to.lower()
-            recipients = [channel_name]
-        else:
-            targets = [p.strip() for p in raw_to.split(",") if p.strip()]
-            invalid = [t for t in targets if t not in self.actor_set]
-            if not targets or invalid:
-                return {"ok": False, "error": f"Unknown recipient(s): {invalid}. Valid peer IDs: {self.actors[0]}..{self.actors[-1]}, 'all', or '#channel'."}
-            scope = "direct"
-            channel_name = None
-            recipients = sorted(set(targets))
+        # Deliver cleanly as distinct scoped envelopes when mixed targets are specified
+        envelopes: list[tuple[str, str | None, list[str]]] = []
+        if want_public:
+            envelopes.append(("public", None, ["all"]))
+        for ch in channels:
+            envelopes.append(("channel", ch, [ch]))
+        if direct_peers:
+            envelopes.append(("direct", None, sorted(direct_peers)))
 
+        created_ids: list[str] = []
         with self._lock:
-            self._seq += 1
-            seq = self._seq
             now_s = round(time.monotonic() - self._t0, 3)
-            msg = {
-                "seq": seq,
-                "id": f"m{seq:06d}",
-                "t_s": now_s,
-                "t_unix": time.time(),
-                "sender": sender,
-                "scope": scope,
-                "channel": channel_name,
-                "recipients": recipients,
-                "subject": subj,
-                "body": trimmed_body,
-                "body_truncated": body_truncated,
-            }
-            self._messages.append(msg)
-            if channel_name:
-                ch = self._channels.setdefault(channel_name, {"name": channel_name, "created_by": sender, "created_s": now_s, "count": 0, "last_sender": sender, "last_s": now_s})
-                ch["count"] += 1
-                ch["last_sender"] = sender
-                ch["last_s"] = now_s
-            self._receipts.append({
-                "op": "send", "seq": seq, "id": msg["id"], "t_s": now_s,
-                "actor": sender, "scope": scope, "channel": channel_name, "recipients": recipients,
-                "bytes": len(trimmed_body.encode("utf-8")),
-            })
-            return {"ok": True, "id": msg["id"], "seq": seq, "scope": scope, "recipients": recipients}
+            for scope, ch_name, recipients in envelopes:
+                self._seq += 1
+                seq = self._seq
+                mid = f"m{seq:06d}"
+                msg = {
+                    "seq": seq,
+                    "id": mid,
+                    "t_s": now_s,
+                    "t_unix": time.time(),
+                    "sender": sender,
+                    "scope": scope,
+                    "channel": ch_name,
+                    "recipients": recipients,
+                    "subject": subj,
+                    "body": trimmed_body,
+                    "body_truncated": body_truncated,
+                }
+                self._messages.append(msg)
+                self._seen_seqs[sender].add(seq)
+                created_ids.append(mid)
+                if ch_name:
+                    ch_obj = self._channels.setdefault(ch_name, {
+                        "name": ch_name, "created_by": sender, "created_s": now_s,
+                        "count": 0, "last_sender": sender, "last_s": now_s, "last_subject": subj,
+                    })
+                    ch_obj["count"] += 1
+                    ch_obj["last_sender"] = sender
+                    ch_obj["last_s"] = now_s
+                    if subj:
+                        ch_obj["last_subject"] = subj
+                self._receipts.append({
+                    "op": "send", "seq": seq, "id": mid, "t_s": now_s,
+                    "actor": sender, "scope": scope, "channel": ch_name, "recipients": recipients,
+                    "bytes": len(trimmed_body.encode("utf-8")),
+                })
+        return {
+            "ok": True,
+            "id": created_ids[0],
+            "ids": created_ids,
+            "delivered": len(created_ids),
+            "targets": [ch or ",".join(recs) for _, ch, recs in envelopes],
+        }
 
     def read_messages(
         self,
@@ -156,27 +185,30 @@ class MessageBus:
         scope_norm = (scope or "all").strip()
         if scope_norm.startswith("#"):
             scope_norm = scope_norm.lower()
+        else:
+            scope_norm = scope_norm.lower()
 
         with self._lock:
-            min_seq = int(after_seq) if after_seq is not None else (self._cursor.get(reader, 0) if unread_only else 0)
+            seen = self._seen_seqs[reader]
+            min_seq = int(after_seq) if after_seq is not None else 0
             matched = []
             for m in self._messages:
-                if m["seq"] <= min_seq:
+                if after_seq is not None and m["seq"] <= min_seq:
                     continue
                 if not self._visible_to(m, reader):
                     continue
-                # Don't echo reader's own messages when fetching unread_only
-                if unread_only and m["sender"] == reader:
+                if unread_only and (m["seq"] in seen or m["sender"] == reader):
                     continue
                 if scope_norm == "direct" and m["scope"] != "direct":
                     continue
                 elif scope_norm == "public" and m["scope"] != "public":
                     continue
+                elif scope_norm in ("channel", "channels") and m["scope"] != "channel":
+                    continue
                 elif scope_norm.startswith("#") and m.get("channel") != scope_norm:
                     continue
                 matched.append(m)
 
-            # Fit cleanly under max_read_chars so provider context NEVER silently truncates!
             returned = []
             used_chars = 0
             for m in matched:
@@ -199,13 +231,11 @@ class MessageBus:
                 returned.append(entry)
                 used_chars += entry_len
 
-            remaining = len(matched) - len(returned)
-            if unread_only and scope_norm == "all" and after_seq is None:
-                if returned:
-                    self._cursor[reader] = max(self._cursor[reader], returned[-1]["seq"])
-                elif not matched and self._messages:
-                    self._cursor[reader] = max(self._cursor[reader], self._messages[-1]["seq"])
+            # Mark EVERY returned message as read for this actor regardless of scope!
+            for entry in returned:
+                seen.add(entry["seq"])
 
+            remaining = len(matched) - len(returned)
             now_s = round(time.monotonic() - self._t0, 3)
             if returned:
                 self._receipts.append({
@@ -217,7 +247,7 @@ class MessageBus:
                     "messages": [{"id": x["id"], "seq": x["seq"], "sender": x["sender"], "scope": x["scope"], "channel": x.get("channel")} for x in returned],
                 })
             else:
-                self._receipts.append({"op": "read_empty", "t_s": now_s, "actor": reader, "scope": scope_norm})
+                self._receipts.append({"op": "read_empty", "t_s": now_s, "actor": reader, "scope": scope_norm, "unread_only": unread_only})
 
             return {
                 "ok": True,
@@ -230,13 +260,22 @@ class MessageBus:
 
     def list_channels(self, actor: str) -> dict[str, Any]:
         with self._lock:
-            rows = sorted(self._channels.values(), key=lambda c: (-c["count"], c["name"]))
+            seen = self._seen_seqs.get(actor, set())
+            unread_by_ch: dict[str, int] = {}
+            for m in self._messages:
+                ch = m.get("channel")
+                if ch and m["seq"] not in seen and m["sender"] != actor:
+                    unread_by_ch[ch] = unread_by_ch.get(ch, 0) + 1
+            rows = [
+                {**c, "unread": unread_by_ch.get(c["name"], 0)}
+                for c in sorted(self._channels.values(), key=lambda c: (-c["count"], c["name"]))
+            ]
             return {"ok": True, "channels": rows, "total_messages": len(self._messages)}
 
     def export(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "schema": "swarmorg-comms-v1",
+                "schema": "swarmorg-comms-v2",
                 "messages": list(self._messages),
                 "channels": list(self._channels.values()),
                 "receipts": list(self._receipts),
@@ -246,19 +285,19 @@ class MessageBus:
 
 def native_comms_tools(*, allow_broadcast: bool = True, allow_channels: bool = True) -> list[dict[str, Any]]:
     """Build neutral, zero-role-bias tool definitions for native SwarmOrg communication."""
-    to_parts = ["a peer ID (e.g. 'Research02') or comma-separated peer IDs (e.g. 'Research02,Research05')"]
+    to_parts = ["one or more peer IDs (e.g. 'Research02' or 'Research02,Research05')"]
     if allow_broadcast:
-        to_parts.append("'all' for a public message to all participants")
+        to_parts.append("'all' for a public message")
     if allow_channels:
-        to_parts.append("any '#channel' topic name (e.g. '#numerics') to post to or create a topic channel")
+        to_parts.append("one or more '#channel' topic names (e.g. '#numerics')")
     tools = [
         {
             "name": "send_message",
-            "description": f"Send a message to {', '.join(to_parts)}.",
+            "description": f"Send a message to {', '.join(to_parts)}. Comma-separated combinations are supported.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string", "description": "Target address: 'all', peer ID(s), or '#channel'."},
+                    "to": {"type": "string", "description": "Target address(es): 'all', peer ID(s), '#channel'(s), or comma-separated combinations."},
                     "body": {"type": "string", "description": "Message text."},
                     "subject": {"type": "string", "description": "Optional short subject line."},
                 },
@@ -267,12 +306,12 @@ def native_comms_tools(*, allow_broadcast: bool = True, allow_channels: bool = T
         },
         {
             "name": "read_messages",
-            "description": "Read messages addressed to you, public messages, or channel messages with cursor pagination (no truncation).",
+            "description": "Read unread or historical messages with automatic per-message read tracking and pagination (never truncated).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "unread_only": {"type": "boolean", "description": "If true (default), return only messages since your last read."},
-                    "scope": {"type": "string", "description": "'all' (default), 'direct', 'public', or a '#channel' name."},
+                    "unread_only": {"type": "boolean", "description": "If true (default), return only messages you have not yet read."},
+                    "scope": {"type": "string", "description": "'all' (default), 'direct', 'public', 'channel', or a specific '#channel' name."},
                     "limit": {"type": "integer", "description": "Max messages to return per call (1-50, default 20)."},
                     "after_seq": {"type": "integer", "description": "Optional sequence cursor to paginate forward."},
                 },
@@ -282,7 +321,7 @@ def native_comms_tools(*, allow_broadcast: bool = True, allow_channels: bool = T
     if allow_channels:
         tools.append({
             "name": "list_channels",
-            "description": "List active topic #channels created by participants and their message counts.",
+            "description": "List active topic #channels created by participants, with message and unread counts.",
             "parameters": {"type": "object", "properties": {}},
         })
     return tools
