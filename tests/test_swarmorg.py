@@ -162,6 +162,12 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(peer_ok["exit_code"], 0)
                 self.assertEqual(peer_ok["stdout"].strip(), "still_alive")
 
+                # 4b. Agent running `pkill -9 sleep` cannot kill its root-owned mount-namespace anchor!
+                await sb.exec_command("Research06", "pkill -9 sleep 2>/dev/null || true")
+                r6 = await sb.exec_command("Research06", "cat /workspace/mine.txt")
+                self.assertEqual(r6["exit_code"], 0)
+                self.assertEqual(r6["stdout"].strip(), "Research06")
+
                 # 5. mail.py broadcast + targeted DM + causal receipts + shared /project write
                 s1 = await sb.exec_command("Research01", "python3 /workspace/mail.py send all 'hello cohort'")
                 self.assertEqual(s1["exit_code"], 0)

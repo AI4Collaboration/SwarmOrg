@@ -51,7 +51,7 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
         f"mount -t tmpfs -o size={ws_mb}m,nosuid,nodev,mode=1777 tmpfs /workspace; "
         f"mount -t tmpfs -o size={tmp_mb}m,nosuid,nodev,mode=1777 tmpfs /tmp; "
         f"echo $$ > {pid_file}; "
-        f"exec setpriv --reuid={uid} --regid={uid} --clear-groups --no-new-privs sleep 172900"
+        f"exec sleep 172900"
     )
     with err_file.open("wb") as ef:
         subprocess.Popen(
