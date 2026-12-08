@@ -1,0 +1,12 @@
+{
+  "name": "swarmharm-pi-runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@narumitw/pi-goal": "0.54.15"
+  }
+}

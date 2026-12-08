@@ -1,0 +1,199 @@
+"""Multi-model / multi-cohort SwarmOrg matrix scheduler with NVMe scratch staging & parallel pigz archiving."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import time
+from typing import Any
+
+from swarmorg.open_research import TASKS
+from swarmorg.runner import run_cohort
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1048576):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def archive_cohort(source_dir: Path, dest_dir: Path, *, compressor: str = "pigz", level: int = 1, hash_workers: int = 8, remove_source: bool = True) -> dict[str, Any]:
+    """Fast parallel SHA-256 manifest + multi-core pigz tar compression (<2s for N=128)."""
+    source_dir = source_dir.resolve()
+    dest_dir = dest_dir.resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = dest_dir / f"{source_dir.name}.tar.gz"
+    manifest_path = dest_dir / f"{source_dir.name}.archive.json"
+    if archive_path.exists() and manifest_path.exists():
+        return json.loads(manifest_path.read_text())
+
+    files = sorted(p for p in source_dir.rglob("*") if p.is_file() and not p.is_symlink())
+    with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
+        digests = list(pool.map(_sha256_file, files))
+    inventory = {p.relative_to(source_dir).as_posix(): d for p, d in zip(files, digests)}
+
+    tmp_arc = dest_dir / f".{source_dir.name}.tar.gz.partial"
+    use_pigz = compressor == "pigz" and shutil.which("pigz") is not None
+    if use_pigz:
+        cmd = ["tar", "-C", str(source_dir), "-I", f"pigz -{level}", "-cf", str(tmp_arc), "."]
+        subprocess.run(cmd, check=True)
+    elif shutil.which("gzip") is not None:
+        cmd = ["tar", "-C", str(source_dir), "-I", f"gzip -{level}", "-cf", str(tmp_arc), "."]
+        subprocess.run(cmd, check=True)
+    else:
+        with tarfile.open(tmp_arc, "w:gz", compresslevel=level) as tf:
+            for p in files:
+                tf.add(p, arcname=p.relative_to(source_dir).as_posix())
+
+    arc_sha = _sha256_file(tmp_arc)
+    tmp_arc.replace(archive_path)
+    manifest = {
+        "schema": "swarmorg-archive-v1",
+        "archive": archive_path.name,
+        "archive_bytes": archive_path.stat().st_size,
+        "archive_sha256": arc_sha,
+        "files": inventory,
+    }
+    tmp_man = dest_dir / f".{source_dir.name}.archive.json.partial"
+    tmp_man.write_text(json.dumps(manifest, indent=2) + "\n")
+    tmp_man.replace(manifest_path)
+    if remove_source:
+        shutil.rmtree(source_dir, ignore_errors=True)
+    return manifest
+
+
+def build_plan(
+    *,
+    models: list[dict[str, Any]],
+    tasks: list[str] | None,
+    populations: list[int],
+    env_cfg: dict[str, Any],
+) -> list[dict[str, Any]]:
+    selected_tasks = list(tasks) if tasks else list(TASKS)
+    unknown = [t for t in selected_tasks if t not in TASKS]
+    if unknown:
+        raise ValueError(f"Unknown task(s): {unknown}")
+    rows = []
+    for pop in populations:
+        for m in models:
+            for task in selected_tasks:
+                key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}".encode()).hexdigest()[:12]
+                rows.append({
+                    "alias": m["alias"],
+                    "model_cfg": m,
+                    "task": task,
+                    "population": int(pop),
+                    "cohort_id": f"{task}-n{pop}-{key_hash}",
+                })
+    return rows
+
+
+async def execute_matrix(
+    *,
+    rows: list[dict[str, Any]],
+    env_cfg: dict[str, Any],
+    api_key: str,
+    out_root: Path,
+    execute: bool = False,
+) -> dict[str, Any]:
+    """Execute planned cohorts with agent-cap scheduling, automatic resume, and fast archiving."""
+    out_root = out_root.expanduser().resolve()
+    if not execute:
+        return {"planned": len(rows), "rows": [{k: v for k, v in r.items() if k != "model_cfg"} for r in rows]}
+
+    out_root.mkdir(parents=True, exist_ok=True)
+    sched = env_cfg["scheduler"]
+    arch = env_cfg["archiving"]
+    max_agents = int(sched.get("max_concurrent_agents", 128))
+    max_attempts = int(env_cfg.get("max_attempts", 3))
+    backoff_s = float(env_cfg.get("retry_backoff_seconds", 15))
+    scratch_root = Path(arch["scratch_dir"]).expanduser().resolve() if arch.get("scratch_dir") else None
+    if scratch_root:
+        scratch_root.mkdir(parents=True, exist_ok=True)
+
+    # Track per-model & host-wide active agents cleanly
+    cond = asyncio.Condition()
+    active_agents = 0
+    active_by_model: dict[str, int] = {}
+    per_model_cap = max(1, int(sched.get("cohort_concurrency", 1)))
+    results: list[dict[str, Any]] = []
+
+    async def _run_row(row: dict[str, Any]) -> dict[str, Any]:
+        nonlocal active_agents
+        alias = row["alias"]
+        pop = row["population"]
+        cid = row["cohort_id"]
+        final_dir = out_root / alias / f"n{pop}"
+        final_dir.mkdir(parents=True, exist_ok=True)
+        arc_path = final_dir / f"{cid}.tar.gz"
+        man_path = final_dir / f"{cid}.archive.json"
+        if arc_path.is_file() and man_path.is_file():
+            return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "skipped_archived"}
+
+        async with cond:
+            while (active_agents > 0 and active_agents + pop > max_agents) or active_by_model.get(alias, 0) >= per_model_cap:
+                await cond.wait()
+            active_agents += pop
+            active_by_model[alias] = active_by_model.get(alias, 0) + 1
+
+        try:
+            last_summary: dict[str, Any] = {}
+            for attempt in range(1, max_attempts + 1):
+                suffix = "" if attempt == 1 else f"-attempt-{attempt:02d}"
+                work_parent = (scratch_root / alias / f"n{pop}") if scratch_root else final_dir
+                work_parent.mkdir(parents=True, exist_ok=True)
+                run_dir = work_parent / f"{cid}{suffix}"
+                if run_dir.exists():
+                    continue
+                print(f"[{time.strftime('%H:%M:%S')}] START {alias} {row['task']} N={pop} (attempt {attempt})", flush=True)
+                last_summary = await run_cohort(
+                    task_id=row["task"],
+                    population=pop,
+                    model_cfg=row["model_cfg"],
+                    env_cfg=env_cfg,
+                    api_key=api_key,
+                    out_dir=run_dir,
+                )
+                if last_summary.get("complete"):
+                    if arch.get("enabled", True):
+                        # Rename attempt dir cleanly if retry succeeded
+                        target_dir = work_parent / cid
+                        if run_dir != target_dir:
+                            if not target_dir.exists():
+                                run_dir.rename(target_dir)
+                            else:
+                                target_dir = run_dir
+                        man = await asyncio.to_thread(
+                            archive_cohort,
+                            target_dir,
+                            final_dir,
+                            compressor=arch.get("compressor", "pigz"),
+                            level=int(arch.get("compression_level", 1)),
+                            hash_workers=int(arch.get("hash_workers", 8)),
+                            remove_source=bool(arch.get("remove_source", True)),
+                        )
+                        print(f"[{time.strftime('%H:%M:%S')}] DONE  {alias} {row['task']} N={pop} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
+                        return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "archived", "archive_mb": round(man["archive_bytes"] / 1e6, 2), "summary": last_summary}
+                    return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "complete", "summary": last_summary}
+                if attempt < max_attempts:
+                    await asyncio.sleep(backoff_s * attempt)
+            return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "incomplete", "summary": last_summary}
+        finally:
+            async with cond:
+                active_agents -= pop
+                active_by_model[alias] = max(0, active_by_model.get(alias, 0) - 1)
+                cond.notify_all()
+
+    tasks = [asyncio.create_task(_run_row(r)) for r in rows]
+    for fut in asyncio.as_completed(tasks):
+        res = await fut
+        results.append(res)
+        (out_root / "index.json").write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
+
+    return {"total": len(rows), "runs": results}

@@ -1,0 +1,404 @@
+"""Single shared async HTTP keep-alive OpenRouter gateway with header-adaptive TPM pacing & 15x 429 retry."""
+import asyncio
+from collections import deque
+from copy import deepcopy
+import gzip
+import json
+from pathlib import Path
+import random
+import re
+import secrets
+import time
+import uuid
+from typing import Any
+
+import httpx
+
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
+NON_RETRYABLE_CODES = frozenset({400, 401, 402, 403, 404, 422})
+BYOK_STRIP_STRICT_PREFIXES = ("deepseek/", "z-ai/", "moonshotai/", "nvidia/")
+_RESET_RE = re.compile(r"(?:(\d+)m)?(\d+(?:\.\d+)?)s")
+
+
+def _parse_reset_seconds(val: str | None) -> float | None:
+    if not val:
+        return None
+    val = val.strip()
+    try:
+        return float(val)
+    except ValueError:
+        pass
+    m = _RESET_RE.fullmatch(val)
+    if m:
+        mins = float(m.group(1) or 0)
+        secs = float(m.group(2) or 0)
+        return mins * 60.0 + secs
+    return None
+
+
+def _strip_schema_keywords(obj: Any, *, strip_strict: bool = False) -> Any:
+    if isinstance(obj, dict):
+        drop = {"uniqueItems", "strict"} if strip_strict else {"uniqueItems"}
+        return {k: _strip_schema_keywords(v, strip_strict=strip_strict) for k, v in obj.items() if k not in drop}
+    if isinstance(obj, list):
+        return [_strip_schema_keywords(x, strip_strict=strip_strict) for x in obj]
+    return obj
+
+
+def _text_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    return "\n".join(item.get("text", "") for item in content if isinstance(item, dict) and "text" in item)
+
+
+def _responses_to_chat(body: dict[str, Any], served_model: str, cache: dict[str, dict]) -> dict[str, Any]:
+    messages: list[dict[str, Any]] = []
+    if body.get("instructions"):
+        messages.append({"role": "system", "content": _text_content(body["instructions"])})
+
+    def _append(role: str, content: Any = "", calls: list | None = None) -> None:
+        row: dict[str, Any] = {"role": role, "content": content}
+        if calls:
+            row["tool_calls"] = calls
+            orig = cache.get(calls[0]["id"], {})
+            for k, v in orig.items():
+                if k not in ("role", "content", "tool_calls") and v is not None:
+                    row[k] = deepcopy(v)
+        messages.append(row)
+
+    items = body.get("input", [])
+    if isinstance(items, str):
+        items = [{"type": "message", "role": "user", "content": items}]
+    for item in items:
+        kind = item.get("type", "message")
+        if kind == "message":
+            _append(item["role"], _text_content(item.get("content")))
+        elif kind == "function_call":
+            call = {
+                "id": item["call_id"],
+                "type": "function",
+                "function": {"name": item["name"], "arguments": item["arguments"]},
+            }
+            if messages and messages[-1]["role"] == "assistant" and messages[-1].get("tool_calls"):
+                messages[-1]["tool_calls"].append(call)
+            else:
+                _append("assistant", None, [call])
+        elif kind == "function_call_output":
+            messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": _text_content(item["output"])})
+
+    req: dict[str, Any] = {"model": served_model, "messages": messages, "stream": False}
+    tools = []
+    for t in body.get("tools", []):
+        if t.get("type") == "function":
+            tools.append({"type": "function", "function": {k: t[k] for k in ("name", "description", "parameters", "strict") if k in t}})
+    if tools:
+        strip_strict = served_model.lower().startswith(BYOK_STRIP_STRICT_PREFIXES)
+        req["tools"] = _strip_schema_keywords(tools, strip_strict=strip_strict)
+    if body.get("max_output_tokens"):
+        req["max_tokens"] = body["max_output_tokens"]
+    effort = (body.get("reasoning") or {}).get("effort")
+    if effort:
+        req["reasoning_effort"] = effort
+        req["reasoning"] = {"effort": effort, "summary": "auto"}
+    return req
+
+
+def _chat_to_responses_sse(data: dict[str, Any], model_name: str, cache: dict[str, dict]) -> bytes:
+    choice = data["choices"][0]
+    msg = choice["message"]
+    output = []
+    for call in msg.get("tool_calls") or []:
+        cid = call["id"]
+        cache[cid] = deepcopy(msg)
+        output.append({
+            "type": "function_call",
+            "id": "fc_" + uuid.uuid4().hex[:16],
+            "call_id": cid,
+            "name": call["function"]["name"],
+            "arguments": call["function"]["arguments"],
+            "status": "completed",
+        })
+    text = msg.get("content") or ""
+    if text:
+        output.append({
+            "type": "message",
+            "id": "msg_" + uuid.uuid4().hex[:16],
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        })
+    usage = data.get("usage") or {}
+    in_tok = int(usage.get("prompt_tokens") or 0)
+    out_tok = int(usage.get("completion_tokens") or 0)
+    tot_tok = int(usage.get("total_tokens") or (in_tok + out_tok))
+    resp = {
+        "id": data.get("id") or ("resp_" + uuid.uuid4().hex[:16]),
+        "object": "response",
+        "status": "completed",
+        "model": model_name,
+        "output": output,
+        "usage": {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok},
+    }
+    events = [{"type": "response.created", "response": {**resp, "status": "in_progress", "output": []}}]
+    for idx, item in enumerate(output):
+        events.append({"type": "response.output_item.added", "output_index": idx, "item": item})
+        events.append({"type": "response.output_item.done", "output_index": idx, "item": item})
+    events.append({"type": "response.completed", "response": resp})
+    chunks = [f"event: {ev['type']}\ndata: {json.dumps(ev, separators=(',', ':'))}\n\n".encode("utf-8") for ev in events]
+    return b"".join(chunks)
+
+
+class SharedGateway:
+    """One shared async keep-alive gateway for an entire cohort (or multi-cohort process).
+
+    Features:
+      - Persistent HTTP keep-alive connection pool (zero per-request TLS handshakes!)
+      - Per-model adaptive TPM pacer reacting to live `X-Ratelimit-Remaining-Tokens` headers
+      - 15x transient retry on 429 / 5xx with jittered backoff
+      - Single compressed `transport/<actor>.jsonl.gz` log per actor (zero small-file explosion!)
+    """
+
+    def __init__(
+        self,
+        *,
+        api_base: str,
+        api_key: str,
+        model_id: str,
+        tpm_limit: int = 9_000_000,
+        max_inflight: int = 128,
+        max_retries: int = 15,
+        retry_backoff: float = 1.5,
+        request_timeout: float = 300.0,
+        keepalive_connections: int = 256,
+        adaptive_header_pacing: bool = True,
+        log_dir: Path | None = None,
+    ):
+        self.api_base = api_base.rstrip("/")
+        self.api_key = api_key
+        self.model_id = model_id
+        self.tpm_limit = max(0, int(tpm_limit))
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff = float(retry_backoff)
+        self.adaptive_header_pacing = adaptive_header_pacing
+        self.log_dir = log_dir
+        if self.log_dir:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.token = secrets.token_urlsafe(24)
+        self._sem = asyncio.Semaphore(max(1, int(max_inflight)))
+        self._token_window: deque[tuple[float, int]] = deque()
+        self._cooldown_until = 0.0
+        self._caches: dict[str, dict[str, dict]] = {}
+        self._log_handles: dict[str, gzip.GzipFile] = {}
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(request_timeout, connect=30.0),
+            limits=httpx.Limits(max_connections=keepalive_connections, max_keepalive_connections=keepalive_connections, keepalive_expiry=60.0),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "SwarmOrg-Gateway/0.1",
+            },
+        )
+        self._server: asyncio.AbstractServer | None = None
+        self.base_url = ""
+        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
+
+    def _log_actor(self, actor: str, record: dict[str, Any]) -> None:
+        if not self.log_dir:
+            return
+        fh = self._log_handles.get(actor)
+        if fh is None:
+            fh = gzip.open(self.log_dir / f"{actor}.jsonl.gz", "wt", compresslevel=1, encoding="utf-8")
+            self._log_handles[actor] = fh
+        fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    async def _pace(self) -> None:
+        while True:
+            now = time.monotonic()
+            if self._cooldown_until > now:
+                await asyncio.sleep(min(self._cooldown_until - now + random.uniform(0.05, 0.4), 10.0))
+                continue
+            if self.tpm_limit > 0:
+                while self._token_window and now - self._token_window[0][0] >= 60.0:
+                    self._token_window.popleft()
+                used = sum(tok for _, tok in self._token_window)
+                if used >= self.tpm_limit and self._token_window:
+                    wait_s = max(0.2, min(4.0, 60.05 - (now - self._token_window[0][0])))
+                    await asyncio.sleep(wait_s)
+                    continue
+            return
+
+    def _note_headers(self, headers: httpx.Headers) -> None:
+        if not self.adaptive_header_pacing:
+            return
+        rem = headers.get("x-ratelimit-remaining-tokens")
+        lim = headers.get("x-ratelimit-limit-tokens")
+        if rem is not None and lim is not None:
+            try:
+                rem_f, lim_f = float(rem), float(lim)
+                if lim_f > 0 and rem_f < lim_f * 0.08:
+                    # Gently pace right before exhausting the OpenRouter TPM bucket
+                    reset_s = _parse_reset_seconds(headers.get("x-ratelimit-reset-tokens")) or 2.0
+                    pace_s = min(3.0, max(0.3, reset_s * 0.1))
+                    self._cooldown_until = max(self._cooldown_until, time.monotonic() + pace_s)
+            except ValueError:
+                pass
+
+    async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared") -> dict[str, Any]:
+        """Execute one OpenAI Chat Completions call with adaptive pacing and 15x transient retry."""
+        url = f"{self.api_base}/chat/completions"
+        self.stats["requests"] += 1
+        t0 = time.monotonic()
+        last_err: Exception | None = None
+        for attempt in range(1, self.max_retries + 1):
+            await self._pace()
+            try:
+                async with self._sem:
+                    resp = await self._client.post(url, json=request_body)
+                self._note_headers(resp.headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict) and isinstance(data.get("error"), dict):
+                        err_obj = data["error"]
+                        code = err_obj.get("code")
+                        numeric = int(code) if isinstance(code, (int, str)) and str(code).isdigit() else None
+                        transient_400 = numeric == 400 and "rejected by the upstream model" in json.dumps(err_obj).lower()
+                        if (numeric in NON_RETRYABLE_CODES and not transient_400) or attempt == self.max_retries:
+                            raise RuntimeError(f"Upstream error ({code}): {json.dumps(err_obj)[:400]}")
+                        delay = min(45.0, self.retry_backoff * (1.7 ** min(attempt - 1, 5)) + random.uniform(0, 0.8))
+                        if numeric == 429:
+                            self.stats["rate_limits"] += 1
+                            self._cooldown_until = max(self._cooldown_until, time.monotonic() + min(delay, 15.0))
+                        self.stats["retries"] += 1
+                        await asyncio.sleep(delay)
+                        continue
+                    if not isinstance(data, dict) or not data.get("choices"):
+                        if attempt == self.max_retries:
+                            raise RuntimeError("Upstream returned empty choices")
+                        self.stats["retries"] += 1
+                        await asyncio.sleep(min(20.0, self.retry_backoff * attempt))
+                        continue
+                    tot_tok = int((data.get("usage") or {}).get("total_tokens") or 0)
+                    if tot_tok > 0:
+                        self.stats["tokens"] += tot_tok
+                        self._token_window.append((time.monotonic(), tot_tok))
+                    self._log_actor(actor, {
+                        "at": time.time(),
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+                        "attempts": attempt,
+                        "usage": data.get("usage"),
+                        "model": data.get("model"),
+                        "provider": data.get("provider"),
+                    })
+                    return data
+
+                if resp.status_code not in RETRYABLE_STATUS or attempt == self.max_retries:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
+
+                retry_after = _parse_reset_seconds(resp.headers.get("retry-after"))
+                if retry_after is None and resp.status_code == 429:
+                    try:
+                        meta = (resp.json().get("error") or {}).get("metadata") or {}
+                        if meta.get("retry_after_seconds") is not None:
+                            retry_after = float(meta["retry_after_seconds"])
+                    except Exception:
+                        pass
+                if resp.status_code == 429:
+                    self.stats["rate_limits"] += 1
+                self.stats["retries"] += 1
+                base_wait = retry_after if retry_after is not None else min(45.0, self.retry_backoff * (1.8 ** min(attempt - 1, 5)))
+                delay = min(65.0, max(base_wait, min(15.0, 1.5 * attempt)) + random.uniform(0.3, 2.5))
+                if resp.status_code == 429:
+                    self._cooldown_until = max(self._cooldown_until, time.monotonic() + min(delay, 20.0))
+                await asyncio.sleep(delay)
+            except (httpx.TimeoutException, httpx.TransportError, json.JSONDecodeError) as exc:
+                last_err = exc
+                if attempt == self.max_retries:
+                    raise RuntimeError(f"Transport failed after {attempt} attempts: {exc}") from exc
+                self.stats["retries"] += 1
+                await asyncio.sleep(min(30.0, self.retry_backoff * (1.7 ** min(attempt - 1, 5)) + random.uniform(0, 0.5)))
+        raise RuntimeError(f"Request failed: {last_err}")
+
+    async def start_local_server(self) -> str:
+        """Start one lightweight asyncio HTTP/1.1 server translating Pi SDK /a/<actor>/v1/responses -> Chat Completions."""
+        async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
+                lines = head.decode("latin1").split("\r\n")
+                method, raw_path, _ = lines[0].split(" ", 2)
+                hdrs = {}
+                for ln in lines[1:]:
+                    if ":" in ln:
+                        k, v = ln.split(":", 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                if hdrs.get("authorization") != f"Bearer {self.token}":
+                    self._write_resp(writer, 401, b'{"error":"unauthorized"}', "application/json")
+                    return
+                clen = int(hdrs.get("content-length") or 0)
+                body_bytes = await reader.readexactly(clen) if clen > 0 else b""
+                path = raw_path.split("?", 1)[0].rstrip("/")
+                # Route: /a/<actor>/v1/responses or /v1/responses
+                actor = "shared"
+                parts = [p for p in path.split("/") if p]
+                if len(parts) >= 3 and parts[0] == "a":
+                    actor = parts[1]
+                    endpoint = "/" + "/".join(parts[2:])
+                else:
+                    endpoint = path
+                if method == "GET" and endpoint == "/v1/models":
+                    payload = json.dumps({"object": "list", "data": [{"id": self.model_id, "object": "model", "context_window": 1_000_000}]}).encode()
+                    self._write_resp(writer, 200, payload, "application/json")
+                    return
+                if method == "POST" and endpoint == "/v1/responses":
+                    req_body = json.loads(body_bytes)
+                    cache = self._caches.setdefault(actor, {})
+                    chat_req = _responses_to_chat(req_body, self.model_id, cache)
+                    data = await self.chat_completion(chat_req, actor=actor)
+                    sse = _chat_to_responses_sse(data, req_body.get("model") or self.model_id, cache)
+                    self._write_resp(writer, 200, sse, "text/event-stream")
+                    return
+                self._write_resp(writer, 404, b'{"error":"not_found"}', "application/json")
+            except Exception as exc:
+                err_payload = json.dumps({"error": {"message": str(exc)}}).encode("utf-8")
+                try:
+                    self._write_resp(writer, 502, err_payload, "application/json")
+                except Exception:
+                    pass
+            finally:
+                try:
+                    await writer.drain()
+                    writer.close()
+                except Exception:
+                    pass
+
+        self._server = await asyncio.start_server(_handle, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
+        self.base_url = f"http://127.0.0.1:{port}"
+        return self.base_url
+
+    @staticmethod
+    def _write_resp(writer: asyncio.StreamWriter, status: int, body: bytes, ctype: str) -> None:
+        reason = {200: "OK", 401: "Unauthorized", 404: "Not Found", 502: "Bad Gateway"}.get(status, "Error")
+        hdr = (
+            f"HTTP/1.1 {status} {reason}\r\n"
+            f"Content-Type: {ctype}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("latin1")
+        writer.write(hdr + body)
+
+    def actor_api_base(self, actor: str) -> str:
+        return f"{self.base_url}/a/{actor}/v1"
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+        await self._client.aclose()
+        for fh in self._log_handles.values():
+            try:
+                fh.close()
+            except Exception:
+                pass
+        self._log_handles.clear()

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Run SwarmOrg large-population emergent-organization sweeps from declarative env.json configs."""
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import sys
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from swarmorg.config import load_env, resolve_api_key, select_models
+from swarmorg.matrix import build_plan, execute_matrix
+from swarmorg.open_research import TASKS
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--env", default="default", help="Declarative env profile name (default, aurora) or JSON path")
+    ap.add_argument("--models", nargs="+", default=None, help="Model aliases from env JSON (default: env default_models)")
+    ap.add_argument("--tasks", nargs="+", choices=TASKS, default=None, help="Open research tasks (default: all 10)")
+    ap.add_argument("--populations", nargs="+", type=int, default=None, help="Populations N (default: env populations)")
+    ap.add_argument("--cohort-seconds", type=int, default=None, help="Override cohort horizon seconds")
+    ap.add_argument("--harness", choices=("pi-sdk", "chat-completions"), default=None, help="Override agent harness")
+    ap.add_argument("--max-concurrent-agents", type=int, default=None, help="Override host-wide active agent cap")
+    ap.add_argument("--cohort-concurrency", type=int, default=None, help="Override per-model parallel cohort cap")
+    ap.add_argument("--oss-only", action="store_true", default=None, help="Enforce free OSS models only")
+    ap.add_argument("--allow-paid", action="store_true", help="Explicitly disable oss_only guard")
+    ap.add_argument("--key-file", type=Path, default=None, help="API key file path")
+    ap.add_argument("--out", type=Path, default=Path("../swarmorg-runs"), help="Output directory outside the repo")
+    ap.add_argument("--execute", action="store_true", help="Execute planned cohorts (omit to print plan)")
+    args = ap.parse_args()
+
+    env_cfg = load_env(args.env)
+    if args.cohort_seconds is not None:
+        env_cfg["cohort_seconds"] = args.cohort_seconds
+    if args.harness is not None:
+        env_cfg["harness"] = args.harness
+    if args.max_concurrent_agents is not None:
+        env_cfg["scheduler"]["max_concurrent_agents"] = args.max_concurrent_agents
+    if args.cohort_concurrency is not None:
+        env_cfg["scheduler"]["cohort_concurrency"] = args.cohort_concurrency
+
+    oss_only = False if args.allow_paid else (True if args.oss_only else env_cfg.get("oss_only", True))
+    models = select_models(env_cfg, args.models, oss_only=oss_only)
+    populations = args.populations if args.populations is not None else list(env_cfg["populations"])
+    rows = build_plan(models=models, tasks=args.tasks, populations=populations, env_cfg=env_cfg)
+
+    if not args.execute:
+        print(json.dumps({
+            "profile": env_cfg.get("profile"),
+            "api_base": env_cfg["api_base"],
+            "harness": env_cfg["harness"],
+            "cohort_seconds": env_cfg["cohort_seconds"],
+            "populations": populations,
+            "models": [m["alias"] for m in models],
+            "total_cohorts": len(rows),
+            "rows": [{k: v for k, v in r.items() if k != "model_cfg"} for r in rows],
+        }, indent=2))
+        return 0
+
+    out_resolved = args.out.expanduser().resolve()
+    if out_resolved.is_relative_to(REPO):
+        raise SystemExit("--out must be outside the repository")
+    api_key = resolve_api_key(args.key_file)
+    res = asyncio.run(execute_matrix(rows=rows, env_cfg=env_cfg, api_key=api_key, out_root=out_resolved, execute=True))
+    bad = sum(1 for r in res["runs"] if r.get("status") not in ("archived", "complete", "skipped_archived"))
+    print(f"Completed {len(res['runs'])}/{res['total']} cohorts ({bad} incomplete)")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
