@@ -64,7 +64,49 @@ def _text_content(content: Any) -> str:
     return "\n".join(item.get("text", "") for item in content if isinstance(item, dict) and "text" in item)
 
 
-def _responses_to_chat(body: dict[str, Any], served_model: str, cache: dict[str, dict]) -> dict[str, Any]:
+def _prune_messages_to_budget(messages: list[dict[str, Any]], max_context_tokens: int) -> tuple[list[dict[str, Any]], int]:
+    """Keep system + opening prompt and the newest whole assistant/tool exchanges fitting within max_context_tokens (~4 chars/tok)."""
+    if max_context_tokens <= 0 or len(messages) <= 3:
+        return messages, 0
+    # Reserve headroom for tool schemas & output tokens
+    char_budget = max(8000, int(max_context_tokens * 3.6))
+    est = lambda ms: sum(len(json.dumps(m, ensure_ascii=False, separators=(",", ":"))) for m in ms)
+    if est(messages) <= char_budget:
+        return messages, 0
+    # Preserve leading system + first user message
+    head_end = 0
+    while head_end < len(messages) and messages[head_end].get("role") == "system":
+        head_end += 1
+    if head_end < len(messages) and messages[head_end].get("role") == "user":
+        head_end += 1
+    head = messages[:head_end]
+    tail = messages[head_end:]
+    # Group tail into atomic turns starting at each assistant (or standalone user) message so tool_calls stay paired with tool outputs
+    groups: list[list[dict[str, Any]]] = []
+    for m in tail:
+        role = m.get("role")
+        if role == "tool" and groups:
+            groups[-1].append(m)
+        else:
+            groups.append([m])
+    kept_groups: list[list[dict[str, Any]]] = []
+    used = est(head) + 256
+    for grp in reversed(groups):
+        g_sz = est(grp)
+        if kept_groups and used + g_sz > char_budget:
+            break
+        kept_groups.append(grp)
+        used += g_sz
+    kept_groups.reverse()
+    dropped = len(groups) - len(kept_groups)
+    if dropped <= 0:
+        return messages, 0
+    notice = {"role": "user", "content": f"[{dropped} earlier turn(s) omitted due to the {max_context_tokens:,}-token context window.]"}
+    pruned = head + [notice] + [m for g in kept_groups for m in g]
+    return pruned, dropped
+
+
+def _responses_to_chat(body: dict[str, Any], served_model: str, cache: dict[str, dict], *, max_context_tokens: int = 0) -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     if body.get("instructions"):
         messages.append({"role": "system", "content": _text_content(body["instructions"])})
@@ -99,6 +141,8 @@ def _responses_to_chat(body: dict[str, Any], served_model: str, cache: dict[str,
         elif kind == "function_call_output":
             messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": _text_content(item["output"])})
 
+    if max_context_tokens > 0:
+        messages, _ = _prune_messages_to_budget(messages, max_context_tokens)
     req: dict[str, Any] = {"model": served_model, "messages": messages, "stream": False}
     tools = []
     for t in body.get("tools", []):
@@ -202,6 +246,7 @@ class SharedGateway:
         keepalive_connections: int = 256,
         http2: bool = True,
         adaptive_header_pacing: bool = True,
+        max_context_tokens: int = 0,
         log_dir: Path | None = None,
     ):
         self.api_base = api_base.rstrip("/")
@@ -211,6 +256,7 @@ class SharedGateway:
         self.max_retries = max(1, int(max_retries))
         self.retry_backoff = float(retry_backoff)
         self.adaptive_header_pacing = adaptive_header_pacing
+        self.max_context_tokens = max(0, int(max_context_tokens))
         self.log_dir = log_dir
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -417,7 +463,7 @@ class SharedGateway:
                         try:
                             req_body = json.loads(body_bytes)
                             cache = self._caches.setdefault(actor, {})
-                            chat_req = _responses_to_chat(req_body, self.model_id, cache)
+                            chat_req = _responses_to_chat(req_body, self.model_id, cache, max_context_tokens=self.max_context_tokens)
                             data = await self.chat_completion(chat_req, actor=actor)
                             sse = _chat_to_responses_sse(data, req_body.get("model") or self.model_id, cache)
                             self._write_resp(writer, 200, sse, "text/event-stream", keep_alive=keep_alive)

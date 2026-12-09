@@ -83,7 +83,7 @@ def build_plan(
     for pop in populations:
         for m in models:
             for task in selected_tasks:
-                key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}".encode()).hexdigest()[:12]
+                key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}|{env_cfg.get('max_context_tokens', 0)}|{env_cfg.get('max_turns_per_agent', 0)}".encode()).hexdigest()[:12]
                 rows.append({
                     "alias": m["alias"],
                     "model_cfg": m,

@@ -13,7 +13,7 @@ import httpx
 from swarmorg.analyze import analyze_cohort
 from swarmorg.comms import MessageBus, native_comms_tools
 from swarmorg.config import compute_account_memory_mb, load_env, select_models
-from swarmorg.gateway import SharedGateway, _parse_reset_seconds
+from swarmorg.gateway import SharedGateway, _parse_reset_seconds, _prune_messages_to_budget
 from swarmorg.matrix import archive_cohort, build_plan
 from swarmorg.open_research import TASKS, build_cohort_inputs
 from swarmorg.sandbox import SwarmOrgSandbox
@@ -57,6 +57,24 @@ class SwarmOrgUnitTests(unittest.TestCase):
         m128 = compute_account_memory_mb(cfg, 128)
         self.assertGreaterEqual(m128, 64)
         self.assertLessEqual(m128, 512)
+
+        # Sliding-window context pruning keeps system + opening user + newest paired assistant/tool turns
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "task"},
+        ]
+        for i in range(12):
+            msgs.append({"role": "assistant", "content": f"step {i}", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]})
+            msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 2000})
+        pruned, dropped = _prune_messages_to_budget(msgs, max_context_tokens=4000)
+        self.assertGreater(dropped, 0)
+        self.assertEqual(pruned[0]["role"], "system")
+        self.assertEqual(pruned[1]["role"], "user")
+        self.assertEqual(pruned[-1]["tool_call_id"], "c11")
+        # Never leave an orphan tool result without its preceding assistant tool_call
+        for idx, m in enumerate(pruned):
+            if m["role"] == "tool":
+                self.assertEqual(pruned[idx - 1]["role"], "assistant")
 
     def test_local_gateway_keepalive_and_chunked_encoding(self):
         async def _run():

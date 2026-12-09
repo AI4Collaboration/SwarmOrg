@@ -23,6 +23,7 @@ def main() -> int:
     ap.add_argument("--populations", nargs="+", type=int, default=None, help="Populations N (default: env populations)")
     ap.add_argument("--cohort-seconds", type=int, default=None, help="Override cohort horizon seconds")
     ap.add_argument("--max-turns", type=int, default=None, help="Fixed per-agent response turn cap (0 = unlimited; eliminates TPM confounds across N)")
+    ap.add_argument("--max-context-tokens", type=int, default=None, help="Hard sliding-window context cap in tokens (0 = full model context)")
     ap.add_argument("--comms-mode", choices=("native", "no_broadcast", "blackboard_only", "legacy_mail"), default=None, help="Communication mode / ablation")
     ap.add_argument("--harness", choices=("pi-sdk", "chat-completions"), default=None, help="Override agent harness")
     ap.add_argument("--max-concurrent-agents", type=int, default=None, help="Override host-wide active agent cap")
@@ -39,6 +40,8 @@ def main() -> int:
         env_cfg["cohort_seconds"] = args.cohort_seconds
     if args.max_turns is not None:
         env_cfg["max_turns_per_agent"] = args.max_turns
+    if args.max_context_tokens is not None:
+        env_cfg["max_context_tokens"] = args.max_context_tokens
     if args.comms_mode is not None:
         env_cfg.setdefault("comms", {})["mode"] = args.comms_mode
     if args.harness is not None:

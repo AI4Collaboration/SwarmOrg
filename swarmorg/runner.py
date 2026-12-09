@@ -107,6 +107,7 @@ async def run_cohort(
         keepalive_connections=int(gw_cfg.get("keepalive_connections", 256)),
         http2=bool(gw_cfg.get("http2", True)),
         adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
+        max_context_tokens=int(env_cfg.get("max_context_tokens", 0) or 0),
         log_dir=out_dir / "transport",
     )
     pi_pool: PiSessionPool | None = None
@@ -135,6 +136,7 @@ async def run_cohort(
         "thinking_level": env_cfg.get("thinking_level", "medium"),
         "cohort_seconds": horizon_s,
         "max_turns_per_agent": max_turns,
+        "max_context_tokens": int(env_cfg.get("max_context_tokens", 0) or 0),
         "sandbox": sb_info,
         "opening_sha256": inputs["opening_sha256"],
         "initial_project_sha256": inputs["initial_project_sha256"],
