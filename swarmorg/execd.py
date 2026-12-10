@@ -137,40 +137,49 @@ def handle_bootstrap(msg: dict) -> dict:
 
 
 def _kill_tree(root_pid: int) -> None:
-    """Kill root_pid's process group AND all /proc descendants (catches GNU `timeout` / `setsid` children!)."""
-    try:
-        os.killpg(root_pid, signal.SIGKILL)
-    except OSError:
-        pass
-    children: dict[int, list[int]] = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        try:
-            stat_txt = (entry / "stat").read_text()
-            rparen = stat_txt.rfind(")")
-            if rparen < 0:
+    """Walk /proc BEFORE killing root_pid so GNU `timeout` (new PGID, same SID) and all descendants are reaped cleanly."""
+    for _ in range(2):
+        children: dict[int, list[int]] = {}
+        same_session: set[int] = set()
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
                 continue
-            ppid = int(stat_txt[rparen + 2:].split()[1])
-            children.setdefault(ppid, []).append(pid)
-        except (OSError, ValueError, IndexError):
-            continue
-    stack = [root_pid]
-    victims: list[int] = []
-    seen = {root_pid}
-    while stack:
-        cur = stack.pop()
-        victims.append(cur)
-        for ch in children.get(cur, ()):
-            if ch not in seen:
-                seen.add(ch)
-                stack.append(ch)
-    for pid in reversed(victims):
+            pid = int(entry.name)
+            try:
+                stat_txt = (entry / "stat").read_text()
+                rparen = stat_txt.rfind(")")
+                if rparen < 0:
+                    continue
+                fields = stat_txt[rparen + 2:].split()
+                ppid, pgid, sid = int(fields[1]), int(fields[2]), int(fields[3])
+                children.setdefault(ppid, []).append(pid)
+                if pgid == root_pid or sid == root_pid:
+                    same_session.add(pid)
+            except (OSError, ValueError, IndexError):
+                continue
+        stack = [root_pid, *same_session]
+        victims: list[int] = []
+        seen: set[int] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            victims.append(cur)
+            for ch in children.get(cur, ()):
+                if ch not in seen:
+                    stack.append(ch)
+        for pid in reversed(victims):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.killpg(root_pid, signal.SIGKILL)
         except OSError:
             pass
+        if not victims:
+            break
 
 
 def _kill_uid(uid: int) -> int:
