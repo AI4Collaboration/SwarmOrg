@@ -20,14 +20,17 @@ def main() -> int:
     args = ap.parse_args()
 
     token = os.environ.get("HF_TOKEN")
-    if not token and args.token_file and args.token_file.is_file():
-        token = args.token_file.read_text().strip()
+    for cand in (
+        args.token_file,
+        Path(os.environ["HF_TOKEN_FILE"]) if os.environ.get("HF_TOKEN_FILE") else None,
+        Path.home() / ".cache/huggingface/token",
+    ):
+        if token:
+            break
+        if cand and cand.expanduser().is_file():
+            token = cand.expanduser().read_text().strip()
     if not token:
-        default_tok = Path("/cursor/stores/user/secrets/hf.token")
-        if default_tok.is_file():
-            token = default_tok.read_text().strip()
-    if not token:
-        raise SystemExit("Set HF_TOKEN or --token-file")
+        raise SystemExit("Set HF_TOKEN, HF_TOKEN_FILE, or --token-file")
 
     api = HfApi(token=token)
     src = args.source.expanduser().resolve()
@@ -45,7 +48,7 @@ def main() -> int:
             if not p.is_file():
                 continue
             name = p.name
-            if not (name.endswith((".tar.gz", ".archive.json", ".log")) or name in ("index.json", "plan.json")):
+            if not (name.endswith((".tar.gz", ".archive.json", ".log")) or name in ("index.json", "plan.json", "analysis.json")):
                 continue
             if name.endswith(".tar.gz") and not p.with_name(name[:-7] + ".archive.json").is_file():
                 continue
@@ -53,7 +56,7 @@ def main() -> int:
             dest = f"{prefix}/{rel}"
             if remote.get(dest) == p.stat().st_size:
                 continue
-            if name.endswith(".log") or name in ("index.json", "plan.json"):
+            if name.endswith(".log") or name in ("index.json", "plan.json", "analysis.json"):
                 snap = tmpdir / rel.replace("/", "__")
                 shutil.copy2(p, snap)
                 to_add.append((str(snap), dest))
