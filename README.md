@@ -5,7 +5,7 @@
 SwarmOrg is a high-throughput benchmark, execution sandbox, and zero-trust analysis suite studying what happens when up to **128 identical, unassigned autonomous LLM agents** are placed together in one shared open-research laboratory — with **no assigned roles, no designated leader, no org chart, and no coordination script** — and tasked with making genuine mathematical and computational progress on ten open research problems.
 
 ![Figure 1: SwarmOrg Overview](figures/fig1_framework.png)
-*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — ten open research problems, unassigned `N = 1 → 16 → 64 → 128` cohorts, one shared `/project` desk plus open peer messaging (`@all`, direct messages, and self-named `#channels`), and contrasting organizational outcomes as `N` scales.*
+*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — ten open-ended research problems feed into an unassigned swarm of up to `N = 128` identical agents (`No Roles · No Leader · No Script`), yielding four distinct emergent organizational structures.*
 
 ---
 
