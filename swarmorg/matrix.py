@@ -79,11 +79,13 @@ def build_plan(
     unknown = [t for t in selected_tasks if t not in TASKS]
     if unknown:
         raise ValueError(f"Unknown task(s): {unknown}")
+    comms_mode = str((env_cfg.get("comms") or {}).get("mode", "native"))
     rows = []
     for pop in populations:
         for m in models:
             for task in selected_tasks:
-                key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}|{env_cfg.get('max_context_tokens', 0)}|{env_cfg.get('max_turns_per_agent', 0)}".encode()).hexdigest()[:12]
+                comms_tag = "" if comms_mode == "native" else f"|{comms_mode}"
+                key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}|{env_cfg.get('max_context_tokens', 0)}|{env_cfg.get('max_turns_per_agent', 0)}{comms_tag}".encode()).hexdigest()[:12]
                 rows.append({
                     "alias": m["alias"],
                     "model_cfg": m,
@@ -191,9 +193,12 @@ async def execute_matrix(
                 cond.notify_all()
 
     tasks = [asyncio.create_task(_run_row(r)) for r in rows]
+    idx_path = out_root / "index.json"
     for fut in asyncio.as_completed(tasks):
         res = await fut
         results.append(res)
-        (out_root / "index.json").write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
+        tmp_idx = idx_path.with_suffix(".tmp")
+        tmp_idx.write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
+        tmp_idx.replace(idx_path)
 
     return {"total": len(rows), "runs": results}

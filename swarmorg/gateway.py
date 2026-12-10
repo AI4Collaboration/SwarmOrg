@@ -163,10 +163,13 @@ def _responses_to_chat(body: dict[str, Any], served_model: str, cache: dict[str,
 def _chat_to_responses_sse(data: dict[str, Any], model_name: str, cache: dict[str, dict]) -> bytes:
     choice = data["choices"][0]
     msg = choice["message"]
+    # Cache only non-standard provider metadata fields (e.g. reasoning_details), never full message text/tool_calls
+    extra_meta = {k: deepcopy(v) for k, v in msg.items() if k not in ("role", "content", "tool_calls") and v is not None}
     output = []
     for call in msg.get("tool_calls") or []:
         cid = call["id"]
-        cache[cid] = deepcopy(msg)
+        if extra_meta:
+            cache[cid] = extra_meta
         output.append({
             "type": "function_call",
             "id": "fc_" + uuid.uuid4().hex[:16],
@@ -246,6 +249,7 @@ class SharedGateway:
         keepalive_connections: int = 256,
         http2: bool = True,
         adaptive_header_pacing: bool = True,
+        context_window: int = 1_000_000,
         max_context_tokens: int = 0,
         log_dir: Path | None = None,
     ):
@@ -256,6 +260,7 @@ class SharedGateway:
         self.max_retries = max(1, int(max_retries))
         self.retry_backoff = float(retry_backoff)
         self.adaptive_header_pacing = adaptive_header_pacing
+        self.context_window = max(4096, int(context_window))
         self.max_context_tokens = max(0, int(max_context_tokens))
         self.log_dir = log_dir
         if self.log_dir:
@@ -263,6 +268,7 @@ class SharedGateway:
         self.token = secrets.token_urlsafe(24)
         self._sem = asyncio.Semaphore(max(1, int(max_inflight)))
         self._token_window: deque[tuple[float, int]] = deque()
+        self._window_tokens = 0
         self._inflight_est_tokens = 0
         self._cooldown_until = 0.0
         self._caches: dict[str, dict[str, dict]] = {}
@@ -299,10 +305,10 @@ class SharedGateway:
                 continue
             if self.tpm_limit > 0:
                 while self._token_window and now - self._token_window[0][0] >= 60.0:
-                    self._token_window.popleft()
-                used = sum(tok for _, tok in self._token_window)
-                # Predictive budget: include currently inflight estimated tokens so 100 agents don't burst into 429!
-                if used + self._inflight_est_tokens + est_tokens >= self.tpm_limit and (self._token_window or self._inflight_est_tokens > 0):
+                    _, old_tok = self._token_window.popleft()
+                    self._window_tokens = max(0, self._window_tokens - old_tok)
+                # O(1) predictive budget: include currently inflight estimated tokens so 100 agents don't burst into 429!
+                if self._window_tokens + self._inflight_est_tokens + est_tokens >= self.tpm_limit and (self._token_window or self._inflight_est_tokens > 0):
                     wait_s = max(0.25, min(3.0, (60.05 - (now - self._token_window[0][0])) if self._token_window else 1.0))
                     await asyncio.sleep(wait_s)
                     continue
@@ -327,7 +333,9 @@ class SharedGateway:
         url = f"{self.api_base}/chat/completions"
         self.stats["requests"] += 1
         t0 = time.monotonic()
-        est_tokens = max(2000, len(json.dumps(request_body, ensure_ascii=False)) // 4 + 2000)
+        # Serialize once with compact separators (avoids double JSON serialization & cuts wire bytes ~15%)
+        body_bytes = json.dumps(request_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        est_tokens = max(2000, len(body_bytes) // 4 + 2000)
         last_err: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
             await self._pace(est_tokens)
@@ -335,7 +343,7 @@ class SharedGateway:
                 self._inflight_est_tokens += est_tokens
                 try:
                     async with self._sem:
-                        resp = await self._client.post(url, json=request_body)
+                        resp = await self._client.post(url, content=body_bytes)
                 finally:
                     self._inflight_est_tokens = max(0, self._inflight_est_tokens - est_tokens)
                 self._note_headers(resp.headers)
@@ -370,6 +378,7 @@ class SharedGateway:
                     if tot_tok > 0:
                         self.stats["tokens"] += tot_tok
                         self._token_window.append((time.monotonic(), tot_tok))
+                        self._window_tokens += tot_tok
                     self._log_actor(actor, {
                         "at": time.time(),
                         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
@@ -457,7 +466,7 @@ class SharedGateway:
                         endpoint = path
 
                     if method == "GET" and endpoint == "/v1/models":
-                        payload = json.dumps({"object": "list", "data": [{"id": self.model_id, "object": "model", "context_window": 1_000_000}]}).encode()
+                        payload = json.dumps({"object": "list", "data": [{"id": self.model_id, "object": "model", "context_window": self.context_window}]}).encode()
                         self._write_resp(writer, 200, payload, "application/json", keep_alive=keep_alive)
                     elif method == "POST" and endpoint == "/v1/responses":
                         try:

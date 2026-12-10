@@ -36,7 +36,11 @@ def _bound_text(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
 
 
 def _tool_fp(tool_name: str, args_obj: Any, res: dict[str, Any]) -> str:
-    raw = json.dumps([tool_name, args_obj, res.get("exit_code"), res.get("ok"), res.get("returned"), res.get("stdout"), res.get("stderr")], separators=(",", ":"), sort_keys=True)
+    out_s = res.get("stdout") or ""
+    err_s = res.get("stderr") or ""
+    out_sig = (len(out_s), out_s[:2048], out_s[-2048:]) if len(out_s) > 4096 else out_s
+    err_sig = (len(err_s), err_s[:1024], err_s[-1024:]) if len(err_s) > 2048 else err_s
+    raw = json.dumps([tool_name, args_obj, res.get("exit_code"), res.get("ok"), res.get("returned"), out_sig, err_sig], separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -107,6 +111,7 @@ async def run_cohort(
         keepalive_connections=int(gw_cfg.get("keepalive_connections", 256)),
         http2=bool(gw_cfg.get("http2", True)),
         adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
+        context_window=int(env_cfg.get("context_window", 1_000_000)),
         max_context_tokens=int(env_cfg.get("max_context_tokens", 0) or 0),
         log_dir=out_dir / "transport",
     )
@@ -247,7 +252,7 @@ async def run_cohort(
                 "tools": tot_tools,
                 "tokens": tot_tok,
                 "avg_tpm": round(tot_tok / (elapsed / 60.0)),
-                "messages": bus.export()["total_messages"] if bus else 0,
+                "messages": bus.total_messages if bus else 0,
                 "gateway": gateway.stats,
                 "errors": len(errors),
             }, indent=2) + "\n")

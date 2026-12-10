@@ -32,7 +32,7 @@ def build_catalog(population: int) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--population", type=int, default=32)
+    ap.add_argument("--population", type=int, default=16)
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
     catalog = build_catalog(args.population)

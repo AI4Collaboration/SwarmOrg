@@ -287,15 +287,6 @@ def research_actors(population: int) -> tuple[str, ...]:
     return tuple(f"Research{i:02d}" for i in range(1, population + 1))
 
 
-def account_ids(population: int) -> list[int]:
-    result, uid = [], 62000
-    while len(result) < population:
-        if uid not in (63000, 65534):
-            result.append(uid)
-        uid += 1
-    return result
-
-
 def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:
     """Build identical natural-prompt opening materials for all N agents in a SwarmOrg cohort (zero discovery bias, zero role cues)."""
     if task_id not in PROBLEMS:
@@ -319,6 +310,19 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
         prompt_comm = (
             f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
             f"and messaging across {actors[0]}..{actors[-1]} is available via /workspace/mail.py."
+        )
+    elif comms_mode == "no_broadcast":
+        comm_line = (
+            f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} "
+            f"participants ({actors[0]} through {actors[-1]}).\n"
+        )
+        iface_extra = (
+            "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
+            "Targets: peer ID(s) (e.g. 'Research02') or any self-named '#channel' (e.g. '#numerics')\n"
+        )
+        prompt_comm = (
+            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
+            f"and you have native messaging tools connecting {actors[0]} through {actors[-1]}."
         )
     else:
         comm_line = (

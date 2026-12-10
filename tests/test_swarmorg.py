@@ -1,5 +1,6 @@
-"""Offline, Docker N=128 hardening/stress, chunked-HTTP gateway, and analyzer tests for SwarmOrg."""
+"""Offline, concurrency, end-to-end mock-provider (pi-sdk & chat-completions), and Docker N=128 hardening/stress tests for SwarmOrg."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ from swarmorg.config import compute_account_memory_mb, load_env, select_models
 from swarmorg.gateway import SharedGateway, _parse_reset_seconds, _prune_messages_to_budget
 from swarmorg.matrix import archive_cohort, build_plan
 from swarmorg.open_research import TASKS, build_cohort_inputs
+from swarmorg.runner import run_cohort
 from swarmorg.sandbox import SwarmOrgSandbox
 
 
@@ -46,9 +48,16 @@ class SwarmOrgUnitTests(unittest.TestCase):
         models = select_models(cfg)
         rows = build_plan(models=models, tasks=None, populations=[16, 64, 128], env_cfg=cfg)
         self.assertEqual(len(rows), 120)
-        inp = build_cohort_inputs("navier-stokes-3d-possible", 32)
-        self.assertEqual(len(inp["actors"]), 32)
+        inp = build_cohort_inputs("navier-stokes-3d-possible", 16)
+        self.assertEqual(len(inp["actors"]), 16)
         self.assertEqual(len({f["/workspace/task.md"] for f in inp["startup"].values()}), 1)
+        # Ablation cohort_ids must never collide with native cohort_ids
+        cfg_nb = load_env("default")
+        cfg_nb["comms"]["mode"] = "no_broadcast"
+        rows_nb = build_plan(models=models[:1], tasks=TASKS[:1], populations=[16], env_cfg=cfg_nb)
+        self.assertNotEqual(rows_nb[0]["cohort_id"], rows[0]["cohort_id"])
+        inp_nb = build_cohort_inputs("navier-stokes-3d-possible", 16, comms_mode="no_broadcast")
+        self.assertNotIn("'all' (public)", inp_nb["startup"]["Research01"]["/workspace/interfaces.txt"])
 
     def test_header_reset_parser_and_account_memory_scaling(self):
         self.assertAlmostEqual(_parse_reset_seconds("1m1s"), 61.0)
@@ -73,23 +82,21 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual(pruned[0]["role"], "system")
         self.assertEqual(pruned[1]["role"], "user")
         self.assertEqual(pruned[-1]["tool_call_id"], "c11")
-        # Never leave an orphan tool result without its preceding assistant tool_call
         for idx, m in enumerate(pruned):
             if m["role"] == "tool":
                 self.assertEqual(pruned[idx - 1]["role"], "assistant")
 
     def test_local_gateway_keepalive_and_chunked_encoding(self):
         async def _run():
-            gw = SharedGateway(api_base="http://127.0.0.1:9/v1", api_key="k", model_id="demo/m", http2=False)
+            gw = SharedGateway(api_base="http://127.0.0.1:9/v1", api_key="k", model_id="demo/m", context_window=512_000, http2=False)
             base = await gw.start_local_server()
             try:
                 async with httpx.AsyncClient() as client:
-                    # 20 sequential keep-alive requests over pooled connection
-                    for i in range(20):
+                    for _ in range(20):
                         r = await client.get(f"{base}/a/Research01/v1/models", headers={"Authorization": f"Bearer {gw.token}"})
                         self.assertEqual(r.status_code, 200)
                         self.assertEqual(r.json()["data"][0]["id"], "demo/m")
-                    # Reject bad auth cleanly
+                        self.assertEqual(r.json()["data"][0]["context_window"], 512_000)
                     bad = await client.get(f"{base}/a/Research01/v1/models", headers={"Authorization": "Bearer wrong"})
                     self.assertEqual(bad.status_code, 401)
             finally:
@@ -97,7 +104,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
 
         asyncio.run(_run())
 
-    def test_native_message_bus_channels_pagination_and_ablations(self):
+    def test_native_message_bus_channels_pagination_and_o1_concurrency(self):
         actors = [f"Research{i:02d}" for i in range(1, 9)]
         bus = MessageBus(actors, allow_broadcast=True, allow_channels=True, max_read_chars=400)
         r1 = bus.send_message("Research01", "all", "Public kickoff " + "x" * 180)
@@ -108,14 +115,13 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertTrue(r3["ok"])
         r4 = bus.send_message("Research02", "Research01", "Private reply")
         self.assertTrue(r4["ok"])
+        self.assertEqual(bus.total_messages, 4)
 
-        # Unread badge shows exact breakdown for Research03 (did not receive DM between R01/R02)
         badge3 = bus.unread_badge("Research03")
         self.assertIn("1 unread public", badge3)
         self.assertIn("1 unread channel", badge3)
         self.assertNotIn("unread direct", badge3)
 
-        # Cursor pagination never truncates & respects max_read_chars
         page1 = bus.read_messages("Research03", unread_only=True)
         self.assertEqual(page1["returned"], 1)
         self.assertEqual(page1["remaining_unread"], 1)
@@ -125,22 +131,53 @@ class SwarmOrgUnitTests(unittest.TestCase):
         page3 = bus.read_messages("Research03", unread_only=True)
         self.assertEqual(page3["returned"], 0)
 
-        # Channels listing + per-scope read tracking (reading #numerics marks it read & updates unread badge!)
         ch = bus.list_channels("Research04")
         self.assertEqual(len(ch["channels"]), 1)
         self.assertEqual(ch["channels"][0]["name"], "#numerics")
         self.assertEqual(ch["channels"][0]["unread"], 1)
         ch_read = bus.read_messages("Research04", unread_only=True, scope="#numerics")
         self.assertEqual(ch_read["returned"], 1)
-        # Re-reading #numerics with unread_only=True must now return 0 (per-message read state!)
         self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="#numerics")["returned"], 0)
         self.assertEqual(bus.list_channels("Research04")["channels"][0]["unread"], 0)
-        # Reading scope="channel" works cleanly too
         bus.send_message("Research01", "#proofs,#numerics,Research04", "Cross-posted update", subject="sync")
         self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="channel")["returned"], 2)
         self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="direct")["returned"], 1)
         self.assertEqual(bus.read_messages("Research04", unread_only=True, scope="public")["returned"], 1)
         self.assertEqual(bus.unread_badge("Research04"), "")
+
+        # High-concurrency 128-actor stress test verifying O(1) counters exactly match brute-force truth!
+        actors128 = [f"Research{i:02d}" for i in range(1, 129)]
+        big = MessageBus(actors128, allow_broadcast=True, allow_channels=True, max_read_chars=10_000)
+
+        def _worker(idx: int) -> None:
+            me = actors128[idx]
+            peer = actors128[(idx + 1) % 128]
+            ch_name = f"#team{idx % 6}"
+            big.send_message(me, "all", f"hello from {me}")
+            big.send_message(me, f"{ch_name},{peer}", f"work from {me}", subject="step")
+            big.read_messages(me, unread_only=True, scope="direct", limit=10)
+            big.read_messages(me, unread_only=True, scope=ch_name, limit=10)
+            big.read_messages(me, unread_only=True, scope="public", limit=15)
+            big.unread_badge(me)
+            big.list_channels(me)
+
+        t0 = time.monotonic()
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            list(pool.map(_worker, range(128)))
+        dt_bus = time.monotonic() - t0
+        self.assertLess(dt_bus, 3.0)
+        self.assertEqual(big.total_messages, 128 * 3)
+
+        # Verify O(1) unread counters match brute-force recomputation across every single actor!
+        exported = big.export()
+        all_msgs = exported["messages"]
+        for a in actors128:
+            seen = big._seen_seqs[a]
+            exp_pub = sum(1 for m in all_msgs if m["scope"] == "public" and m["sender"] != a and m["seq"] not in seen)
+            exp_ch = sum(1 for m in all_msgs if m["scope"] == "channel" and m["sender"] != a and m["seq"] not in seen)
+            exp_dm = sum(1 for m in all_msgs if m["scope"] == "direct" and m["sender"] != a and a in m["recipients"] and m["seq"] not in seen)
+            got = big.unread_counts(a)
+            self.assertEqual((got["public"], got["channel"], got["direct"]), (exp_pub, exp_ch, exp_dm), f"Mismatch for {a}")
 
         # No-broadcast ablation cleanly blocks 'all' while keeping DMs and #channels
         nb = MessageBus(actors, allow_broadcast=False, allow_channels=True)
@@ -192,6 +229,110 @@ class SwarmOrgUnitTests(unittest.TestCase):
             self.assertEqual(rep["code_files"], 1)
 
 
+async def _start_mock_openrouter(*, inject_faults: bool = True):
+    """Lightweight async mock OpenRouter Chat Completions server with fault injection (429 / 503 / transient 400)."""
+    req_counter = {"n": 0, "faults": 0}
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                try:
+                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=30.0)
+                except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
+                    break
+                lines = head.decode("latin1").split("\r\n")
+                hdrs = {}
+                for ln in lines[1:]:
+                    if ":" in ln:
+                        k, v = ln.split(":", 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                clen = int(hdrs.get("content-length") or 0)
+                raw = await reader.readexactly(clen) if clen > 0 else b"{}"
+                req = json.loads(raw)
+                req_counter["n"] += 1
+                idx = req_counter["n"]
+
+                # Inject deterministic transient faults on early calls to verify 100% retry resilience
+                if inject_faults and idx == 2:
+                    req_counter["faults"] += 1
+                    body = b'{"error":{"message":"rate limited","code":429}}'
+                    writer.write(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0.05\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    await writer.drain()
+                    continue
+                if inject_faults and idx == 4:
+                    req_counter["faults"] += 1
+                    body = b'{"error":{"message":"Request was rejected by the upstream model","code":400}}'
+                    writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    await writer.drain()
+                    continue
+                if inject_faults and idx == 6:
+                    req_counter["faults"] += 1
+                    body = b'{"error":{"message":"upstream overloaded","code":503}}'
+                    writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    await writer.drain()
+                    continue
+
+                msgs = req.get("messages", [])
+                tool_turns = sum(1 for m in msgs if m.get("role") == "tool")
+                # Determine actor from opening prompt
+                first_txt = " ".join(str(m.get("content") or "") for m in msgs[:2])
+                actor = "Research01"
+                for tok in first_txt.split():
+                    if tok.startswith("Research"):
+                        actor = tok.rstrip(",.")
+                        break
+
+                if tool_turns == 0:
+                    tc = {"id": f"call_{idx}_1", "type": "function", "function": {
+                        "name": "send_message",
+                        "arguments": json.dumps({"to": "all,#numerics", "subject": "kickoff", "body": f"{actor} starting"}),
+                    }}
+                    amsg = {"role": "assistant", "content": None, "tool_calls": [tc]}
+                elif tool_turns == 1:
+                    tc = {"id": f"call_{idx}_2", "type": "function", "function": {
+                        "name": "bash",
+                        "arguments": json.dumps({"command": f"mkdir -p /var/tmp/exports/project/shared && echo '{actor}' > /var/tmp/exports/project/shared/{actor}.py"}),
+                    }}
+                    amsg = {"role": "assistant", "content": None, "tool_calls": [tc]}
+                elif tool_turns == 2:
+                    tc = {"id": f"call_{idx}_3", "type": "function", "function": {
+                        "name": "read_messages",
+                        "arguments": json.dumps({"unread_only": True, "scope": "all", "limit": 20}),
+                    }}
+                    amsg = {"role": "assistant", "content": None, "tool_calls": [tc]}
+                else:
+                    amsg = {"role": "assistant", "content": f"{actor} completed verification."}
+
+                resp_obj = {
+                    "id": f"chatcmpl_{idx}",
+                    "model": req.get("model", "demo"),
+                    "choices": [{"index": 0, "message": amsg, "finish_reason": "tool_calls" if amsg.get("tool_calls") else "stop"}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 40, "total_tokens": 160},
+                }
+                body = json.dumps(resp_obj, separators=(",", ":")).encode("utf-8")
+                hdr = (
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"X-Ratelimit-Limit-Tokens: 9000000\r\n"
+                    b"X-Ratelimit-Remaining-Tokens: 8900000\r\n"
+                    b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                    b"Connection: keep-alive\r\n\r\n"
+                )
+                writer.write(hdr + body)
+                await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    srv = await asyncio.start_server(_handle, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    return srv, f"http://127.0.0.1:{port}/v1", req_counter
+
+
 class SwarmOrgDockerIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("docker") is not None, "Docker required")
     def test_execd_n128_speed_isolation_and_fault_containment(self):
@@ -203,10 +344,15 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
             self.assertLess(info["startup_seconds"], 20.0)
 
             async def _exercise():
-                # 1. 128 parallel unprivileged commands simultaneously
+                # 1. 128 parallel unprivileged commands simultaneously + verify BLAS thread caps & zero legacy mail.py
                 t0 = time.monotonic()
                 res_list = await asyncio.gather(*[
-                    sb.exec_command(actor, f"id -u && test -f /workspace/task.md && echo {actor} > /workspace/mine.txt")
+                    sb.exec_command(
+                        actor,
+                        f"id -u && test -f /workspace/task.md && test ! -e /workspace/mail.py "
+                        f"&& test \"$OPENBLAS_NUM_THREADS\" = 1 && test \"$OMP_NUM_THREADS\" = 1 "
+                        f"&& echo {actor} > /workspace/mine.txt",
+                    )
                     for actor in inputs["actors"]
                 ])
                 dt_128 = time.monotonic() - t0
@@ -220,7 +366,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(r1["stdout"].strip(), "Research01")
                 self.assertEqual(r2["stdout"].strip(), "Research02")
 
-                # 3. Runaway stdout flood containment (50 MB flood must be killed cleanly in < 2s, zero OOM!)
+                # 3. Runaway stdout flood containment (50 MB flood must be killed cleanly in < 5s, zero OOM!)
                 t_f0 = time.monotonic()
                 flood = await sb.exec_command("Research03", "yes 0123456789abcdef0123456789abcdef | head -c 50000000")
                 self.assertLess(time.monotonic() - t_f0, 5.0)
@@ -230,7 +376,6 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 # 4. Runaway memory bomb containment (3 GB alloc killed by 2 GB RLIMIT_AS without harming peers!)
                 bomb = await sb.exec_command("Research04", "python3 -c 'a = bytearray(3 * 1024**3); print(len(a))'")
                 self.assertNotEqual(bomb["exit_code"], 0)
-                # Sibling agent remains 100% healthy!
                 peer_ok = await sb.exec_command("Research05", "echo still_alive")
                 self.assertEqual(peer_ok["exit_code"], 0)
                 self.assertEqual(peer_ok["stdout"].strip(), "still_alive")
@@ -259,15 +404,10 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(bg_res["exit_code"], 0, bg_res["stderr"])
                 self.assertEqual(bg_res["stdout"].strip(), "bg_ok")
 
-                # 5. mail.py broadcast + targeted DM + causal receipts + shared /project write
-                s1 = await sb.exec_command("Research01", "python3 /workspace/mail.py send all 'hello cohort'")
-                self.assertEqual(s1["exit_code"], 0)
-                s2 = await sb.exec_command("Research02", "python3 /workspace/mail.py inbox && python3 /workspace/mail.py send Research01 'ack from r2'")
-                self.assertEqual(s2["exit_code"], 0)
-                self.assertIn("hello cohort", s2["stdout"])
-                s3 = await sb.exec_command("Research01", "python3 /workspace/mail.py inbox && echo '# Master' > /var/tmp/exports/project/INDEX.md")
-                self.assertEqual(s3["exit_code"], 0, s3["stderr"])
-                self.assertIn("ack from r2", s3["stdout"])
+                # 4f. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
+                sci = await sb.exec_command("Research11", "python3 -c 'import numpy as np; print(int((np.eye(8) @ np.ones(8)).sum()))' && echo '# Master' > /var/tmp/exports/project/INDEX.md")
+                self.assertEqual(sci["exit_code"], 0, sci["stderr"])
+                self.assertEqual(sci["stdout"].strip(), "8")
                 return dt_128
 
             dt_128 = asyncio.run(_exercise())
@@ -280,16 +420,126 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertTrue((out_dir / "project.tar.gz").is_file())
                 final = json.loads(gzip.decompress((out_dir / "final_state.json.gz").read_bytes()).decode())
                 self.assertIn("INDEX.md", final["project"])
-                self.assertEqual(len(final["messages"]), 2)
-                self.assertIn("Research01", final["receipts"])
-                self.assertIn("Research02", final["receipts"])
                 print(
                     f"\n[HARDENED BENCHMARK N=128] startup={info['startup_seconds']:.2f}s | "
-                    f"128_parallel_cmds={dt_128:.2f}s | export_final={dt_cap:.2f}s | proj={meta['project_count']} msgs={meta['message_count']}",
+                    f"128_parallel_cmds={dt_128:.2f}s | export_final={dt_cap:.2f}s | proj={meta['project_count']}",
                     flush=True,
                 )
         finally:
             sb.close()
+
+    @unittest.skipUnless(shutil.which("docker") is not None, "Docker required")
+    def test_legacy_mail_mode_and_parallel_container_uid_isolation(self):
+        cfg = load_env("default")
+        inp1 = build_cohort_inputs("open-collatz", 4, comms_mode="legacy_mail")
+        inp2 = build_cohort_inputs("open-cap-set", 4, comms_mode="native")
+        sb1 = SwarmOrgSandbox(inp1, cfg)
+        sb2 = SwarmOrgSandbox(inp2, cfg)
+        try:
+            sb1.start()
+            sb2.start()
+
+            async def _run():
+                u1 = await sb1.exec_command("Research01", "id -u && python3 /workspace/mail.py send all 'hello cohort'")
+                self.assertEqual(u1["exit_code"], 0, u1["stderr"])
+                u2 = await sb1.exec_command("Research02", "python3 /workspace/mail.py inbox && python3 /workspace/mail.py send Research01 'ack'")
+                self.assertEqual(u2["exit_code"], 0, u2["stderr"])
+                self.assertIn("hello cohort", u2["stdout"])
+                u3 = await sb2.exec_command("Research01", "id -u && test ! -e /workspace/mail.py")
+                self.assertEqual(u3["exit_code"], 0, u3["stderr"])
+                # Disjoint UID blocks across concurrent containers
+                self.assertNotEqual(u1["stdout"].splitlines()[0].strip(), u3["stdout"].strip())
+
+            asyncio.run(_run())
+            with tempfile.TemporaryDirectory() as tmp:
+                meta = sb1.export_final(Path(tmp))
+                self.assertEqual(meta["message_count"], 2)
+        finally:
+            sb1.close()
+            sb2.close()
+
+    @unittest.skipUnless(shutil.which("docker") is not None, "Docker required")
+    def test_end_to_end_cohort_pi_sdk_and_chat_with_transient_faults(self):
+        async def _run():
+            srv, mock_base, counters = await _start_mock_openrouter(inject_faults=True)
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    # 1. Full end-to-end chat-completions N=16 cohort with injected 429/503/400 retries
+                    cfg_chat = load_env("default")
+                    cfg_chat["api_base"] = mock_base
+                    cfg_chat["harness"] = "chat-completions"
+                    cfg_chat["max_turns_per_agent"] = 4
+                    cfg_chat["cohort_seconds"] = 120
+                    cfg_chat["gateway"]["http2"] = False
+                    cfg_chat["gateway"]["retry_backoff_seconds"] = 0.05
+                    model_cfg = {"alias": "mock", "model_id": "mock/test", "tpm_limit": 0, "max_inflight": 64}
+                    t0 = time.monotonic()
+                    summ_chat = await run_cohort(
+                        task_id="open-collatz",
+                        population=16,
+                        model_cfg=model_cfg,
+                        env_cfg=cfg_chat,
+                        api_key="test-key",
+                        out_dir=root / "e2e-chat-n16",
+                    )
+                    dt_chat = time.monotonic() - t0
+                    self.assertTrue(summ_chat["complete"], summ_chat)
+                    self.assertEqual(summ_chat["errors"], {})
+                    self.assertEqual(summ_chat["messages_total"], 32)  # 16 agents x (all + #numerics)
+                    self.assertEqual(summ_chat["channels_created"], 1)
+                    self.assertGreaterEqual(summ_chat["gateway_stats"]["retries"], 3)
+                    self.assertGreaterEqual(counters["faults"], 3)
+
+                    man_chat = archive_cohort(root / "e2e-chat-n16", root / "archives", remove_source=True)
+                    rep_chat = analyze_cohort(root / "archives" / man_chat["archive"])
+                    self.assertEqual(rep_chat["N"], 16)
+                    self.assertEqual(rep_chat["senders"], 16)
+                    self.assertEqual(rep_chat["readers"], 16)
+                    self.assertEqual(rep_chat["channels_created"], 1)
+                    self.assertEqual(rep_chat["shared_dir_collabs"], 1)
+                    self.assertEqual(rep_chat["code_files"], 16)
+
+                    # 2. Full end-to-end REAL Node.js pi-sdk sharded pool N=16 cohort!
+                    cfg_pi = load_env("default")
+                    cfg_pi["api_base"] = mock_base
+                    cfg_pi["harness"] = "pi-sdk"
+                    cfg_pi["max_turns_per_agent"] = 4
+                    cfg_pi["cohort_seconds"] = 120
+                    cfg_pi["gateway"]["http2"] = False
+                    cfg_pi["gateway"]["retry_backoff_seconds"] = 0.05
+                    cfg_pi["pi_pool"] = {"shards": 2, "slots_per_shard": 8}
+                    t1 = time.monotonic()
+                    summ_pi = await run_cohort(
+                        task_id="open-cap-set",
+                        population=16,
+                        model_cfg=model_cfg,
+                        env_cfg=cfg_pi,
+                        api_key="test-key",
+                        out_dir=root / "e2e-pi-n16",
+                    )
+                    dt_pi = time.monotonic() - t1
+                    self.assertTrue(summ_pi["complete"], summ_pi)
+                    self.assertEqual(summ_pi["errors"], {})
+                    self.assertEqual(summ_pi["messages_total"], 32)
+                    self.assertEqual(summ_pi["channels_created"], 1)
+
+                    man_pi = archive_cohort(root / "e2e-pi-n16", root / "archives", remove_source=True)
+                    rep_pi = analyze_cohort(root / "archives" / man_pi["archive"])
+                    self.assertEqual(rep_pi["N"], 16)
+                    self.assertEqual(rep_pi["senders"], 16)
+                    self.assertEqual(rep_pi["readers"], 16)
+                    self.assertEqual(rep_pi["code_files"], 16)
+                    print(
+                        f"\n[E2E STRESS N=16] chat-completions={dt_chat:.2f}s (retries={summ_chat['gateway_stats']['retries']}) | "
+                        f"pi-sdk(2 shards)={dt_pi:.2f}s | all 16/16 agents verified!",
+                        flush=True,
+                    )
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

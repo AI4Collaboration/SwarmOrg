@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -13,11 +14,16 @@ from typing import Any
 from swarmorg.config import compute_account_memory_mb
 from swarmorg.execd import EXECD_PY
 from swarmorg.mail_tool import MAIL_PY
-from swarmorg.open_research import account_ids
+
+_IMAGE_ID_CACHE: dict[str, str] = {}
+_APPARMOR_SEC_OPTS: list[str] | None = None
 
 
 def resolve_docker_image(configured: str) -> str:
     """Resolve an available local Docker image (prefers swarmorg-sci:latest, falls back cleanly to swarmform-base or python:3.12-slim)."""
+    cached = _IMAGE_ID_CACHE.get(configured)
+    if cached is not None:
+        return cached
     candidates = [configured]
     if configured in ("swarmorg-sci:latest", "swarmform-base:latest"):
         try:
@@ -38,8 +44,25 @@ def resolve_docker_image(configured: str) -> str:
             capture_output=True, text=True, timeout=10,
         )
         if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
+            resolved = res.stdout.strip()
+            _IMAGE_ID_CACHE[configured] = resolved
+            return resolved
     raise RuntimeError(f"No suitable Docker image found (tried: {candidates}). Set SWARMORG_DOCKER_IMAGE or configs/env.default.json.")
+
+
+def _docker_sec_opts() -> list[str]:
+    global _APPARMOR_SEC_OPTS
+    if _APPARMOR_SEC_OPTS is not None:
+        return list(_APPARMOR_SEC_OPTS)
+    opts: list[str] = []
+    try:
+        sec = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True, timeout=10))
+        if any(str(opt).split(",")[0] == "name=apparmor" for opt in (sec or [])):
+            opts.append("--security-opt=apparmor=unconfined")
+    except Exception:
+        pass
+    _APPARMOR_SEC_OPTS = opts
+    return list(opts)
 
 
 def sweep_dead_containers() -> int:
@@ -95,13 +118,7 @@ class SwarmOrgSandbox:
         pids_limit = int(sb.get("pids_per_agent", 64)) * self.population + 128
         exports_mb = int(sb.get("exports_tmpfs_mb", 1024))
 
-        sec_opts = []
-        try:
-            sec = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True, timeout=10))
-            if any(str(opt).split(",")[0] == "name=apparmor" for opt in (sec or [])):
-                sec_opts.append("--security-opt=apparmor=unconfined")
-        except Exception:
-            pass
+        sec_opts = _docker_sec_opts()
 
         run_cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
@@ -139,11 +156,12 @@ class SwarmOrgSandbox:
             {"actor": actor, "uid": uid, "files": self.inputs["startup"][actor]}
             for actor, uid in zip(self.inputs["actors"], uids)
         ]
+        comms_mode = str(self.inputs.get("comms_mode") or (self.env_cfg.get("comms") or {}).get("mode") or "native")
         boot = self._call_sync({
             "op": "bootstrap",
             "actors": actors_payload,
             "project": self.inputs["project_artifacts"],
-            "mail_py": MAIL_PY,
+            "mail_py": MAIL_PY if comms_mode == "legacy_mail" else None,
             "workspace_tmpfs_mb": int(sb.get("workspace_tmpfs_mb", 32)),
             "tmp_tmpfs_mb": int(sb.get("tmp_tmpfs_mb", 32)),
         }, timeout=90.0)
@@ -247,13 +265,38 @@ class SwarmOrgSandbox:
         final_dest = out_dir / "final_state.json.gz"
         with final_dest.open("wb") as fh:
             subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=60)
-        # Also stream the complete raw /var/tmp/exports/project tree (lossless for any file size!)
+        # Stream the complete raw /var/tmp/exports/project tree compressed with fast pigz -1 / gzip -1!
         proj_tar = out_dir / "project.tar.gz"
-        with proj_tar.open("wb") as fh:
-            subprocess.run(
-                ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-czf", "-", "project"],
-                stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120,
+        comp_bin = shutil.which("pigz") or shutil.which("gzip")
+        if comp_bin:
+            tar_proc = subprocess.Popen(
+                ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-cf", "-", "project"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
+            try:
+                with proj_tar.open("wb") as fh:
+                    comp_proc = subprocess.Popen(
+                        [comp_bin, "-1"],
+                        stdin=tar_proc.stdout, stdout=fh, stderr=subprocess.PIPE,
+                    )
+                    assert tar_proc.stdout is not None
+                    tar_proc.stdout.close()
+                    _, comp_err = comp_proc.communicate(timeout=120)
+                _, tar_err = tar_proc.communicate(timeout=60)
+                if tar_proc.returncode != 0 or comp_proc.returncode != 0:
+                    raise RuntimeError(
+                        f"project.tar.gz export failed (tar={tar_proc.returncode}, comp={comp_proc.returncode}): "
+                        f"{(tar_err or b'').decode('utf-8', 'replace')[:300]} {(comp_err or b'').decode('utf-8', 'replace')[:300]}"
+                    )
+            finally:
+                if tar_proc.poll() is None:
+                    tar_proc.kill()
+        else:
+            with proj_tar.open("wb") as fh:
+                subprocess.run(
+                    ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-czf", "-", "project"],
+                    stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120,
+                )
         return res
 
     def close(self) -> None:

@@ -92,28 +92,29 @@ def _setup_one_account(actor: str, uid: int, files: dict[str, str], ws_mb: int, 
 def handle_bootstrap(msg: dict) -> dict:
     actors = msg["actors"]
     project_files = msg["project"]
-    mail_py = msg["mail_py"]
+    mail_py = msg.get("mail_py")
     ws_mb = int(msg.get("workspace_tmpfs_mb", 32))
     tmp_mb = int(msg.get("tmp_tmpfs_mb", 32))
 
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
     PROJECT.mkdir(parents=True, exist_ok=True)
-    (MESSAGES / "all").mkdir(parents=True, exist_ok=True)
-    RECEIPTS.mkdir(parents=True, exist_ok=True)
     os.chmod("/var/tmp/exports", 0o1777)
     os.chmod(PROJECT, 0o1777)
-    os.chmod(MESSAGES, 0o755)
-    os.chmod(MESSAGES / "all", 0o1777)
-    os.chmod(RECEIPTS, 0o1777)
 
-    # Create per-actor setgid mailboxes (setegid matches directory GID so S_ISGID sticks without CAP_FSETID)
-    for item in actors:
-        gid = int(item["uid"])
-        os.setegid(gid)
-        box = MESSAGES / item["actor"]
-        box.mkdir(exist_ok=True)
-        os.chmod(box, 0o3773)
-    os.setegid(0)
+    # Only provision legacy filesystem mailboxes when mail.py mode is explicitly active
+    if mail_py:
+        (MESSAGES / "all").mkdir(parents=True, exist_ok=True)
+        RECEIPTS.mkdir(parents=True, exist_ok=True)
+        os.chmod(MESSAGES, 0o755)
+        os.chmod(MESSAGES / "all", 0o1777)
+        os.chmod(RECEIPTS, 0o1777)
+        for item in actors:
+            gid = int(item["uid"])
+            os.setegid(gid)
+            box = MESSAGES / item["actor"]
+            box.mkdir(exist_ok=True)
+            os.chmod(box, 0o3773)
+        os.setegid(0)
 
     for rel, body in project_files.items():
         p = PROJECT / rel
@@ -125,7 +126,8 @@ def handle_bootstrap(msg: dict) -> dict:
         futs = []
         for item in actors:
             files = dict(item["files"])
-            files["/workspace/mail.py"] = mail_py
+            if mail_py:
+                files["/workspace/mail.py"] = mail_py
             futs.append(pool.submit(_setup_one_account, item["actor"], int(item["uid"]), files, ws_mb, tmp_mb))
         for fut in futs:
             actor, uid, ns_pid = fut.result()
@@ -244,8 +246,16 @@ def handle_exec(msg: dict) -> dict:
     argv = [
         "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
         "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
-        "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "TERM=xterm", "LANG=C.UTF-8",
+        "env", "-i",
+        "HOME=/workspace",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "TERM=xterm",
+        "LANG=C.UTF-8",
+        "OPENBLAS_NUM_THREADS=1",
+        "OMP_NUM_THREADS=1",
+        "MKL_NUM_THREADS=1",
+        "NUMEXPR_NUM_THREADS=1",
+        "PYTHONDONTWRITEBYTECODE=1",
         "bash", "-lc", wrapped_cmd,
     ]
     t0 = time.monotonic()
@@ -316,27 +326,41 @@ def handle_capture_final(msg: dict) -> dict:
     project_manifest = {}
     uid_to_actor = {uid: actor for actor, (uid, _) in NS_PIDS.items()}
     if PROJECT.is_dir():
+        proj_paths = []
         for root, dirs, files in os.walk(PROJECT, followlinks=False):
             dirs[:] = [d for d in dirs if not Path(root, d).is_symlink()]
             for fname in files:
                 p = Path(root, fname)
-                if p.is_symlink() or not p.is_file():
-                    continue
-                try:
-                    st = p.stat()
-                    rel = p.relative_to(PROJECT).as_posix()
-                    h = hashlib.sha256()
-                    with p.open("rb") as fh:
-                        while chunk := fh.read(1048576):
-                            h.update(chunk)
-                    project_manifest[rel] = {
-                        "bytes": st.st_size,
-                        "sha256": h.hexdigest(),
-                        "owner": uid_to_actor.get(st.st_uid, f"uid:{st.st_uid}"),
-                        "mtime": st.st_mtime,
-                    }
-                except OSError:
-                    continue
+                if not p.is_symlink() and p.is_file():
+                    proj_paths.append(p)
+
+        def _hash_one(p: Path):
+            try:
+                st = p.stat()
+                rel = p.relative_to(PROJECT).as_posix()
+                h = hashlib.sha256()
+                with p.open("rb") as fh:
+                    while chunk := fh.read(1048576):
+                        h.update(chunk)
+                return rel, {
+                    "bytes": st.st_size,
+                    "sha256": h.hexdigest(),
+                    "owner": uid_to_actor.get(st.st_uid, f"uid:{st.st_uid}"),
+                    "mtime": st.st_mtime,
+                }
+            except OSError:
+                return None
+
+        if len(proj_paths) >= 16:
+            with ThreadPoolExecutor(max_workers=min(16, len(proj_paths))) as hpool:
+                for res in hpool.map(_hash_one, proj_paths):
+                    if res is not None:
+                        project_manifest[res[0]] = res[1]
+        else:
+            for p in proj_paths:
+                res = _hash_one(p)
+                if res is not None:
+                    project_manifest[res[0]] = res[1]
 
     messages = []
     if MESSAGES.is_dir():

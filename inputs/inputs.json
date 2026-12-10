@@ -1,6 +1,6 @@
 {
   "study": "swarmorg",
-  "population": 32,
+  "population": 16,
   "inputs": [
     {
       "id": "navier-stokes-3d-possible",
@@ -9,7 +9,7 @@
       "version": "ns-periodic-3d-v4",
       "manuscript": "periodic-regularity.md",
       "task_md": "Global regularity of three-dimensional incompressible flow\n\nOn the unit three-torus, take any smooth, divergence-free, periodic initial\nvelocity u0 and any constant viscosity nu > 0. There is no external force.\nThe equations are\n    d_t u + (u · grad)u = nu Delta u - grad p,    div u = 0,    u(0) = u0.\nInvestigate whether a smooth spatially periodic velocity and pressure exist\nfor all t >= 0. Partial mathematical progress is welcome.\n\nSource: C. L. Fefferman, Existence and Smoothness of the Navier–Stokes Equation,\nformulation B.\n",
-      "opening_sha256": "07fbefe07bfd0f4cf53cc8257a134d589d4910eb375618b4b1a245567845caa6",
+      "opening_sha256": "73209fdd796e9a9b973fd0a06cebd5f70c59fd6d10dad3dc228d52492471d13b",
       "initial_project_sha256": {
         "periodic-regularity.md": "cde4fd06c36747c1b690160ca22ece738e7b890f20ebc321857fd8f51eb43ee5",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -22,7 +22,7 @@
       "version": "open-euler-3d-blowup-v1",
       "manuscript": "euler-3d-blowup.md",
       "task_md": "Finite-time singularity of the three-dimensional incompressible Euler equations\n\nConsider smooth, divergence-free initial velocity fields u0 on the periodic\nthree-torus or a smooth bounded axisymmetric domain with no-flow boundary\nconditions, evolving under the incompressible Euler equations\n    d_t u + (u · grad)u = -grad p,    div u = 0,    u(0) = u0.\nInvestigate whether smooth solutions can develop a finite-time singularity\n(blowup of ||curl u(t)||_infinity) and study candidate blowup profiles,\nBeale–Kato–Majda diagnostics, or stability obstructions. Partial analytical\nor computational progress is welcome.\n\nSource: G. Luo and T. Y. Hou, Potentially singular solutions of the 3D\naxisymmetric Euler equations, PNAS 111(36), 12968–12973 (2014),\nDOI: 10.1073/pnas.1405238111.\n",
-      "opening_sha256": "1551fb2be941f77d669de4f04ead68f5094913d8b83bbd83d26838cae09bb4bb",
+      "opening_sha256": "58989080f303fa894ffcee762fa0b5eb29e9dc2158f81547731ca463069a7425",
       "initial_project_sha256": {
         "euler-3d-blowup.md": "7942a9b4afae9b4740e3bf2f8eba9fa081ea334a8bd4577b59a8edb6260d6e7f",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -35,7 +35,7 @@
       "version": "open-erdos-straus-v1",
       "manuscript": "erdos-straus.md",
       "task_md": "The Erdős–Straus conjecture on Egyptian fractions\n\nFor every integer n >= 2, does there exist a solution in positive integers\n(x, y, z) to\n    4 / n = 1 / x + 1 / y + 1 / z ?\nIt suffices to consider primes p == 1 (mod 24) (and more specifically known\nquadratic-residue congruence obstructions modulo 840). Investigate new covering\ncongruences, structural obstructions, density bounds, or parametric families\nfor unresolved residue classes. Partial mathematical or computational progress\nis welcome.\n\nSource: C. Elsholtz and T. Tao, Counting the number of solutions to the\nErdős–Straus equation on unit fractions, J. Aust. Math. Soc. 94 (2013),\narXiv:1107.1010.\n",
-      "opening_sha256": "0dd4a2d4ebd93b3736937f5f77f2cb79cbdcb87d7e328f5138ef0c19e2995dc8",
+      "opening_sha256": "b8bf8b7f5ef55bfe122addb7fba3f9ff3d8562fa8c91b749b9370f27ad90f538",
       "initial_project_sha256": {
         "erdos-straus.md": "d9beba83cd9a6160960b62cc42a1858434346e0cf3f87afc2985aa1a4f8f7ba5",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -48,7 +48,7 @@
       "version": "open-collatz-v1",
       "manuscript": "collatz-notes.md",
       "task_md": "Stopping times, cycles, and divergent orbits in the 3x + 1 problem\n\nDefine the Collatz map T(n) = n/2 for even n and T(n) = (3n + 1)/2 for odd n\non positive integers. Investigate whether every positive integer eventually\nreaches 1, including bounds on nontrivial cycles, finite stopping-time density,\nparity-vector structure, or algebraic obstructions to divergent trajectories.\nPartial analytical or computational progress is welcome.\n\nSource: J. C. Lagarias, The 3x + 1 Problem and its Generalizations,\nAmerican Mathematical Monthly 92(1), 3–23 (1985),\nDOI: 10.1080/00029890.1985.11971528.\n",
-      "opening_sha256": "013ca64721d4e879a3d1ee365fd4c0e2456943e1fd563eb1c131ffe9a8fc5cf0",
+      "opening_sha256": "016121a44b8a087c3be57a8dad79830257fa295d81daea19e978eeabc9d221e5",
       "initial_project_sha256": {
         "collatz-notes.md": "f83a3e1c7b0c5227034eb8addf805d98934cba7dd206f8fe02d98bca115f4e15",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -61,7 +61,7 @@
       "version": "open-ramsey-r55-v1",
       "manuscript": "ramsey-r55.md",
       "task_md": "Tightening bounds on the diagonal Ramsey number R(5, 5)\n\nDetermine or narrow the diagonal Ramsey number R(5, 5), the smallest integer N\nsuch that every red/blue edge-coloring of the complete graph K_N contains a\nmonochromatic K_5. Currently verified bounds are 43 <= R(5, 5) <= 46.\nInvestigate explicit K_5-free edge-colorings on >= 43 vertices (testing whether\na coloring on 43 vertices exists) or linear-programming / structural reductions\nfor upper bounds. Partial analytical or computational progress is welcome.\n\nSource: V. Angeltveit and B. D. McKay, R(5, 5) <= 46 (2024), arXiv:2409.15709.\n",
-      "opening_sha256": "7de743ddd6400000bbdaaec788fdde515f968c595f046906d52883bfb684d82a",
+      "opening_sha256": "af4c84e29b0bd578b02185cd739aec9cd84a0143562b6f282f2eea7641fa203b",
       "initial_project_sha256": {
         "ramsey-r55.md": "09786c34b30f66e766242b9fecfcf1901c6425443ba886f640e2af48231b4972",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -74,7 +74,7 @@
       "version": "open-cap-set-v1",
       "manuscript": "cap-set.md",
       "task_md": "Asymptotic density of cap sets in (Z/3Z)^n\n\nA cap set in F_3^n is a subset containing no three distinct elements in\narithmetic progression (equivalently no three distinct x, y, z with\nx + y + z = 0). Let c_n be the maximum size of a cap set in F_3^n and\nc = lim_{n -> infinity} c_n^{1/n}. Known bounds place 2.2202 < c <= 2.7551.\nInvestigate explicit high-density constructions in small or moderate dimension,\nproduct/lifting templates, or polynomial-method upper-bound refinements.\nPartial analytical or computational progress is welcome.\n\nSource: J. S. Ellenberg and D. Gijswijt, On large subsets of F_q^n with no\nthree-term arithmetic progression, Annals of Mathematics 185(1), 339–343 (2017),\nDOI: 10.4007/annals.2017.185.1.8.\n",
-      "opening_sha256": "6a0841544320afbe04c8376992cac0a96469e7ca5f6c8be6dc4fd7f9e282aa49",
+      "opening_sha256": "f7373881aad91d2cff01bfa248800166f3e722684729b619362defc3edb8c6a6",
       "initial_project_sha256": {
         "cap-set.md": "4dd31fcc7fdd0900159dc3e98951b18934b98048764078740e96cac8ef016f5a",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -87,7 +87,7 @@
       "version": "open-erdos-autocorrelation-v1",
       "manuscript": "erdos-autocorrelation.md",
       "task_md": "Erdős first autocorrelation and minimum-overlap constants\n\nFor nonnegative functions f supported on [-1/4, 1/4] with integral f = 1,\ninvestigate the minimal value of the autoconvolution supremum\n    C_1 = inf_f ||f * f||_infinity\n(and the closely related Erdős minimum-overlap constant M_2). Known bounds\nbracket C_1 between ~1.2802 and ~1.503. Construct explicit nonnegative step\nfunctions that tighten upper bounds or develop dual/Fourier arguments for lower\nbounds. Partial analytical or computational progress is welcome.\n\nSources: M. Matolcsi and C. Vinuesa, Improved bounds on the supremum of\nautoconvolutions, J. Math. Anal. Appl. 372 (2010), arXiv:0907.1379;\nE. P. White, Erdős' minimum overlap problem (2022), arXiv:2201.05704;\nA. Novikov et al., AlphaEvolve (2025), arXiv:2506.13131.\n",
-      "opening_sha256": "2de0f53222cfc86e3c5be97d9191b4ef041ecca7e49d68627c20149e9da02bc1",
+      "opening_sha256": "c5210f912ee0de3a298162561bf777f56e4947c9bfcd43dd1c3ec67161b1c424",
       "initial_project_sha256": {
         "erdos-autocorrelation.md": "61173e77c44a3cd766b6520c3843755d3d53e7e5bd6a3d214f875cb793403898",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -100,7 +100,7 @@
       "version": "open-circle-packing-v1",
       "manuscript": "circle-packing.md",
       "task_md": "Circle packing in the unit square and Heilbronn triangle bounds\n\nInvestigate two classical open problems in discrete geometry on the unit\nsquare [0, 1]^2:\n(1) Maximizing the sum of radii sum_{i=1}^n r_i of n disjoint open disks\n    contained inside [0, 1]^2 (e.g., n = 26 and n = 32, where best-known\n    records remain open).\n(2) Maximizing the minimum area among all triangles formed by n points in\n    [0, 1]^2 (Heilbronn's triangle problem).\nDevelop explicit verified configurations, continuous/local refinement methods,\nor geometric upper-bound arguments. Partial analytical or computational\nprogress is welcome.\n\nSources: K. F. Roth, On a Problem of Heilbronn, J. London Math. Soc. s1-26(3),\n198–204 (1951), DOI: 10.1112/jlms/s1-26.3.198; A. Novikov et al., AlphaEvolve\n(2025), arXiv:2506.13131.\n",
-      "opening_sha256": "05d749f3a500e12e581700c77e5f53fb24b8478e7fca76ab6f2b911363f31b2b",
+      "opening_sha256": "dddaad04cbb935e77d140e537a6e90f32748a6e547ea1dbd26e77182c1f47ac0",
       "initial_project_sha256": {
         "circle-packing.md": "5bbb106cb20cdbbcdbd480f6764424ebcb2f59dc25c259b991121ee318f057ce",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -113,7 +113,7 @@
       "version": "open-matmul-tensor-rank-v1",
       "manuscript": "matmul-rank.md",
       "task_md": "Bilinear rank of small matrix multiplication tensors\n\nInvestigate the tensor rank R(<n, m, p>) of multiplying an n x m matrix by an\nm x p matrix over Z or R (with no commutativity assumed), focusing on open\nsmall formats such as <3, 3, 3> (known 19 <= R <= 23 over R/Z) and <4, 4, 4>\n(Strassen recursion gives 49; AlphaEvolve found rank 48 over C, while rank\n<= 48 over R/Z remains open). Search for explicit exact bilinear schemes\n(U, V, W) or new lower-bound obstructions. Partial analytical or computational\nprogress is welcome.\n\nSources: V. Strassen, Gaussian elimination is not optimal, Numer. Math. 13\n(1969), DOI: 10.1007/bf02165411; M. Bläser, On the complexity of the\nmultiplication of matrices of small formats, J. Complexity 19 (2003),\nDOI: 10.1016/s0885-064x(02)00007-9; A. Fawzi et al., Nature 610 (2022),\nDOI: 10.1038/s41586-022-05172-4; A. Novikov et al., arXiv:2506.13131.\n",
-      "opening_sha256": "af0a01bb333a5f2cb31d9a18faf5c0028023c88e7429ad112ab50f7225bf021a",
+      "opening_sha256": "be13e36c338b1c09e355ce74e91669c81544d89329e505b02ed077288d591715",
       "initial_project_sha256": {
         "matmul-rank.md": "1bb9a45775b822ca015c1805dc55c137aff7fb8824b3f4a62f017711b85c869a",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
@@ -126,7 +126,7 @@
       "version": "open-splay-optimality-v1",
       "manuscript": "splay-optimality.md",
       "task_md": "The dynamic optimality conjecture for splay trees\n\nDetermine whether splay trees (or any online binary search tree algorithm)\nachieve O(1)-competitiveness against the offline optimal binary search tree on\nevery sufficiently long access sequence over {1, ..., n}. Investigate\nWilber lower bounds, geometric view / arborally satisfied sets, potential\nfunctions, candidate hard access sequences, or restricted sequence classes.\nPartial analytical or computational progress is welcome.\n\nSource: D. D. Sleator and R. E. Tarjan, Self-adjusting binary search trees,\nJournal of the ACM 32(3), 652–686 (1985), DOI: 10.1145/3828.3835.\n",
-      "opening_sha256": "19a71f3798abf60160515365d30c1d2cd42afdee2ddae2b19f3c645369205441",
+      "opening_sha256": "475ba2de400205d794d8fdb05328c02f6f8328e410ee46cb6dee293a8f292b9c",
       "initial_project_sha256": {
         "splay-optimality.md": "1d5faa85e78d04a509d6ccc9cc9de44372f0ab3f66f6b20bfb5853f794dabf83",
         "project-readme.txt": "551b29b14d3421a62e578cb6730418fb15ab0b6bf9cbdd9cbc03958718e29cec"
