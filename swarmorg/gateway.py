@@ -276,7 +276,12 @@ class SharedGateway:
         self._caches: dict[str, dict[str, dict]] = {}
         self._log_handles: dict[tuple[str, str], gzip.GzipFile] = {}
         self._cohort_log_dirs: dict[str, Path] = {}
-        self._cohort_stats: dict[str, dict[str, int]] = {}
+        self._cohort_stats: dict[str, dict[str, Any]] = {}
+        # Auto-learned provider parameter quirks (adapts seamlessly to any OpenAI-compatible API: vLLM, SGLang, OpenAI, LiteLLM, OpenRouter)
+        self._is_openrouter = "openrouter.ai" in self.api_base.lower()
+        self._drop_reasoning = not self._is_openrouter
+        self._drop_reasoning_effort = False
+        self._use_max_completion_tokens = False
         if self.log_dir:
             self._cohort_log_dirs["default"] = self.log_dir
         self._client = httpx.AsyncClient(
@@ -368,17 +373,43 @@ class SharedGateway:
             except ValueError:
                 pass
 
+    def _adapt_request(self, request_body: dict[str, Any]) -> dict[str, Any]:
+        """Adapt optional OpenRouter/OpenAI parameters cleanly for arbitrary OpenAI-compatible servers."""
+        body = dict(request_body)
+        if self._drop_reasoning:
+            body.pop("reasoning", None)
+        if self._drop_reasoning_effort:
+            body.pop("reasoning_effort", None)
+        if self._use_max_completion_tokens and "max_tokens" in body:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+        return body
+
+    def _learn_compat_from_400(self, err_low: str) -> bool:
+        """Detect unsupported optional fields on generic OpenAI-compatible servers and adapt automatically."""
+        adapted = False
+        if "reasoning_effort" in err_low and not self._drop_reasoning_effort:
+            self._drop_reasoning_effort = True
+            adapted = True
+        if ("reasoning" in err_low and ("unknown" in err_low or "unrecognized" in err_low or "extra" in err_low or "unsupported" in err_low)) and not self._drop_reasoning:
+            self._drop_reasoning = True
+            adapted = True
+        if "max_completion_tokens" in err_low and "max_tokens" in err_low and not self._use_max_completion_tokens:
+            self._use_max_completion_tokens = True
+            adapted = True
+        return adapted
+
     async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared", cohort_tag: str = "default") -> dict[str, Any]:
         if self.max_run_cost_usd > 0 and self.stats["cost_usd"] >= self.max_run_cost_usd:
             raise FatalProviderError(f"Budget guardrail hit: ${self.stats['cost_usd']:.4f} >= max_run_cost_usd (${self.max_run_cost_usd:.4f})")
         url = f"{self.api_base}/chat/completions"
         self._bump_stat(cohort_tag, "requests", 1)
         t0 = time.monotonic()
-        # Serialize once with compact separators (avoids double JSON serialization & cuts wire bytes ~15%)
-        body_bytes = json.dumps(request_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        est_tokens = max(2000, len(body_bytes) // 4 + 2000)
         last_err: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
+            adapted_req = self._adapt_request(request_body)
+            # Serialize once with compact separators (avoids double JSON serialization & cuts wire bytes ~15%)
+            body_bytes = json.dumps(adapted_req, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            est_tokens = max(2000, len(body_bytes) // 4 + 2000)
             await self._pace(est_tokens)
             try:
                 self._inflight_est_tokens += est_tokens
@@ -399,6 +430,9 @@ class SharedGateway:
                             raise FatalProviderError(f"Auth/billing error ({code}): {msg_low[:300]}")
                         if "context length" in msg_low or "maximum context" in msg_low:
                             raise ContextLengthError(f"Context limit: {msg_low[:300]}")
+                        if numeric == 400 and self._learn_compat_from_400(msg_low) and attempt < self.max_retries:
+                            self._bump_stat(cohort_tag, "retries", 1)
+                            continue
                         transient_400 = numeric == 400 and "rejected by the upstream model" in msg_low
                         if (numeric in NON_RETRYABLE_CODES and not transient_400) or attempt == self.max_retries:
                             raise RuntimeError(f"Upstream error ({code}): {json.dumps(err_obj)[:400]}")
@@ -409,9 +443,9 @@ class SharedGateway:
                         self._bump_stat(cohort_tag, "retries", 1)
                         await asyncio.sleep(delay)
                         continue
-                    if not isinstance(data, dict) or not data.get("choices"):
+                    if not isinstance(data, dict) or not data.get("choices") or not isinstance(data["choices"][0], dict) or not isinstance(data["choices"][0].get("message"), dict):
                         if attempt == self.max_retries:
-                            raise RuntimeError("Upstream returned empty choices")
+                            raise RuntimeError("Upstream returned empty choices/message")
                         self._bump_stat(cohort_tag, "retries", 1)
                         await asyncio.sleep(min(20.0, self.retry_backoff * attempt))
                         continue
@@ -442,6 +476,9 @@ class SharedGateway:
                 resp_low = resp.text.lower()
                 if resp.status_code == 400 and ("context length" in resp_low or "maximum context" in resp_low):
                     raise ContextLengthError(f"HTTP 400 context limit: {resp.text[:300]}")
+                if resp.status_code == 400 and self._learn_compat_from_400(resp_low) and attempt < self.max_retries:
+                    self._bump_stat(cohort_tag, "retries", 1)
+                    continue
                 transient_http_400 = resp.status_code == 400 and "rejected by the upstream model" in resp_low
                 if (resp.status_code not in RETRYABLE_STATUS and not transient_http_400) or attempt == self.max_retries:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")

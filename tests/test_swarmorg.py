@@ -13,9 +13,9 @@ import httpx
 
 from swarmorg.analyze import analyze_cohort
 from swarmorg.comms import MessageBus, native_comms_tools
-from swarmorg.config import compute_account_memory_mb, load_env, select_models
-from swarmorg.gateway import SharedGateway, _parse_reset_seconds, _prune_messages_to_budget
-from swarmorg.matrix import archive_cohort, build_plan
+from swarmorg.config import compute_account_memory_mb, load_env, resolve_api_key, select_models
+from swarmorg.gateway import FatalProviderError, SharedGateway, _parse_reset_seconds, _prune_messages_to_budget
+from swarmorg.matrix import _next_free_attempt_dir, archive_cohort, build_plan, build_suite_plan
 from swarmorg.open_research import TASKS, build_cohort_inputs
 from swarmorg.runner import run_cohort
 from swarmorg.sandbox import SwarmOrgSandbox
@@ -62,6 +62,30 @@ class SwarmOrgUnitTests(unittest.TestCase):
         cfg["models"]["paid-demo"] = {"model_id": "openai/demo", "free_oss": False}
         with self.assertRaises(ValueError):
             select_models(cfg, ["paid-demo"], oss_only=True)
+
+        # Arbitrary OpenAI-compatible served model IDs, model_map, local no-auth key, and --suite plans
+        custom = select_models(cfg, custom_models=["Qwen/Qwen3-235B-A22B", "my-org/custom-llm"])
+        self.assertEqual([m["alias"] for m in custom], ["qwen3-235b-a22b", "custom-llm"])
+        self.assertEqual([m["model_id"] for m in custom], ["Qwen/Qwen3-235B-A22B", "my-org/custom-llm"])
+        mapped = select_models(cfg, ["deepseek"], model_map={"deepseek": "vllm/deepseek-local"})
+        self.assertEqual(mapped[0]["model_id"], "vllm/deepseek-local")
+        self.assertEqual(resolve_api_key(api_base="http://127.0.0.1:8000/v1"), "not-required")
+
+        # Suite planner: 1 custom model -> 30 main, 10 solo, 12 ablations, 52 all (4 models -> 208 all)
+        self.assertEqual(len(build_suite_plan(suite="main", models=custom[:1], tasks=None, populations=None, env_cfg=cfg)), 30)
+        self.assertEqual(len(build_suite_plan(suite="solo", models=custom[:1], tasks=None, populations=None, env_cfg=cfg)), 10)
+        self.assertEqual(len(build_suite_plan(suite="all", models=custom[:1], tasks=None, populations=None, env_cfg=cfg)), 52)
+        self.assertEqual(len(build_suite_plan(suite="all", models=models, tasks=None, populations=None, env_cfg=cfg)), 208)
+
+        # Resume next-free-attempt allocator never overwrites prior failed attempts
+        with tempfile.TemporaryDirectory() as td:
+            wp = Path(td)
+            (wp / "task-n16-abc").mkdir()
+            (wp / "task-n16-abc-attempt-02").mkdir()
+            (wp / "task-n16-abc-attempt-03").mkdir()
+            num, nxt = _next_free_attempt_dir(wp, "task-n16-abc")
+            self.assertEqual(num, 4)
+            self.assertEqual(nxt.name, "task-n16-abc-attempt-04")
 
     def test_ten_open_research_problems_and_plan(self):
         self.assertEqual(len(TASKS), 10)
@@ -119,6 +143,70 @@ class SwarmOrgUnitTests(unittest.TestCase):
         W_bad = [list(r) for r in W]
         W_bad[0][0] = 0
         self.assertIsNone(_verify_matmul_scheme(U, V, W_bad, 2, 2, 2))
+
+    def test_generic_openai_400_param_adaptation_and_cost_guardrail(self):
+        """Verify SharedGateway auto-adapts to strict OpenAI-compatible servers rejecting reasoning_effort & max_tokens."""
+        seen_payloads: list[dict] = []
+
+        async def _strict_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                while True:
+                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10.0)
+                    hdrs = {k.strip().lower(): v.strip() for ln in head.decode("latin1").split("\r\n")[1:] if ":" in ln for k, v in [ln.split(":", 1)]}
+                    clen = int(hdrs.get("content-length") or 0)
+                    req = json.loads(await reader.readexactly(clen) if clen else b"{}")
+                    seen_payloads.append(req)
+                    if "reasoning_effort" in req:
+                        body = b'{"error":{"message":"Unsupported parameter: reasoning_effort"}}'
+                        writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    elif "max_tokens" in req:
+                        body = b'{"error":{"message":"Unsupported parameter: max_tokens, use max_completion_tokens instead"}}'
+                        writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    else:
+                        body = json.dumps({
+                            "id": "cmpl_ok",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+                            "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60, "cost": 0.25, "prompt_tokens_details": {"cached_tokens": 40}},
+                        }).encode()
+                        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: keep-alive\r\n\r\n" + body)
+                    await writer.drain()
+            except Exception:
+                pass
+            finally:
+                writer.close()
+
+        async def _run():
+            srv = await asyncio.start_server(_strict_handler, "127.0.0.1", 0)
+            port = srv.sockets[0].getsockname()[1]
+            gw = SharedGateway(
+                api_base=f"http://127.0.0.1:{port}/v1",
+                api_key="not-required",
+                model_id="custom/strict-model",
+                http2=False,
+                max_run_cost_usd=0.20,
+            )
+            try:
+                res = await gw.chat_completion({
+                    "model": "custom/strict-model",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 1000,
+                    "reasoning_effort": "medium",
+                    "reasoning": {"effort": "medium"},
+                })
+                self.assertEqual(res["choices"][0]["message"]["content"], "ok")
+                self.assertNotIn("reasoning", seen_payloads[0])
+                self.assertIn("max_completion_tokens", seen_payloads[-1])
+                self.assertNotIn("reasoning_effort", seen_payloads[-1])
+                self.assertEqual(gw.stats["cached_tokens"], 40)
+                self.assertAlmostEqual(gw.stats["cost_usd"], 0.25, places=6)
+                with self.assertRaises(FatalProviderError):
+                    await gw.chat_completion({"model": "custom/strict-model", "messages": [{"role": "user", "content": "over budget"}]})
+            finally:
+                await gw.close()
+                srv.close()
+                await srv.wait_closed()
+
+        asyncio.run(_run())
 
     def test_header_reset_parser_and_account_memory_scaling(self):
         self.assertAlmostEqual(_parse_reset_seconds("1m1s"), 61.0)

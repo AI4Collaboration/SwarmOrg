@@ -68,26 +68,38 @@ def archive_cohort(source_dir: Path, dest_dir: Path, *, compressor: str = "pigz"
     return manifest
 
 
+ABLATION_FLAGSHIP_TASKS = (
+    "open-circle-packing",
+    "open-ramsey-r55",
+    "navier-stokes-3d-possible",
+)
+
+
 def build_plan(
     *,
     models: list[dict[str, Any]],
     tasks: list[str] | None,
     populations: list[int],
     env_cfg: dict[str, Any],
+    comms_mode_override: str | None = None,
+    suite_label: str = "main",
 ) -> list[dict[str, Any]]:
     selected_tasks = list(tasks) if tasks else list(TASKS)
     unknown = [t for t in selected_tasks if t not in TASKS]
     if unknown:
         raise ValueError(f"Unknown task(s): {unknown}")
-    comms_mode = str((env_cfg.get("comms") or {}).get("mode", "native"))
+    comms_mode = str(comms_mode_override or (env_cfg.get("comms") or {}).get("mode", "native"))
     rows = []
-    # Interleave models round-robin per task so all 4 independent OpenRouter model TPM buckets saturate immediately!
+    # Interleave models round-robin per task so independent model TPM buckets saturate immediately!
     for pop in populations:
+        eff_comms = "solo" if int(pop) == 1 else comms_mode
         for task in selected_tasks:
             for m in models:
-                comms_tag = "" if comms_mode == "native" else f"|{comms_mode}"
+                comms_tag = "" if eff_comms in ("native", "solo") else f"|{eff_comms}"
                 key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}|{env_cfg.get('max_context_tokens', 0)}|{env_cfg.get('max_turns_per_agent', 0)}{comms_tag}".encode()).hexdigest()[:12]
                 rows.append({
+                    "suite": suite_label,
+                    "comms_mode": eff_comms,
                     "alias": m["alias"],
                     "model_cfg": m,
                     "task": task,
@@ -95,6 +107,49 @@ def build_plan(
                     "cohort_id": f"{task}-n{pop}-{key_hash}",
                 })
     return rows
+
+
+def build_suite_plan(
+    *,
+    suite: str,
+    models: list[dict[str, Any]],
+    tasks: list[str] | None,
+    populations: list[int] | None,
+    env_cfg: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build single-command plans for 'main' (16/64/128), 'solo' (N=1), 'ablations' (no_broadcast + blackboard_only), or 'all'."""
+    main_pops = list(populations) if populations is not None else list(env_cfg["populations"])
+    if suite == "main":
+        return build_plan(models=models, tasks=tasks, populations=main_pops, env_cfg=env_cfg, suite_label="main")
+    if suite == "solo":
+        return build_plan(models=models, tasks=tasks, populations=[1], env_cfg=env_cfg, comms_mode_override="solo", suite_label="solo")
+    ab_tasks = list(tasks) if tasks is not None else list(ABLATION_FLAGSHIP_TASKS)
+    ab_pops = [p for p in main_pops if p >= 16] or [64, 128]
+    if suite == "ablations":
+        return (
+            build_plan(models=models, tasks=ab_tasks, populations=ab_pops, env_cfg=env_cfg, comms_mode_override="no_broadcast", suite_label="no_broadcast")
+            + build_plan(models=models, tasks=ab_tasks, populations=ab_pops, env_cfg=env_cfg, comms_mode_override="blackboard_only", suite_label="blackboard_only")
+        )
+    if suite == "all":
+        all_main_pops = [1, *[p for p in main_pops if p != 1]]
+        ab_pops_all = [p for p in main_pops if p >= 64] or [64, 128]
+        return (
+            build_plan(models=models, tasks=tasks, populations=all_main_pops, env_cfg=env_cfg, suite_label="main")
+            + build_plan(models=models, tasks=ab_tasks, populations=ab_pops_all, env_cfg=env_cfg, comms_mode_override="no_broadcast", suite_label="no_broadcast")
+            + build_plan(models=models, tasks=ab_tasks, populations=ab_pops_all, env_cfg=env_cfg, comms_mode_override="blackboard_only", suite_label="blackboard_only")
+        )
+    raise ValueError(f"Unknown suite: {suite!r} (expected: main, solo, ablations, all)")
+
+
+def _next_free_attempt_dir(work_parent: Path, cid: str) -> tuple[int, Path]:
+    """Never overwrite existing failed attempts; always allocate the next free attempt number on resume."""
+    attempt = 1
+    while True:
+        suffix = "" if attempt == 1 else f"-attempt-{attempt:02d}"
+        candidate = work_parent / f"{cid}{suffix}"
+        if not candidate.exists():
+            return attempt, candidate
+        attempt += 1
 
 
 async def execute_matrix(
@@ -158,12 +213,15 @@ async def execute_matrix(
         alias = row["alias"]
         pop = row["population"]
         cid = row["cohort_id"]
-        final_dir = out_root / alias / f"n{pop}"
+        suite_lbl = row.get("suite", "main")
+        row_comms = row.get("comms_mode")
+        sub_root = out_root if suite_lbl in ("main", "solo") else (out_root / "ablations" / suite_lbl)
+        final_dir = sub_root / alias / f"n{pop}"
         final_dir.mkdir(parents=True, exist_ok=True)
         arc_path = final_dir / f"{cid}.tar.gz"
         man_path = final_dir / f"{cid}.archive.json"
         if arc_path.is_file() and man_path.is_file():
-            return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "skipped_archived"}
+            return {"cohort_id": cid, "suite": suite_lbl, "alias": alias, "task": row["task"], "population": pop, "status": "skipped_archived"}
 
         async with cond:
             while (
@@ -177,24 +235,33 @@ async def execute_matrix(
             active_cohorts_by_model[alias] = active_cohorts_by_model.get(alias, 0) + 1
 
         try:
+            row_env = env_cfg
+            if row_comms and row_comms != (env_cfg.get("comms") or {}).get("mode"):
+                row_env = {**env_cfg, "comms": {**(env_cfg.get("comms") or {}), "mode": row_comms}}
             last_summary: dict[str, Any] = {}
-            for attempt in range(1, max_attempts + 1):
-                suffix = "" if attempt == 1 else f"-attempt-{attempt:02d}"
-                work_parent = (scratch_root / alias / f"n{pop}") if scratch_root else final_dir
-                work_parent.mkdir(parents=True, exist_ok=True)
-                run_dir = work_parent / f"{cid}{suffix}"
-                if run_dir.exists():
-                    continue
-                print(f"[{time.strftime('%H:%M:%S')}] START {alias} {row['task']} N={pop} (attempt {attempt})", flush=True)
-                last_summary = await run_cohort(
-                    task_id=row["task"],
-                    population=pop,
-                    model_cfg=row["model_cfg"],
-                    env_cfg=env_cfg,
-                    api_key=api_key,
-                    out_dir=run_dir,
-                    shared_gateway=shared_gateways[alias],
-                )
+            work_parent = (
+                ((scratch_root / suite_lbl / alias / f"n{pop}") if suite_lbl not in ("main", "solo") else (scratch_root / alias / f"n{pop}"))
+                if scratch_root
+                else final_dir
+            )
+            work_parent.mkdir(parents=True, exist_ok=True)
+            for try_idx in range(1, max_attempts + 1):
+                attempt_num, run_dir = _next_free_attempt_dir(work_parent, cid)
+                tag = f"[{suite_lbl}] " if suite_lbl not in ("main", "solo") else ""
+                print(f"[{time.strftime('%H:%M:%S')}] START {tag}{alias} {row['task']} N={pop} (attempt {attempt_num})", flush=True)
+                try:
+                    last_summary = await run_cohort(
+                        task_id=row["task"],
+                        population=pop,
+                        model_cfg=row["model_cfg"],
+                        env_cfg=row_env,
+                        api_key=api_key,
+                        out_dir=run_dir,
+                        shared_gateway=shared_gateways[alias],
+                    )
+                except Exception as exc:
+                    last_summary = {"complete": False, "reason": "runner_exception", "errors": {"runner": f"{type(exc).__name__}: {exc}"}}
+                    print(f"[{time.strftime('%H:%M:%S')}] ERR   {tag}{alias} {row['task']} N={pop} (attempt {attempt_num}): {exc}", flush=True)
                 if last_summary.get("complete"):
                     if arch.get("enabled", True):
                         target_dir = work_parent / cid
@@ -212,12 +279,15 @@ async def execute_matrix(
                             hash_workers=int(arch.get("hash_workers", 8)),
                             remove_source=bool(arch.get("remove_source", True)),
                         )
-                        print(f"[{time.strftime('%H:%M:%S')}] DONE  {alias} {row['task']} N={pop} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
-                        return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "archived", "archive_mb": round(man["archive_bytes"] / 1e6, 2), "summary": last_summary}
-                    return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "complete", "summary": last_summary}
-                if attempt < max_attempts:
-                    await asyncio.sleep(backoff_s * attempt)
-            return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "incomplete", "summary": last_summary}
+                        print(f"[{time.strftime('%H:%M:%S')}] DONE  {tag}{alias} {row['task']} N={pop} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
+                        return {"cohort_id": cid, "suite": suite_lbl, "alias": alias, "task": row["task"], "population": pop, "status": "archived", "archive_mb": round(man["archive_bytes"] / 1e6, 2), "summary": last_summary}
+                    return {"cohort_id": cid, "suite": suite_lbl, "alias": alias, "task": row["task"], "population": pop, "status": "complete", "summary": last_summary}
+                # Fail fast on non-recoverable auth/billing errors instead of burning retries
+                if last_summary.get("reason") == "provider_rejected":
+                    break
+                if try_idx < max_attempts:
+                    await asyncio.sleep(min(60.0, backoff_s * try_idx))
+            return {"cohort_id": cid, "suite": suite_lbl, "alias": alias, "task": row["task"], "population": pop, "status": "incomplete", "summary": last_summary}
         finally:
             async with cond:
                 active_agents -= pop

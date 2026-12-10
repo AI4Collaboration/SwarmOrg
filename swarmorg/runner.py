@@ -401,84 +401,99 @@ async def run_cohort(
         tools = [{"type": "function", "function": t} for t in active_tools]
         seen_fps: set[str] = set()
         idle_streak = 0
+        effort = env_cfg.get("thinking_level")
+        if str(effort or "").lower() in ("", "none", "off"):
+            effort = None
+        recoveries_used = 0
         try:
             while _active():
                 if max_turns and usage[actor]["responses"] >= max_turns:
                     finished[actor] = "turn_limit"
                     return
-                send_msgs = _prune_messages_to_budget(messages, max_ctx_toks)[0] if max_ctx_toks > 0 else messages
-                req: dict[str, Any] = {
-                    "model": model_cfg["model_id"],
-                    "messages": send_msgs,
-                    "tools": tools,
-                    "stream": False,
-                    "max_tokens": int(env_cfg.get("max_output_tokens", 16384)),
-                }
-                effort = env_cfg.get("thinking_level")
-                if effort:
-                    req["reasoning_effort"] = effort
-                    req["reasoning"] = {"effort": effort, "summary": "auto"}
                 try:
-                    data = await gateway.chat_completion(req, actor=actor, cohort_tag=cohort_tag)
-                except ContextLengthError:
-                    finished[actor] = "context_limit"
-                    return
-                if not _active():
-                    break
-                amsg = data["choices"][0]["message"]
-                tok = int((data.get("usage") or {}).get("total_tokens") or 0)
-                usage[actor]["responses"] += 1
-                usage[actor]["tokens"] += tok
-                traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "response", "tokens": tok})
-                messages.append(amsg)
-                tool_calls = amsg.get("tool_calls") or []
-                if not tool_calls:
+                    send_msgs = _prune_messages_to_budget(messages, max_ctx_toks)[0] if max_ctx_toks > 0 else messages
+                    req: dict[str, Any] = {
+                        "model": model_cfg["model_id"],
+                        "messages": send_msgs,
+                        "tools": tools,
+                        "stream": False,
+                        "max_tokens": int(env_cfg.get("max_output_tokens", 32768)),
+                    }
+                    if effort:
+                        req["reasoning_effort"] = effort
+                        req["reasoning"] = {"effort": effort, "summary": "auto"}
+                    try:
+                        data = await gateway.chat_completion(req, actor=actor, cohort_tag=cohort_tag)
+                    except ContextLengthError:
+                        finished[actor] = "context_limit"
+                        return
+                    if not _active():
+                        break
+                    amsg = data["choices"][0]["message"]
+                    tok = int((data.get("usage") or {}).get("total_tokens") or 0)
+                    usage[actor]["responses"] += 1
+                    usage[actor]["tokens"] += tok
+                    traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "response", "tokens": tok})
+                    messages.append(amsg)
+                    tool_calls = amsg.get("tool_calls") or []
+                    if not tool_calls:
+                        if max_turns and usage[actor]["responses"] >= max_turns:
+                            finished[actor] = "turn_limit"
+                            return
+                        idle_streak += 1
+                        if idle_streak > 6:
+                            finished[actor] = "quiescent"
+                            return
+                        await asyncio.sleep(min(15.0, float(2 ** idle_streak)))
+                        messages.append({"role": "user", "content": "Continue your work on the task in /workspace/task.md."})
+                        continue
+
+                    async def _exec_tc(tc: dict[str, Any]):
+                        usage[actor]["tools"] += 1
+                        tname = tc["function"]["name"]
+                        try:
+                            parsed = json.loads(tc["function"].get("arguments") or "{}")
+                        except Exception:
+                            parsed = {}
+                        res, out_str = await _dispatch_tool(actor, tname, parsed, tc["id"])
+                        return tc["id"], tname, parsed, res, out_str
+
+                    # Execute parallel tool calls emitted within one assistant turn concurrently!
+                    if len(tool_calls) > 1:
+                        tc_results = await asyncio.gather(*[_exec_tc(tc) for tc in tool_calls])
+                    else:
+                        tc_results = [await _exec_tc(tool_calls[0])]
+
+                    turn_novel = False
+                    for cid, tname, parsed, res, out_str in tc_results:
+                        fp = _tool_fp(tname, parsed, res)
+                        if fp not in seen_fps:
+                            seen_fps.add(fp)
+                            turn_novel = True
+                        messages.append({"role": "tool", "tool_call_id": cid, "content": out_str})
                     if max_turns and usage[actor]["responses"] >= max_turns:
                         finished[actor] = "turn_limit"
+                        traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "turn_limit", "responses": usage[actor]["responses"]})
                         return
-                    idle_streak += 1
+                    idle_streak = 0 if turn_novel else idle_streak + 1
                     if idle_streak > 6:
                         finished[actor] = "quiescent"
                         return
-                    await asyncio.sleep(min(15.0, float(2 ** idle_streak)))
-                    messages.append({"role": "user", "content": "Continue your work on the task in /workspace/task.md."})
-                    continue
-
-                async def _exec_tc(tc: dict[str, Any]):
-                    usage[actor]["tools"] += 1
-                    tname = tc["function"]["name"]
-                    try:
-                        parsed = json.loads(tc["function"].get("arguments") or "{}")
-                    except Exception:
-                        parsed = {}
-                    res, out_str = await _dispatch_tool(actor, tname, parsed, tc["id"])
-                    return tc["id"], tname, parsed, res, out_str
-
-                # Execute parallel tool calls emitted within one assistant turn concurrently!
-                if len(tool_calls) > 1:
-                    tc_results = await asyncio.gather(*[_exec_tc(tc) for tc in tool_calls])
-                else:
-                    tc_results = [await _exec_tc(tool_calls[0])]
-
-                turn_novel = False
-                for cid, tname, parsed, res, out_str in tc_results:
-                    fp = _tool_fp(tname, parsed, res)
-                    if fp not in seen_fps:
-                        seen_fps.add(fp)
-                        turn_novel = True
-                    messages.append({"role": "tool", "tool_call_id": cid, "content": out_str})
-                if max_turns and usage[actor]["responses"] >= max_turns:
-                    finished[actor] = "turn_limit"
-                    traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "turn_limit", "responses": usage[actor]["responses"]})
+                except asyncio.CancelledError:
+                    raise
+                except FatalProviderError as exc:
+                    _record_actor_error(actor, exc)
                     return
-                idle_streak = 0 if turn_novel else idle_streak + 1
-                if idle_streak > 6:
-                    finished[actor] = "quiescent"
+                except Exception as exc:
+                    if recoveries_used < max_recoveries and _active():
+                        recoveries_used += 1
+                        traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "recovery", "attempt": recoveries_used, "error": str(exc)[:300]})
+                        await asyncio.sleep(2.0 * recoveries_used)
+                        continue
+                    _record_actor_error(actor, exc)
                     return
         except asyncio.CancelledError:
             pass
-        except Exception as exc:
-            _record_actor_error(actor, exc)
         finally:
             try:
                 (transcript_dir / f"{actor}.json.gz").write_bytes(
