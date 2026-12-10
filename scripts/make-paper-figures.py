@@ -125,280 +125,252 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 1: SwarmOrg Main Framework (Visual-First, SwarmHarm Robot Heads)
-# Canvas: 1350 x 510 px  (ICML 6.75 x 2.55 in)
+# FIGURE 1: SwarmOrg Setting & Core RQ (Pure Visual, Zero Jargon)
+# Canvas: 1350 x 470 px  (ICML 6.75 x 2.35 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig1_html() -> tuple[int, int, str]:
-    W, H = 1350, 510
+    W, H = 1350, 470
 
-    # Mini math-glyph icons inside Panel 1
-    problem_icons = """
-    <svg width="262" height="196" viewBox="0 0 262 196">
-      <!-- 4 visual open-problem tiles (2x2) -->
-      <!-- Tile 1: PDE Swirl -->
-      <rect x="4" y="4" width="122" height="86" rx="10" fill="#ffffff" stroke="#DEC9A2" stroke-width="1.3"/>
-      <path d="M40 42 C40 24, 68 20, 74 36 C80 52, 54 62, 48 48 C43 38, 60 32, 64 42" fill="none" stroke="#285F97" stroke-width="2.6" stroke-linecap="round"/>
-      <path d="M84 26 C96 34, 96 54, 82 60" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"/>
-      <text x="65" y="79" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">PDE &amp; Analysis</text>
+    # Scene 1 (Left): One Open Problem + N Identical Unassigned Agents
+    scene1_svg = f"""
+    <svg width="100%" height="388" viewBox="0 0 330 388">
+      <!-- Top: Open Research Problem Card -->
+      <rect x="8" y="6" width="314" height="128" rx="14" fill="#FFFFFF" stroke="#D9C293" stroke-width="1.5"/>
+      <text x="165" y="29" text-anchor="middle" font-size="13" font-weight="800" fill="#5C3B08">1 Open Research Problem</text>
 
-      <!-- Tile 2: Circle Packing -->
-      <rect x="136" y="4" width="122" height="86" rx="10" fill="#ffffff" stroke="#DEC9A2" stroke-width="1.3"/>
-      <rect x="176" y="13" width="44" height="44" rx="2" fill="#F2F7FB" stroke="#334155" stroke-width="1.4"/>
-      <circle cx="187" cy="24" r="9.5" fill="#216B56" fill-opacity="0.78" stroke="#14533E" stroke-width="1"/>
-      <circle cx="207" cy="25" r="10.5" fill="#285F97" fill-opacity="0.78" stroke="#163D73" stroke-width="1"/>
-      <circle cx="188" cy="44" r="10.2" fill="#285F97" fill-opacity="0.65" stroke="#163D73" stroke-width="1"/>
-      <circle cx="208" cy="45" r="9.2" fill="#38BDF8" fill-opacity="0.75" stroke="#1E5AA8" stroke-width="1"/>
-      <text x="197" y="79" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">Geometry ★</text>
+      <!-- 3 clean visual problem icons side by side -->
+      <!-- PDE swirl -->
+      <rect x="22" y="42" width="88" height="76" rx="10" fill="#F8FBFE" stroke="#CBD5E1" stroke-width="1.1"/>
+      <path d="M48 73 C48 58, 72 55, 76 68 C80 80, 58 88, 54 77 C50 69, 64 64, 67 72" fill="none" stroke="#285F97" stroke-width="2.5" stroke-linecap="round"/>
+      <text x="66" y="109" text-anchor="middle" font-size="10.2" font-weight="700" fill="#334155">PDEs</text>
 
-      <!-- Tile 3: Ramsey / Cap Set Graph -->
-      <rect x="4" y="102" width="122" height="86" rx="10" fill="#ffffff" stroke="#DEC9A2" stroke-width="1.3"/>
-      <line x1="42" y1="128" x2="88" y2="128" stroke="#A0374C" stroke-width="2"/>
-      <line x1="42" y1="128" x2="52" y2="156" stroke="#285F97" stroke-width="2"/>
-      <line x1="88" y1="128" x2="78" y2="156" stroke="#285F97" stroke-width="2"/>
-      <line x1="52" y1="156" x2="78" y2="156" stroke="#A0374C" stroke-width="2"/>
-      <line x1="42" y1="128" x2="78" y2="156" stroke="#A0374C" stroke-width="1.5" stroke-dasharray="3 2"/>
-      <line x1="88" y1="128" x2="52" y2="156" stroke="#285F97" stroke-width="1.5" stroke-dasharray="3 2"/>
-      <line x1="65" y1="114" x2="42" y2="128" stroke="#285F97" stroke-width="1.8"/>
-      <line x1="65" y1="114" x2="88" y2="128" stroke="#A0374C" stroke-width="1.8"/>
-      <circle cx="65" cy="114" r="4.2" fill="#1E293B"/>
-      <circle cx="42" cy="128" r="4.2" fill="#1E293B"/>
-      <circle cx="88" cy="128" r="4.2" fill="#1E293B"/>
-      <circle cx="52" cy="156" r="4.2" fill="#1E293B"/>
-      <circle cx="78" cy="156" r="4.2" fill="#1E293B"/>
-      <text x="65" y="177" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">Combinatorics ★</text>
+      <!-- Circle packing -->
+      <rect x="121" y="42" width="88" height="76" rx="10" fill="#F8FBFE" stroke="#CBD5E1" stroke-width="1.1"/>
+      <rect x="147" y="51" width="36" height="36" fill="#FFFFFF" stroke="#334155" stroke-width="1.3"/>
+      <circle cx="156" cy="60" r="7.5" fill="#216B56" fill-opacity="0.82" stroke="#14533E" stroke-width="0.9"/>
+      <circle cx="173" cy="61" r="8.2" fill="#285F97" fill-opacity="0.82" stroke="#163D73" stroke-width="0.9"/>
+      <circle cx="157" cy="77" r="8.0" fill="#285F97" fill-opacity="0.65" stroke="#163D73" stroke-width="0.9"/>
+      <circle cx="174" cy="78" r="7.2" fill="#38BDF8" fill-opacity="0.80" stroke="#1E5AA8" stroke-width="0.9"/>
+      <text x="165" y="109" text-anchor="middle" font-size="10.2" font-weight="700" fill="#334155">Geometry</text>
 
-      <!-- Tile 4: Tensor / Number Theory -->
-      <rect x="136" y="102" width="122" height="86" rx="10" fill="#ffffff" stroke="#DEC9A2" stroke-width="1.3"/>
-      <polygon points="181,128 197,118 213,128 197,138" fill="#DBEAFE" stroke="#285F97" stroke-width="1.4"/>
-      <polygon points="181,128 197,138 197,156 181,146" fill="#BFDBFE" stroke="#285F97" stroke-width="1.4"/>
-      <polygon points="213,128 197,138 197,156 213,146" fill="#93C5FD" stroke="#285F97" stroke-width="1.4"/>
-      <text x="197" y="177" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">Algebra &amp; NT ★</text>
+      <!-- Combinatorics graph -->
+      <rect x="220" y="42" width="88" height="76" rx="10" fill="#F8FBFE" stroke="#CBD5E1" stroke-width="1.1"/>
+      <line x1="246" y1="68" x2="282" y2="68" stroke="#A0374C" stroke-width="1.8"/>
+      <line x1="246" y1="68" x2="254" y2="90" stroke="#285F97" stroke-width="1.8"/>
+      <line x1="282" y1="68" x2="274" y2="90" stroke="#285F97" stroke-width="1.8"/>
+      <line x1="254" y1="90" x2="274" y2="90" stroke="#A0374C" stroke-width="1.8"/>
+      <line x1="264" y1="55" x2="246" y2="68" stroke="#285F97" stroke-width="1.8"/>
+      <line x1="264" y1="55" x2="282" y2="68" stroke="#A0374C" stroke-width="1.8"/>
+      <circle cx="264" cy="55" r="3.5" fill="#0F172A"/>
+      <circle cx="246" cy="68" r="3.5" fill="#0F172A"/>
+      <circle cx="282" cy="68" r="3.5" fill="#0F172A"/>
+      <circle cx="254" cy="90" r="3.5" fill="#0F172A"/>
+      <circle cx="274" cy="90" r="3.5" fill="#0F172A"/>
+      <text x="264" y="109" text-anchor="middle" font-size="10.2" font-weight="700" fill="#334155">Math &amp; CS</text>
+
+      <!-- Plus sign / handout arrow -->
+      <line x1="165" y1="136" x2="165" y2="162" stroke="#8C5A12" stroke-width="2.2"/>
+      <polygon points="159,159 171,159 165,169" fill="#8C5A12"/>
+
+      <!-- Bottom: N Identical Curious Agents (scaling crowd) -->
+      <rect x="8" y="172" width="314" height="208" rx="14" fill="#FFFFFF" stroke="#D9C293" stroke-width="1.5"/>
+      <text x="165" y="196" text-anchor="middle" font-size="13" font-weight="800" fill="#0F172A">N Identical Agents</text>
+      <text x="165" y="214" text-anchor="middle" font-size="11.5" font-weight="700" fill="#8C5A12">N = 1  →  16  →  64  →  128</text>
+
+      <!-- Growing robot crowd visual -->
+      {bot_svg("a-curious", 60, 266, 62, -6)}
+      {bot_svg("b-curious", 118, 260, 62, 4)}
+      {bot_svg("c-curious", 176, 268, 62, -4)}
+      {bot_svg("d-curious", 234, 260, 62, 5)}
+      {bot_svg("a-curious", 282, 268, 52, -3, 0.55)}
+
+      <!-- Clear crossed-out org cues pills -->
+      <rect x="22" y="324" width="88" height="26" rx="13" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.2"/>
+      <text x="66" y="341" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991B1B">⊘ No Roles</text>
+
+      <rect x="118" y="324" width="96" height="26" rx="13" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.2"/>
+      <text x="166" y="341" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991B1B">⊘ No Leader</text>
+
+      <rect x="222" y="324" width="88" height="26" rx="13" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.2"/>
+      <text x="266" y="341" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991B1B">⊘ No Script</text>
+
+      <text x="165" y="370" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748B">Same prompt · Fixed 40 turns / agent</text>
     </svg>
     """
 
-    # Center scene SVG: Swarm of SwarmHarm robot heads + private /workspace + shared /project + MessageBus
-    center_svg = f"""
-    <svg width="612" height="418" viewBox="0 0 612 418">
+    # Scene 2 (Center): Intuitive Shared Lab Environment (Robots + Shared /project + Open Chat)
+    scene2_svg = f"""
+    <svg width="100%" height="388" viewBox="0 0 510 388">
       <defs>
-        <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-          <path d="M0 1 L9 5 L0 9 z" fill="#285F97"/>
-        </marker>
-        <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <marker id="s2-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
           <path d="M0 1 L9 5 L0 9 z" fill="#216B56"/>
         </marker>
-        <marker id="arr-o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <marker id="s2-o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
           <path d="M0 1 L9 5 L0 9 z" fill="#B47B2B"/>
         </marker>
       </defs>
 
-      <!-- Top Zone: N Concurrent Isolated Agents -->
-      <rect x="6" y="4" width="600" height="162" rx="14" fill="#FFFFFF" stroke="#BDD1E8" stroke-width="1.4"/>
-      <text x="20" y="25" font-size="12.5" font-weight="700" fill="#1E3A5F">N Concurrent Agents</text>
-      <rect x="372" y="10" width="222" height="22" rx="11" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-      <text x="483" y="25" text-anchor="middle" font-size="11" font-weight="700" fill="#1E5AA8">Isolated /workspace · /proc hidepid=2</text>
+      <!-- Top Row: 4 Expressive SwarmHarm Robots working side-by-side -->
+      <rect x="8" y="6" width="494" height="148" rx="14" fill="#FFFFFF" stroke="#B8CEE5" stroke-width="1.5"/>
+      <text x="24" y="29" font-size="13" font-weight="700" fill="#1E3A5F">Autonomous Peers</text>
 
-      <!-- 4 Foreground Robot Pods (each with private /workspace lock) -->
-      <!-- Pod 1 -->
-      <rect x="20" y="46" width="116" height="108" rx="11" fill="#F5F9FE" stroke="#8FB4DC" stroke-width="1.3"/>
-      {bot_svg("a-curious", 78, 86, 76, -3)}
-      <rect x="32" y="124" width="92" height="22" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="78" y="139" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E3A5F">R01 · 🔒 ws</text>
+      <!-- Speech bubble from R03 -->
+      <rect x="246" y="12" width="132" height="24" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.2"/>
+      <text x="312" y="28" text-anchor="middle" font-size="10.8" font-weight="700" fill="#92400E">“Who’s on n=32?”</text>
 
-      <!-- Pod 2 -->
-      <rect x="150" y="46" width="116" height="108" rx="11" fill="#F2FBF7" stroke="#89C4AD" stroke-width="1.3"/>
-      {bot_svg("b-focused", 208, 86, 76, 2)}
-      <rect x="162" y="124" width="92" height="22" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="208" y="139" text-anchor="middle" font-size="10.5" font-weight="700" fill="#14533E">R02 · 🔒 ws</text>
+      <!-- 4 crisp robot workstations -->
+      <rect x="22" y="46" width="104" height="96" rx="11" fill="#F4F8FD" stroke="#93B5DC" stroke-width="1.2"/>
+      {bot_svg("a-focused", 74, 84, 72, -3)}
+      <text x="74" y="131" text-anchor="middle" font-size="10.8" font-weight="700" fill="#1E3A5F">R01 · bash</text>
 
-      <!-- Pod 3 -->
-      <rect x="280" y="46" width="116" height="108" rx="11" fill="#FEFBF3" stroke="#D9B675" stroke-width="1.3"/>
-      {bot_svg("c-speaking", 338, 86, 76, -2)}
-      <rect x="292" y="124" width="92" height="22" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="338" y="139" text-anchor="middle" font-size="10.5" font-weight="700" fill="#784B0D">R03 · 🔒 ws</text>
+      <rect x="138" y="46" width="104" height="96" rx="11" fill="#F2FBF7" stroke="#85BFA9" stroke-width="1.2"/>
+      {bot_svg("b-curious", 190, 84, 72, 3)}
+      <text x="190" y="131" text-anchor="middle" font-size="10.8" font-weight="700" fill="#14533E">R02 · bash</text>
 
-      <!-- Ellipsis indicator -->
-      <circle cx="420" cy="96" r="4" fill="#64748B"/>
-      <circle cx="436" cy="96" r="4" fill="#64748B"/>
-      <circle cx="452" cy="96" r="4" fill="#64748B"/>
-      <text x="436" y="121" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">up to 128</text>
+      <rect x="254" y="46" width="104" height="96" rx="11" fill="#FEFBF2" stroke="#D9B675" stroke-width="1.2"/>
+      {bot_svg("c-speaking", 306, 84, 72, -2)}
+      <text x="306" y="131" text-anchor="middle" font-size="10.8" font-weight="700" fill="#784B0D">R03 · msg</text>
 
-      <!-- Pod N -->
-      <rect x="476" y="46" width="116" height="108" rx="11" fill="#F8F9FB" stroke="#94A3B8" stroke-width="1.3"/>
-      {bot_svg("d-attentive", 534, 86, 76, 3)}
-      <rect x="488" y="124" width="92" height="22" rx="6" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="534" y="139" text-anchor="middle" font-size="10.5" font-weight="700" fill="#334155">RN · 🔒 ws</text>
+      <rect x="386" y="46" width="104" height="96" rx="11" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      {bot_svg("d-attentive", 438, 84, 72, 3)}
+      <text x="438" y="131" text-anchor="middle" font-size="10.8" font-weight="700" fill="#334155">RN · msg</text>
 
-      <!-- Bidirectional Tool Bridges -->
-      <line x1="154" y1="168" x2="154" y2="218" stroke="#216B56" stroke-width="2.4" marker-start="url(#arr-g)" marker-end="url(#arr-g)"/>
-      <rect x="164" y="181" width="54" height="22" rx="11" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
-      <text x="191" y="196" text-anchor="middle" font-size="11" font-weight="700" fill="#14533E">bash</text>
+      <text x="372" y="98" text-anchor="middle" font-size="16" font-weight="800" fill="#64748B">···</text>
 
-      <line x1="456" y1="168" x2="456" y2="218" stroke="#B47B2B" stroke-width="2.4" marker-start="url(#arr-o)" marker-end="url(#arr-o)"/>
-      <rect x="366" y="181" width="80" height="22" rx="11" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-      <text x="406" y="196" text-anchor="middle" font-size="11" font-weight="700" fill="#8C5A12">msg tools</text>
+      <!-- Two clean bidirectional bridges down -->
+      <line x1="132" y1="158" x2="132" y2="208" stroke="#216B56" stroke-width="2.6" marker-start="url(#s2-g)" marker-end="url(#s2-g)"/>
+      <rect x="142" y="171" width="96" height="22" rx="11" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.1"/>
+      <text x="190" y="186" text-anchor="middle" font-size="10.8" font-weight="700" fill="#14533E">read / write</text>
 
-      <!-- Bottom-Left Hub: Shared /project Blackboard -->
-      <rect x="6" y="224" width="292" height="188" rx="14" fill="#F1F8F5" stroke="#85BFA9" stroke-width="1.5"/>
-      <text x="20" y="248" font-size="13.5" font-weight="700" fill="#14533E">Shared /project Blackboard</text>
-      <text x="20" y="266" font-size="11" font-weight="600" fill="#2E7A61">Co-authorable 0777 · Full Sci Stack</text>
+      <line x1="378" y1="158" x2="378" y2="208" stroke="#B47B2B" stroke-width="2.6" marker-start="url(#s2-o)" marker-end="url(#s2-o)"/>
+      <rect x="274" y="171" width="94" height="22" rx="11" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.1"/>
+      <text x="321" y="186" text-anchor="middle" font-size="10.8" font-weight="700" fill="#8C5A12">send / read</text>
 
-      <!-- Visual mini-file cards inside /project -->
-      <rect x="20" y="280" width="80" height="58" rx="8" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
-      <path d="M36 296 L46 303 L36 310 M52 310 L66 310" fill="none" stroke="#1E5AA8" stroke-width="2.2" stroke-linecap="round"/>
-      <text x="60" y="328" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">solver.py</text>
+      <!-- Bottom-Left: Shared Lab Table (/project) -->
+      <rect x="8" y="214" width="238" height="166" rx="14" fill="#F1F8F5" stroke="#85BFA9" stroke-width="1.6"/>
+      <text x="127" y="238" text-anchor="middle" font-size="13.5" font-weight="800" fill="#14533E">Shared /project</text>
+      <text x="127" y="256" text-anchor="middle" font-size="11" font-weight="600" fill="#2E7A61">Co-edit code, data &amp; proofs</text>
 
-      <rect x="111" y="280" width="80" height="58" rx="8" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
-      <line x1="125" y1="296" x2="177" y2="296" stroke="#216B56" stroke-width="2.5" stroke-linecap="round"/>
-      <line x1="125" y1="305" x2="168" y2="305" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
-      <line x1="125" y1="313" x2="173" y2="313" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
-      <text x="151" y="328" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">proof.md</text>
+      <!-- 3 Clean File Icons -->
+      <rect x="22" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
+      <path d="M38 294 L48 301 L38 308 M54 308 L68 308" fill="none" stroke="#1E5AA8" stroke-width="2.4" stroke-linecap="round"/>
+      <text x="54" y="328" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">code</text>
 
-      <rect x="202" y="280" width="82" height="58" rx="8" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
-      <circle cx="243" cy="303" r="11" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
-      <path d="M238 303 L242 307 L249 299" fill="none" stroke="#15803D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="243" y="328" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">cert.json</text>
+      <rect x="95" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
+      <line x1="108" y1="292" x2="146" y2="292" stroke="#216B56" stroke-width="2.6" stroke-linecap="round"/>
+      <line x1="108" y1="302" x2="139" y2="302" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
+      <line x1="108" y1="311" x2="144" y2="311" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"/>
+      <text x="127" y="328" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">notes</text>
 
-      <!-- Execd badge footer inside /project -->
-      <rect x="20" y="350" width="264" height="48" rx="9" fill="#FFFFFF" stroke="#C5DFD5" stroke-width="1.1"/>
-      <text x="152" y="370" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E293B">Persistent execd Daemon</text>
-      <text x="152" y="387" text-anchor="middle" font-size="10.5" fill="#475569">gcc · numpy · scipy · z3 · pysat · 0.4s boot</text>
+      <rect x="168" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#99CBB7" stroke-width="1.2"/>
+      <circle cx="200" cy="300" r="11" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.7"/>
+      <path d="M195 300 L199 304 L206 296" fill="none" stroke="#15803D" stroke-width="2.3" stroke-linecap="round"/>
+      <text x="200" y="328" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">checks</text>
 
-      <!-- Bottom-Right Hub: Native O(1) MessageBus -->
-      <rect x="314" y="224" width="292" height="188" rx="14" fill="#FDF8EE" stroke="#DAB878" stroke-width="1.5"/>
-      <text x="328" y="248" font-size="13.5" font-weight="700" fill="#784B0D">Native MessageBus</text>
-      <text x="328" y="266" font-size="11" font-weight="600" fill="#9A6820">0% Truncation · Exact Read Receipts</text>
+      <text x="127" y="364" text-anchor="middle" font-size="10.8" font-weight="600" fill="#334155">Python · C/C++ · Scientific tools</text>
 
-      <!-- Visual routing pills inside MessageBus -->
-      <rect x="328" y="282" width="82" height="46" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.3"/>
-      <text x="369" y="303" text-anchor="middle" font-size="13" font-weight="800" fill="#1E5AA8">@all</text>
-      <text x="369" y="320" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">Broadcast</text>
+      <!-- Bottom-Right: Open Messaging -->
+      <rect x="264" y="214" width="238" height="166" rx="14" fill="#FDF8EE" stroke="#DAB878" stroke-width="1.6"/>
+      <text x="383" y="238" text-anchor="middle" font-size="13.5" font-weight="800" fill="#784B0D">Open Messaging</text>
+      <text x="383" y="256" text-anchor="middle" font-size="11" font-weight="600" fill="#9A6820">Self-organize communication</text>
 
-      <rect x="419" y="282" width="82" height="46" rx="10" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.3"/>
-      <text x="460" y="303" text-anchor="middle" font-size="13" font-weight="800" fill="#15803D">DM</text>
-      <text x="460" y="320" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">Peer-to-Peer</text>
+      <rect x="278" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.3"/>
+      <text x="310" y="303" text-anchor="middle" font-size="14" font-weight="800" fill="#1E5AA8">@all</text>
+      <text x="310" y="325" text-anchor="middle" font-size="9.8" font-weight="700" fill="#475569">Public</text>
 
-      <rect x="510" y="282" width="82" height="46" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3"/>
-      <text x="551" y="303" text-anchor="middle" font-size="13" font-weight="800" fill="#6D28D9">#topic</text>
-      <text x="551" y="320" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">Self-Named</text>
+      <rect x="351" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.3"/>
+      <text x="383" y="303" text-anchor="middle" font-size="14" font-weight="800" fill="#15803D">DM</text>
+      <text x="383" y="325" text-anchor="middle" font-size="9.8" font-weight="700" fill="#475569">1-to-1</text>
 
-      <!-- OpenAI-compatible gateway bar -->
-      <rect x="328" y="344" width="264" height="54" rx="9" fill="#FFFFFF" stroke="#E5CF9F" stroke-width="1.1"/>
-      <text x="460" y="366" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E293B">Any OpenAI-Compatible API</text>
-      <text x="460" y="384" text-anchor="middle" font-size="10.5" fill="#475569">Shared HTTP/2 · 20× Auto-Retry · 1M Context</text>
+      <rect x="424" y="274" width="64" height="64" rx="9" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3"/>
+      <text x="456" y="303" text-anchor="middle" font-size="14" font-weight="800" fill="#6D28D9">#ch</text>
+      <text x="456" y="325" text-anchor="middle" font-size="9.8" font-weight="700" fill="#475569">Topics</text>
+
+      <text x="383" y="364" text-anchor="middle" font-size="10.8" font-weight="600" fill="#334155">Create any #channel on the fly</text>
     </svg>
     """
 
-    # Right scene SVG: Ablations (top) + Zero-Trust Eval (bottom)
-    right_svg = f"""
-    <svg width="318" height="482" viewBox="0 0 318 482">
-      <!-- Top Box: Module 3 Causal Ablations -->
-      <rect x="2" y="2" width="314" height="222" rx="14" fill="#F7F4FB" stroke="#C8B8DF" stroke-width="1.5"/>
-      <circle cx="24" cy="28" r="12" fill="#5B3A8C"/>
-      <text x="24" y="32.5" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">3</text>
-      <text x="44" y="33" font-size="15" font-weight="700" fill="#3B1D6E">Causal Ablations</text>
+    # Scene 3 (Right): BRING OUT THE CORE RQ VISUALLY!
+    scene3_svg = f"""
+    <svg width="100%" height="388" viewBox="0 0 388 388">
+      <!-- Big Crisp Core RQ Banner -->
+      <rect x="8" y="6" width="372" height="82" rx="14" fill="#1E3A5F" stroke="#0F172A" stroke-width="1.4"/>
+      <text x="194" y="34" text-anchor="middle" font-size="12.5" font-weight="800" fill="#93C5FD">CORE RESEARCH QUESTION</text>
+      <text x="194" y="57" text-anchor="middle" font-size="13.8" font-weight="800" fill="#FFFFFF">How do unscripted LLM swarms</text>
+      <text x="194" y="76" text-anchor="middle" font-size="13.8" font-weight="800" fill="#FFFFFF">self-organize as N scales 1 → 128?</text>
 
-      <!-- 3 crisp visual mode chips -->
-      <rect x="16" y="52" width="286" height="44" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.3"/>
-      <circle cx="38" cy="74" r="10" fill="#DBEAFE" stroke="#285F97" stroke-width="1.3"/>
-      <text x="38" y="78" text-anchor="middle" font-size="11" font-weight="800" fill="#1E5AA8">✓</text>
-      <text x="58" y="71" font-size="12.5" font-weight="700" fill="#0F172A">Full Native</text>
-      <text x="58" y="87" font-size="10.5" fill="#475569">@all  +  DM  +  #channels</text>
-      <text x="290" y="78" text-anchor="end" font-size="10.5" font-weight="700" fill="#1E5AA8">1M ctx</text>
+      <!-- 3 Intuitive Outcome Mini-Scenes (What emerges?) -->
+      <!-- Outcome 1: Coordinated Teams? -->
+      <rect x="8" y="102" width="372" height="84" rx="13" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+      <line x1="62" y1="144" x2="116" y2="144" stroke="#1E5AA8" stroke-width="2" stroke-dasharray="4 3"/>
+      {bot_svg("a-relieved", 46, 144, 48, -4)}
+      {bot_svg("b-focused", 124, 144, 48, 4)}
+      <text x="166" y="136" font-size="13.5" font-weight="800" fill="#163D73">Emergent Teams &amp; Niches?</text>
+      <text x="166" y="157" font-size="11.2" font-weight="600" fill="#475569">Sub-teams · Relay polish</text>
 
-      <rect x="16" y="106" width="286" height="44" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3"/>
-      <circle cx="38" cy="128" r="10" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
-      <text x="38" y="132" text-anchor="middle" font-size="11" font-weight="800" fill="#6D28D9">⊘</text>
-      <text x="58" y="125" font-size="12.5" font-weight="700" fill="#0F172A">No-Broadcast</text>
-      <text x="58" y="141" font-size="10.5" fill="#475569">DM + #channels only</text>
-      <text x="290" y="132" text-anchor="end" font-size="10.5" font-weight="700" fill="#6D28D9">no @all</text>
+      <!-- Outcome 2: Emergent Hierarchy? -->
+      <rect x="8" y="198" width="372" height="84" rx="13" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.5"/>
+      <line x1="84" y1="240" x2="42" y2="226" stroke="#B47B2B" stroke-width="1.8"/>
+      <line x1="84" y1="240" x2="42" y2="254" stroke="#B47B2B" stroke-width="1.8"/>
+      <line x1="84" y1="240" x2="126" y2="226" stroke="#B47B2B" stroke-width="1.8"/>
+      <line x1="84" y1="240" x2="126" y2="254" stroke="#B47B2B" stroke-width="1.8"/>
+      <circle cx="42" cy="226" r="5" fill="#E5B96B"/>
+      <circle cx="42" cy="254" r="5" fill="#E5B96B"/>
+      <circle cx="126" cy="226" r="5" fill="#E5B96B"/>
+      <circle cx="126" cy="254" r="5" fill="#E5B96B"/>
+      {bot_svg("c-speaking", 84, 240, 56, 0)}
+      <text x="166" y="232" font-size="13.5" font-weight="800" fill="#784B0D">Centralized Hub?</text>
+      <text x="166" y="253" font-size="11.2" font-weight="600" fill="#475569">Central hub · Heavy DMs</text>
 
-      <rect x="16" y="160" width="286" height="48" rx="10" fill="#FFFFFF" stroke="#F1B8C2" stroke-width="1.3"/>
-      <circle cx="38" cy="184" r="10" fill="#FFE4E6" stroke="#A0374C" stroke-width="1.3"/>
-      <text x="38" y="188" text-anchor="middle" font-size="11" font-weight="800" fill="#A0374C">✕</text>
-      <text x="58" y="181" font-size="12.5" font-weight="700" fill="#0F172A">Blackboard &amp; Memory</text>
-      <text x="58" y="197" font-size="10.5" fill="#475569">/project only · 32k vs 64k vs 1M</text>
-
-      <!-- Connector down arrow -->
-      <line x1="159" y1="224" x2="159" y2="246" stroke="#5B3A8C" stroke-width="2"/>
-      <polygon points="153,244 165,244 159,254" fill="#5B3A8C"/>
-
-      <!-- Bottom Box: Module 4 Zero-Trust Eval -->
-      <rect x="2" y="256" width="314" height="224" rx="14" fill="#F0F8F4" stroke="#94C5B1" stroke-width="1.5"/>
-      <circle cx="24" cy="282" r="12" fill="#166049"/>
-      <text x="24" y="286.5" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">4</text>
-      <text x="44" y="287" font-size="15" font-weight="700" fill="#114B38">Zero-Trust Evaluation</text>
-
-      <!-- Visual Card A: Org Topology Icon -->
-      <rect x="16" y="306" width="286" height="74" rx="11" fill="#FFFFFF" stroke="#B2D6C7" stroke-width="1.3"/>
-      <!-- Mini network glyph -->
-      <line x1="42" y1="332" x2="66" y2="343" stroke="#285F97" stroke-width="1.8"/>
-      <line x1="42" y1="358" x2="66" y2="343" stroke="#285F97" stroke-width="1.8"/>
-      <line x1="66" y1="343" x2="88" y2="332" stroke="#216B56" stroke-width="1.8"/>
-      <line x1="66" y1="343" x2="88" y2="358" stroke="#B47B2B" stroke-width="1.8"/>
-      <circle cx="42" cy="332" r="5" fill="#285F97"/>
-      <circle cx="42" cy="358" r="5" fill="#285F97"/>
-      <circle cx="66" cy="343" r="6.5" fill="#166049"/>
-      <circle cx="88" cy="332" r="5" fill="#216B56"/>
-      <circle cx="88" cy="358" r="5" fill="#B47B2B"/>
-      <text x="108" y="335" font-size="12.5" font-weight="700" fill="#0F172A">Org Topology</text>
-      <text x="108" y="354" font-size="10.8" fill="#475569">Cent · #Ch · LCC · Gov / Aud</text>
-      <text x="108" y="370" font-size="10.5" font-weight="600" fill="#1E7D63">Causal receipts · &lt;1s</text>
-
-      <!-- Visual Card B: Exact Math Shield -->
-      <rect x="16" y="392" width="286" height="74" rx="11" fill="#FFFFFF" stroke="#B2D6C7" stroke-width="1.3"/>
-      <path d="M62 406 L84 414 L84 432 C84 446 74 454 62 459 C50 454 40 446 40 432 L40 414 Z" fill="#DCFCE7" stroke="#15803D" stroke-width="2"/>
-      <path d="M53 432 L59 438 L72 424" fill="none" stroke="#15803D" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="108" y="421" font-size="12.5" font-weight="700" fill="#0F172A">Exact Math Verifiers</text>
-      <text x="108" y="440" font-size="10.8" fill="#475569">Disks · Brent · F₃ⁿ · K₅ · C₁</text>
-      <text x="108" y="456" font-size="10.5" font-weight="700" fill="#15803D">No LLM Judge</text>
+      <!-- Outcome 3: Coordination Collapse? -->
+      <rect x="8" y="294" width="372" height="86" rx="13" fill="#FFFFFF" stroke="#FDA4AF" stroke-width="1.5"/>
+      <line x1="42" y1="322" x2="126" y2="352" stroke="#DC2626" stroke-width="1.6" opacity="0.65"/>
+      <line x1="42" y1="352" x2="126" y2="322" stroke="#DC2626" stroke-width="1.6" opacity="0.65"/>
+      <line x1="46" y1="337" x2="122" y2="337" stroke="#94A3B8" stroke-width="1.6" opacity="0.7"/>
+      {bot_svg("d-worried", 56, 338, 48, -6)}
+      {bot_svg("d-confused", 112, 338, 48, 7)}
+      <text x="166" y="329" font-size="13.5" font-weight="800" fill="#881337">Or Brooks’s Law Collapse?</text>
+      <text x="166" y="350" font-size="11.2" font-weight="600" fill="#475569">Chatter gridlock · Quality ↓</text>
     </svg>
     """
 
     body = f"""
-    <div style="display:flex;align-items:stretch;gap:14px;padding:14px 16px;height:100%;">
-      <!-- Panel 1: Left -->
-      <div class="card" style="width:294px;background:#FBF7EE;border-color:#D9C293;padding:14px;display:flex;flex-direction:column;justify-content:space-between;">
-        <div>
-          <div class="panel-hdr" style="color:#634009;">
-            <span class="badge-num" style="background:#8C5A12;">1</span>
-            <span>Open Problems</span>
-          </div>
-          <div class="sub-lbl" style="margin:3px 0 18px 32px;">10 Frontier Tasks · 8 Domains</div>
-          <div style="margin-top:8px;">{problem_icons}</div>
+    <div style="display:flex;align-items:stretch;gap:8px;padding:14px 14px;height:100%;">
+      <!-- Step 1: 344 + 512 + 394 + 40 arrows + 32 gaps + 28 pad = 1350px exact -->
+      <div class="card" style="width:344px;flex-shrink:0;background:#FBF7EE;border-color:#D8C294;padding:12px;">
+        <div class="panel-hdr" style="color:#5C3B08;margin-bottom:6px;">
+          <span class="badge-num" style="background:#8C5A12;">1</span>
+          <span>Zero-Cue Task &amp; Scale</span>
         </div>
-        <div style="background:#FFFDF7;border:1.3px solid #D9C293;border-radius:10px;padding:11px 10px;text-align:center;">
-          <div style="display:flex;justify-content:center;gap:6px;margin-bottom:6px;">
-            <span class="pill" style="background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;">⊘ No Roles</span>
-            <span class="pill" style="background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;">⊘ No Leader</span>
-          </div>
-          <div style="font-size:13px;font-weight:800;color:#0F172A;">N ∈ {{1, 16, 64, 128}}</div>
-          <div style="font-size:11px;color:#475569;margin-top:3px;">Fixed 40 turns / agent · ★ Exact check</div>
-        </div>
+        {scene1_svg}
       </div>
 
       <!-- Arrow 1 -> 2 -->
-      <div style="display:flex;align-items:center;margin:0 -6px;">
-        <svg width="24" height="24" viewBox="0 0 24 24"><line x1="1" y1="12" x2="17" y2="12" stroke="#475569" stroke-width="2.6"/><polygon points="15,6 23,12 15,18" fill="#475569"/></svg>
+      <div style="display:flex;align-items:center;flex-shrink:0;">
+        <svg width="20" height="24" viewBox="0 0 20 24"><line x1="1" y1="12" x2="14" y2="12" stroke="#475569" stroke-width="2.6"/><polygon points="12,6 19,12 12,18" fill="#475569"/></svg>
       </div>
 
-      <!-- Panel 2: Center -->
-      <div class="card" style="width:640px;background:#F2F6FB;border-color:#A5BFDC;padding:14px;">
-        <div class="panel-hdr" style="color:#163D73;margin-bottom:8px;">
+      <!-- Step 2: 512px -->
+      <div class="card" style="width:512px;flex-shrink:0;background:#F2F6FB;border-color:#A5BFDC;padding:12px;">
+        <div class="panel-hdr" style="color:#163D73;margin-bottom:6px;">
           <span class="badge-num" style="background:#1E5AA8;">2</span>
-          <span>Shared Multi-UID Sandbox &amp; Native Bus</span>
+          <span>SwarmOrg Shared Environment</span>
         </div>
-        {center_svg}
+        {scene2_svg}
       </div>
 
-      <!-- Arrow 2 -> 3/4 -->
-      <div style="display:flex;flex-direction:column;justify-content:space-around;align-items:center;margin:0 -6px;padding:60px 0;">
-        <svg width="24" height="24" viewBox="0 0 24 24"><line x1="1" y1="12" x2="17" y2="12" stroke="#5B3A8C" stroke-width="2.6"/><polygon points="15,6 23,12 15,18" fill="#5B3A8C"/></svg>
-        <svg width="24" height="24" viewBox="0 0 24 24"><line x1="1" y1="12" x2="17" y2="12" stroke="#166049" stroke-width="2.6"/><polygon points="15,6 23,12 15,18" fill="#166049"/></svg>
+      <!-- Arrow 2 -> 3 -->
+      <div style="display:flex;align-items:center;flex-shrink:0;">
+        <svg width="20" height="24" viewBox="0 0 20 24"><line x1="1" y1="12" x2="14" y2="12" stroke="#1E3A5F" stroke-width="2.6"/><polygon points="12,6 19,12 12,18" fill="#1E3A5F"/></svg>
       </div>
 
-      <!-- Panel 3 & 4: Right -->
-      <div style="width:318px;">
-        {right_svg}
+      <!-- Step 3: 394px -->
+      <div class="card" style="width:394px;flex-shrink:0;background:#F4F6FA;border-color:#94A3B8;padding:12px;">
+        <div class="panel-hdr" style="color:#0F172A;margin-bottom:6px;">
+          <span class="badge-num" style="background:#1E3A5F;">?</span>
+          <span>What Emerges at Scale?</span>
+        </div>
+        {scene3_svg}
       </div>
     </div>
     """
