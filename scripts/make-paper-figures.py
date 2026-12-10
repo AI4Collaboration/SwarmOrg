@@ -103,175 +103,226 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # FIGURE 1: Minimal 3-Block Overview of SwarmOrg
-# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Structure
-# Canvas: 1350 x 480 px  (ICML 6.75 x 2.40 in)
+# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Organizational Structure
+# Canvas: 1350 x 520 px  (ICML 6.75 x 2.60 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig1_html() -> tuple[int, int, str]:
-    W, H = 1350, 480
+    W, H = 1350, 520
 
-    # Block 1 (Top-Left, 628 x 178 body): Concrete Open-Ended Research Problems
+    # Block 1 (Top-Left, 648 x 205 body): Concrete Frontier Open-Ended Research Problems
     problems_svg = """
-    <svg width="100%" height="178" viewBox="0 0 628 178">
-      <!-- 2x2 open problem grid on one clean white sheet (no nested card clutter) -->
-      <rect x="14" y="10" width="600" height="128" rx="12" fill="#FFFFFF"/>
-      <line x1="314" y1="22" x2="314" y2="126" stroke="#E2E8F0" stroke-width="1.2"/>
-      <line x1="28" y1="74" x2="600" y2="74" stroke="#E2E8F0" stroke-width="1.2"/>
+    <svg width="100%" height="205" viewBox="0 0 648 205">
+      <!-- Single clean white research sheet with 2x2 hairline quadrants -->
+      <rect x="14" y="10" width="620" height="154" rx="12" fill="#FFFFFF"/>
+      <line x1="324" y1="22" x2="324" y2="152" stroke="#E2E8F0" stroke-width="1.3"/>
+      <line x1="28" y1="87" x2="620" y2="87" stroke="#E2E8F0" stroke-width="1.3"/>
 
-      <!-- 1. 3D Navier-Stokes -->
-      <path d="M40 43 C40 28, 66 25, 70 38 C74 51, 51 59, 46 47 C42 39, 57 34, 60 42" fill="none" stroke="#3B71CA" stroke-width="2.7" stroke-linecap="round"/>
-      <text x="88" y="38" font-size="13.2" font-weight="800" fill="#1E293B">3D Navier–Stokes</text>
-      <text x="88" y="55" font-size="11.2" font-weight="500" fill="#64748B">Global regularity on 𝕋³ (PDE)</text>
+      <!-- 1. 3D Navier-Stokes (Millennium Problem) -->
+      <circle cx="54" cy="49" r="21" fill="#EFF6FF"/>
+      <path d="M40 50 C40 34, 67 31, 71 45 C75 59, 51 67, 46 54 C42 45, 58 40, 61 48" fill="none" stroke="#3B71CA" stroke-width="2.8" stroke-linecap="round"/>
+      <text x="86" y="37" font-size="13.2" font-weight="800" fill="#1E293B">3D Navier–Stokes</text>
+      <rect x="216" y="24" width="94" height="16" rx="8" fill="#EFF6FF"/>
+      <text x="263" y="35.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#2B5AA8">Millennium PDE</text>
+      <text x="86" y="54" font-size="10.8" font-weight="600" fill="#475569">Do smooth periodic 3D flows</text>
+      <text x="86" y="69" font-size="10.8" font-weight="600" fill="#475569">stay smooth for all t ≥ 0?</text>
 
-      <!-- 2. Circle Packing -->
-      <rect x="334" y="23" width="38" height="38" rx="3" fill="#F4F8FD" stroke="#334155" stroke-width="1.3"/>
-      <circle cx="344" cy="33" r="8.2" fill="#4BA89E" fill-opacity="0.88" stroke="#1F5F5B" stroke-width="0.9"/>
-      <circle cx="362" cy="34" r="8.8" fill="#3B71CA" fill-opacity="0.88" stroke="#1E40AF" stroke-width="0.9"/>
-      <circle cx="345" cy="51" r="8.6" fill="#3B71CA" fill-opacity="0.65" stroke="#1E40AF" stroke-width="0.9"/>
-      <circle cx="363" cy="52" r="7.8" fill="#60A5FA" fill-opacity="0.85" stroke="#1E5AA8" stroke-width="0.9"/>
-      <text x="386" y="38" font-size="13.2" font-weight="800" fill="#1E293B">Circle Packing</text>
-      <text x="386" y="55" font-size="11.2" font-weight="500" fill="#64748B">Max Σrᵢ in [0,1]² (n = 26, 32)</text>
+      <!-- 2. Circle Packing (Geometry Record Frontier) -->
+      <rect x="342" y="28" width="42" height="42" rx="3" fill="#F4F8FD" stroke="#334155" stroke-width="1.4"/>
+      <circle cx="352" cy="38" r="8.6" fill="#4BA89E" fill-opacity="0.9" stroke="#1F5F5B" stroke-width="0.9"/>
+      <circle cx="372" cy="39" r="9.6" fill="#3B71CA" fill-opacity="0.88" stroke="#1E40AF" stroke-width="0.9"/>
+      <circle cx="353" cy="59" r="9.4" fill="#3B71CA" fill-opacity="0.65" stroke="#1E40AF" stroke-width="0.9"/>
+      <circle cx="373" cy="60" r="8.4" fill="#60A5FA" fill-opacity="0.88" stroke="#1E5AA8" stroke-width="0.9"/>
+      <text x="396" y="37" font-size="13.2" font-weight="800" fill="#1E293B">Circle Packing</text>
+      <rect x="506" y="24" width="114" height="16" rx="8" fill="#ECFDF5"/>
+      <text x="563" y="35.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#1F6E65">Geometry Frontier</text>
+      <text x="396" y="54" font-size="10.8" font-weight="600" fill="#475569">Push max Σrᵢ in [0,1]² for</text>
+      <text x="396" y="69" font-size="10.8" font-weight="600" fill="#475569">n = 26, 32 &amp; Heilbronn triangles</text>
 
-      <!-- 3. Ramsey R(5,5) -->
-      <line x1="38" y1="101" x2="72" y2="101" stroke="#DC5A63" stroke-width="1.8"/>
-      <line x1="38" y1="101" x2="45" y2="122" stroke="#3B71CA" stroke-width="1.8"/>
-      <line x1="72" y1="101" x2="65" y2="122" stroke="#3B71CA" stroke-width="1.8"/>
-      <line x1="45" y1="122" x2="65" y2="122" stroke="#DC5A63" stroke-width="1.8"/>
-      <line x1="55" y1="88" x2="38" y2="101" stroke="#3B71CA" stroke-width="1.8"/>
-      <line x1="55" y1="88" x2="72" y2="101" stroke="#DC5A63" stroke-width="1.8"/>
-      <circle cx="55" cy="88" r="3.4" fill="#0F172A"/>
-      <circle cx="38" cy="101" r="3.4" fill="#0F172A"/>
-      <circle cx="72" cy="101" r="3.4" fill="#0F172A"/>
-      <circle cx="45" cy="122" r="3.4" fill="#0F172A"/>
-      <circle cx="65" cy="122" r="3.4" fill="#0F172A"/>
-      <text x="88" y="102" font-size="13.2" font-weight="800" fill="#1E293B">Ramsey R(5, 5)</text>
-      <text x="88" y="119" font-size="11.2" font-weight="500" fill="#64748B">Narrowing 43 ≤ R(5, 5) ≤ 46</text>
+      <!-- 3. Ramsey R(5,5) (Extremal Graph Theory) -->
+      <circle cx="54" cy="124" r="21" fill="#FEF2F2"/>
+      <line x1="39" y1="120" x2="69" y2="120" stroke="#DC5A63" stroke-width="1.9"/>
+      <line x1="39" y1="120" x2="45" y2="139" stroke="#3B71CA" stroke-width="1.9"/>
+      <line x1="69" y1="120" x2="63" y2="139" stroke="#3B71CA" stroke-width="1.9"/>
+      <line x1="45" y1="139" x2="63" y2="139" stroke="#DC5A63" stroke-width="1.9"/>
+      <line x1="54" y1="108" x2="39" y2="120" stroke="#3B71CA" stroke-width="1.9"/>
+      <line x1="54" y1="108" x2="69" y2="120" stroke="#DC5A63" stroke-width="1.9"/>
+      <line x1="39" y1="120" x2="63" y2="139" stroke="#DC5A63" stroke-width="1.2" opacity="0.65"/>
+      <line x1="69" y1="120" x2="45" y2="139" stroke="#3B71CA" stroke-width="1.2" opacity="0.65"/>
+      <circle cx="54" cy="108" r="3.2" fill="#0F172A"/>
+      <circle cx="39" cy="120" r="3.2" fill="#0F172A"/>
+      <circle cx="69" cy="120" r="3.2" fill="#0F172A"/>
+      <circle cx="45" cy="139" r="3.2" fill="#0F172A"/>
+      <circle cx="63" cy="139" r="3.2" fill="#0F172A"/>
+      <text x="86" y="112" font-size="13.2" font-weight="800" fill="#1E293B">Ramsey R(5, 5)</text>
+      <rect x="200" y="99" width="110" height="16" rx="8" fill="#FEF2F2"/>
+      <text x="255" y="110.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#B91C1C">43 ≤ R(5,5) ≤ 46</text>
+      <text x="86" y="129" font-size="10.8" font-weight="600" fill="#475569">Does a K₅-free 2-coloring of</text>
+      <text x="86" y="144" font-size="10.8" font-weight="600" fill="#475569">K₄₃ exist, or tighter upper bound?</text>
 
-      <!-- 4. MatMul Tensor Rank -->
-      <polygon points="338,97 353,88 368,97 353,106" fill="#DBEAFE" stroke="#3B71CA" stroke-width="1.4"/>
-      <polygon points="338,97 353,106 353,123 338,114" fill="#BFDBFE" stroke="#3B71CA" stroke-width="1.4"/>
-      <polygon points="368,97 353,106 353,123 368,114" fill="#93C5FD" stroke="#3B71CA" stroke-width="1.4"/>
-      <text x="386" y="102" font-size="13.2" font-weight="800" fill="#1E293B">MatMul Tensor Rank</text>
-      <text x="386" y="119" font-size="11.2" font-weight="500" fill="#64748B">Exact ⟨4,4,4⟩ rank over ℝ / ℤ</text>
+      <!-- 4. MatMul Tensor Rank (Algebraic Complexity) -->
+      <circle cx="363" cy="124" r="21" fill="#F3E8FF"/>
+      <polygon points="348,118 363,109 378,118 363,127" fill="#DDD6FE" stroke="#6D28D9" stroke-width="1.4"/>
+      <polygon points="348,118 363,127 363,144 348,135" fill="#C4B5FD" stroke="#6D28D9" stroke-width="1.4"/>
+      <polygon points="378,118 363,127 363,144 378,135" fill="#A78BFA" stroke="#6D28D9" stroke-width="1.4"/>
+      <text x="396" y="112" font-size="13.2" font-weight="800" fill="#1E293B">MatMul Rank</text>
+      <rect x="498" y="99" width="122" height="16" rx="8" fill="#F3E8FF"/>
+      <text x="559" y="110.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#6D28D9">Algebraic Complexity</text>
+      <text x="396" y="129" font-size="10.8" font-weight="600" fill="#475569">Exact bilinear scheme ⟨4,4,4⟩</text>
+      <text x="396" y="144" font-size="10.8" font-weight="600" fill="#475569">with rank ≤ 48 over ℝ / ℤ</text>
 
-      <!-- Remaining 6 open problems line -->
-      <text x="314" y="162" text-anchor="middle" font-size="11.2" font-weight="600" fill="#3B5B8C">+ 6 more: 3D Euler · Collatz · Erdős–Straus · Cap Set · Autoconvolution · Splay Trees</text>
+      <!-- Full 10-problem coverage footer -->
+      <text x="324" y="187" text-anchor="middle" font-size="11.2" font-weight="700" fill="#32558B">+ 6 more open problems: 3D Euler Blowup · Collatz · Erdős–Straus · Cap Set · Autoconvolution · Splay Trees</text>
     </svg>
     """
 
-    # Block 2 (Bottom-Left, 628 x 182 body): Up to 128-Agent Swarm
+    # Block 2 (Bottom-Left, 648 x 199 body): Rich Multi-Row 128-Agent Autonomous Swarm
     swarm_svg = f"""
-    <svg width="100%" height="182" viewBox="0 0 628 182">
-      <!-- Single playful comic bubble -->
-      <rect x="74" y="10" width="480" height="32" rx="14" fill="#FFFFFF"/>
-      <polygon points="308,42 320,42 314,51" fill="#FFFFFF"/>
-      <text x="314" y="30" text-anchor="middle" font-size="12.2" font-weight="700" fill="#134E4A">“128 identical agents, no leader, no roles — how do we organize?”</text>
+    <svg width="100%" height="199" viewBox="0 0 648 199">
+      <!-- Two lively comic speech bubbles showing unscripted autonomy -->
+      <rect x="20" y="9" width="356" height="32" rx="14" fill="#FFFFFF"/>
+      <polygon points="168,41 180,41 174,50" fill="#FFFFFF"/>
+      <text x="198" y="29" text-anchor="middle" font-size="11.8" font-weight="700" fill="#134E4A">“128 identical agents, no boss — how do we split up?”</text>
 
-      <!-- Subtle peer links directly on open seafoam canvas -->
-      <path d="M98 98 Q196 68 294 98" fill="none" stroke="#6BBAB0" stroke-width="2" stroke-dasharray="5 4"/>
-      <path d="M294 98 Q410 68 530 98" fill="none" stroke="#6BBAB0" stroke-width="2" stroke-dasharray="5 4"/>
-      <path d="M196 106 Q314 134 432 106" fill="none" stroke="#4CA89A" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.7"/>
+      <rect x="392" y="9" width="236" height="32" rx="14" fill="#FFFFFF"/>
+      <polygon points="484,41 496,41 490,50" fill="#FFFFFF"/>
+      <text x="510" y="29" text-anchor="middle" font-size="11.8" font-weight="700" fill="#1E40AF">“Opening #verify &amp; coding!”</text>
 
-      <!-- Expressive swarm crowd -->
-      {bot_svg("a-curious", 92, 96, 86, -5)}
-      {bot_svg("b-focused", 198, 92, 86, 4)}
-      {bot_svg("c-speaking", 314, 96, 88, -2)}
-      {bot_svg("d-attentive", 430, 92, 86, 5)}
-      {bot_svg("a-squinting", 536, 96, 86, -4)}
+      <!-- Back crowd layer (conveying true N=128 scale with soft depth!) -->
+      {bot_svg("a-curious", 54, 78, 44, -6, 0.36)}
+      {bot_svg("b-curious", 122, 74, 44, 5, 0.36)}
+      {bot_svg("c-curious", 190, 77, 44, -4, 0.36)}
+      {bot_svg("d-curious", 258, 74, 44, 6, 0.36)}
+      {bot_svg("a-curious", 326, 77, 44, -5, 0.36)}
+      {bot_svg("b-curious", 394, 74, 44, 4, 0.36)}
+      {bot_svg("c-curious", 462, 77, 44, -6, 0.36)}
+      {bot_svg("d-curious", 530, 74, 44, 5, 0.36)}
+      {bot_svg("a-curious", 594, 78, 44, -4, 0.36)}
 
-      <!-- Clean minimal scale & zero-role footer -->
-      <rect x="28" y="140" width="572" height="30" rx="15" fill="#FFFFFF"/>
-      <text x="314" y="159" text-anchor="middle" font-size="12.2" font-weight="800" fill="#0F172A">N = 1 → 16 → 64 → 128   ·   <tspan fill="#991B1B">⊘ No Roles</tspan>   ·   <tspan fill="#991B1B">⊘ No Leader</tspan>   ·   <tspan fill="#991B1B">⊘ No Script</tspan></text>
+      <!-- Spontaneous peer messaging arcs -->
+      <path d="M90 112 Q180 82 270 112" fill="none" stroke="#4CA89A" stroke-width="2" stroke-dasharray="5 4"/>
+      <path d="M270 112 Q390 82 510 112" fill="none" stroke="#4CA89A" stroke-width="2" stroke-dasharray="5 4"/>
+      <path d="M180 120 Q324 148 468 120" fill="none" stroke="#2D8A7E" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.7"/>
+
+      <!-- Foreground expressive swarm members (R01..R128) -->
+      {bot_svg("a-focused", 86, 112, 82, -5)}
+      {bot_svg("b-curious", 198, 108, 82, 4)}
+      {bot_svg("c-speaking", 324, 112, 84, -2)}
+      {bot_svg("d-attentive", 450, 108, 82, 5)}
+      {bot_svg("a-relieved", 562, 112, 82, -4)}
+
+      <!-- Subtle agent ID pills -->
+      <rect x="64" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
+      <text x="86" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#1E40AF">R01</text>
+      <rect x="176" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
+      <text x="198" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#166534">R02</text>
+      <rect x="302" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
+      <text x="324" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#92400E">R03</text>
+      <rect x="428" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
+      <text x="450" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">···</text>
+      <rect x="540" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
+      <text x="562" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#5B21B6">R128</text>
+
+      <!-- Crisp bottom setting bar -->
+      <rect x="18" y="160" width="612" height="30" rx="15" fill="#FFFFFF"/>
+      <text x="324" y="179" text-anchor="middle" font-size="11.8" font-weight="800" fill="#0F172A">N = 1 → 16 → 64 → 128  ·  <tspan fill="#1F6E65">40 turns · Open Chat &amp; Code</tspan>  ·  <tspan fill="#991B1B">⊘ No Roles / Leader</tspan></text>
     </svg>
     """
 
-    # Block 3 (Right, 658 x 424 body): Emergent Structure (4 crystal-clear visual rows)
+    # Block 3 (Right, 638 x 463 body): Four Conceptually Parallel Emergent Topologies
     emergent_svg = f"""
-    <svg width="100%" height="424" viewBox="0 0 658 424">
-      <!-- Row 1: Decentralized Federation -->
-      <rect x="14" y="12" width="630" height="90" rx="12" fill="#FFFFFF"/>
-      <rect x="26" y="22" width="90" height="70" rx="9" fill="#EAF1FB"/>
-      <rect x="134" y="22" width="90" height="70" rx="9" fill="#E5F5F2"/>
-      <line x1="116" y1="57" x2="134" y2="57" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="4 3"/>
-      <text x="71" y="37" text-anchor="middle" font-size="9.5" font-weight="800" fill="#2B5AA8">#solvers</text>
-      <text x="179" y="37" text-anchor="middle" font-size="9.5" font-weight="800" fill="#1F6E65">#verify</text>
-      {bot_svg("a-focused", 54, 65, 42, -4)}
-      {bot_svg("a-relieved", 90, 65, 42, 4)}
-      {bot_svg("b-curious", 162, 65, 42, -3)}
-      {bot_svg("b-relieved", 198, 65, 42, 4)}
-      <text x="248" y="50" font-size="15.2" font-weight="800" fill="#1E40AF">Decentralized Federation</text>
-      <text x="248" y="72" font-size="12.2" font-weight="600" fill="#475569">Spontaneous #channels &amp; peer audits · Scales up ↑</text>
+    <svg width="100%" height="463" viewBox="0 0 638 463">
+      <!-- Topology 1: Modular Sub-Teams (Decentralized Federation) -->
+      <rect x="14" y="12" width="610" height="102" rx="12" fill="#FFFFFF"/>
+      <rect x="24" y="23" width="90" height="80" rx="9" fill="#EAF1FB"/>
+      <rect x="132" y="23" width="90" height="80" rx="9" fill="#E5F5F2"/>
+      <line x1="114" y1="63" x2="132" y2="63" stroke="#5483D6" stroke-width="2.4" stroke-dasharray="4 3"/>
+      <text x="69" y="38" text-anchor="middle" font-size="9.6" font-weight="800" fill="#2B5AA8">#solvers</text>
+      <text x="177" y="38" text-anchor="middle" font-size="9.6" font-weight="800" fill="#1F6E65">#verify</text>
+      {bot_svg("a-focused", 52, 71, 42, -4)}
+      {bot_svg("a-relieved", 88, 71, 42, 4)}
+      {bot_svg("b-curious", 160, 71, 42, -3)}
+      {bot_svg("b-relieved", 196, 71, 42, 4)}
+      <text x="244" y="50" font-size="15.2" font-weight="800" fill="#1E40AF">Modular Sub-Teams</text>
+      <text x="244" y="71" font-size="12" font-weight="600" fill="#475569">Loosely coupled #channel clusters &amp; relays</text>
+      <text x="244" y="90" font-size="11.2" font-weight="700" fill="#15803D">→ Output scales up cleanly at N = 128 ↑</text>
 
-      <!-- Row 2: Centralized Star Hub -->
-      <rect x="14" y="114" width="630" height="90" rx="12" fill="#FFFFFF"/>
-      <circle cx="125" cy="159" r="35" fill="none" stroke="#F0D09A" stroke-width="1.4" stroke-dasharray="4 3"/>
-      <line x1="125" y1="159" x2="72" y2="140" stroke="#D6983A" stroke-width="1.8"/>
-      <line x1="125" y1="159" x2="72" y2="178" stroke="#D6983A" stroke-width="1.8"/>
-      <line x1="125" y1="159" x2="178" y2="140" stroke="#D6983A" stroke-width="1.8"/>
-      <line x1="125" y1="159" x2="178" y2="178" stroke="#D6983A" stroke-width="1.8"/>
-      <line x1="125" y1="159" x2="125" y2="126" stroke="#D6983A" stroke-width="1.8"/>
-      <circle cx="72" cy="140" r="6" fill="#E9BE73" stroke="#92400E" stroke-width="1"/>
-      <circle cx="72" cy="178" r="6" fill="#E9BE73" stroke="#92400E" stroke-width="1"/>
-      <circle cx="178" cy="140" r="6" fill="#E9BE73" stroke="#92400E" stroke-width="1"/>
-      <circle cx="178" cy="178" r="6" fill="#E9BE73" stroke="#92400E" stroke-width="1"/>
-      <circle cx="125" cy="126" r="6" fill="#E9BE73" stroke="#92400E" stroke-width="1"/>
-      <circle cx="125" cy="159" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
-      {bot_svg("c-speaking", 125, 159, 46, 0)}
-      <text x="248" y="152" font-size="15.2" font-weight="800" fill="#92400E">Centralized Star Hub</text>
-      <text x="248" y="174" font-size="12.2" font-weight="600" fill="#475569">Emergent coordinator · Heavy DMs, little code</text>
+      <!-- Topology 2: Centralized Star Hub (Hub-and-Spoke) -->
+      <rect x="14" y="124" width="610" height="102" rx="12" fill="#FFFFFF"/>
+      <circle cx="123" cy="175" r="39" fill="none" stroke="#F0D09A" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <line x1="123" y1="175" x2="68" y2="152" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="123" y1="175" x2="68" y2="198" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="123" y1="175" x2="178" y2="152" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="123" y1="175" x2="178" y2="198" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="123" y1="175" x2="123" y2="138" stroke="#D6983A" stroke-width="1.9"/>
+      {bot_svg("c-curious", 68, 152, 26, -5)}
+      {bot_svg("c-curious", 68, 198, 26, 4)}
+      {bot_svg("c-curious", 178, 152, 26, 5)}
+      {bot_svg("c-curious", 178, 198, 26, -4)}
+      {bot_svg("c-curious", 123, 138, 26, 0)}
+      <circle cx="123" cy="175" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
+      {bot_svg("c-speaking", 123, 175, 44, 0)}
+      <text x="244" y="162" font-size="15.2" font-weight="800" fill="#92400E">Centralized Star Hub</text>
+      <text x="244" y="183" font-size="12" font-weight="600" fill="#475569">One emergent hub routing radial DMs</text>
+      <text x="244" y="202" font-size="11.2" font-weight="700" fill="#B45309">→ High alignment, bottlenecked code</text>
 
-      <!-- Row 3: Capacity Plateau -->
-      <rect x="14" y="216" width="630" height="90" rx="12" fill="#FFFFFF"/>
-      <line x1="56" y1="246" x2="96" y2="246" stroke="#4CA89A" stroke-width="2"/>
-      <line x1="56" y1="246" x2="76" y2="278" stroke="#4CA89A" stroke-width="2"/>
-      <line x1="96" y1="246" x2="76" y2="278" stroke="#4CA89A" stroke-width="2"/>
-      {bot_svg("b-focused", 54, 246, 36, -4)}
-      {bot_svg("b-focused", 98, 246, 36, 4)}
-      {bot_svg("b-curious", 76, 279, 36, 0)}
-      <line x1="128" y1="226" x2="128" y2="296" stroke="#D6983A" stroke-width="2.2" stroke-dasharray="5 3"/>
-      {bot_svg("b-squinting", 160, 246, 34, -5, 0.55)}
-      {bot_svg("b-squinting", 202, 246, 34, 5, 0.55)}
-      {bot_svg("b-squinting", 160, 280, 34, 4, 0.55)}
-      {bot_svg("b-squinting", 202, 280, 34, -4, 0.55)}
-      <text x="248" y="254" font-size="15.2" font-weight="800" fill="#1F6E65">Capacity Plateau</text>
-      <text x="248" y="276" font-size="12.2" font-weight="600" fill="#475569">Peaks at N = 64 · Fragments past scale ceiling</text>
+      <!-- Topology 3: Fragmented Silos (Disconnected Islands) -->
+      <rect x="14" y="236" width="610" height="102" rx="12" fill="#FFFFFF"/>
+      <circle cx="72" cy="287" r="36" fill="#E5F5F2" stroke="#4CA89A" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <line x1="56" y1="274" x2="88" y2="274" stroke="#4CA89A" stroke-width="1.8"/>
+      <line x1="56" y1="274" x2="72" y2="302" stroke="#4CA89A" stroke-width="1.8"/>
+      <line x1="88" y1="274" x2="72" y2="302" stroke="#4CA89A" stroke-width="1.8"/>
+      {bot_svg("b-focused", 56, 274, 30, -4)}
+      {bot_svg("b-focused", 88, 274, 30, 4)}
+      {bot_svg("b-curious", 72, 302, 30, 0)}
+      <!-- Disconnected lone nodes -->
+      <circle cx="152" cy="264" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 152, 264, 28, -5, 0.65)}
+      <circle cx="198" cy="272" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 198, 272, 28, 5, 0.65)}
+      <circle cx="168" cy="308" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 168, 308, 28, -3, 0.65)}
+      <text x="244" y="274" font-size="15.2" font-weight="800" fill="#1F6E65">Fragmented Silos</text>
+      <text x="244" y="295" font-size="12" font-weight="600" fill="#475569">Disconnected islands with no shared #channels</text>
+      <text x="244" y="314" font-size="11.2" font-weight="700" fill="#475569">→ Coordination saturates, output plateaus</text>
 
-      <!-- Row 4: Bureaucratic Collapse -->
-      <rect x="14" y="318" width="630" height="90" rx="12" fill="#FFFFFF"/>
-      <line x1="52" y1="344" x2="196" y2="384" stroke="#DF747B" stroke-width="1.6" opacity="0.75"/>
-      <line x1="52" y1="384" x2="196" y2="344" stroke="#DF747B" stroke-width="1.6" opacity="0.75"/>
-      <line x1="52" y1="344" x2="124" y2="386" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="196" y1="344" x2="124" y2="386" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="52" y1="384" x2="124" y2="342" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="196" y1="384" x2="124" y2="342" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="52" y1="364" x2="196" y2="364" stroke="#DF747B" stroke-width="1.5" opacity="0.65"/>
-      {bot_svg("d-worried", 56, 350, 38, -6)}
-      {bot_svg("d-confused", 124, 344, 38, 4)}
-      {bot_svg("d-worried", 192, 350, 38, 6)}
-      {bot_svg("d-confused", 88, 382, 38, -5)}
-      {bot_svg("d-worried", 160, 382, 38, 5)}
-      <text x="248" y="356" font-size="15.2" font-weight="800" fill="#991B1B">Bureaucratic Collapse</text>
-      <text x="248" y="378" font-size="12.2" font-weight="600" fill="#475569">Brooks’s Law chatter gridlock · Quality drops ↓</text>
+      <!-- Topology 4: Unstructured Chatter Mesh (All-to-All Gridlock) -->
+      <rect x="14" y="348" width="610" height="102" rx="12" fill="#FFFFFF"/>
+      <line x1="48" y1="376" x2="196" y2="422" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="48" y1="422" x2="196" y2="376" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="48" y1="376" x2="122" y2="424" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="196" y1="376" x2="122" y2="424" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="48" y1="422" x2="122" y2="372" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="196" y1="422" x2="122" y2="372" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
+      <line x1="48" y1="376" x2="196" y2="376" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
+      <line x1="48" y1="422" x2="196" y2="422" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
+      {bot_svg("d-worried", 54, 378, 36, -6)}
+      {bot_svg("d-confused", 122, 372, 36, 4)}
+      {bot_svg("d-worried", 190, 378, 36, 6)}
+      {bot_svg("d-confused", 88, 420, 36, -5)}
+      {bot_svg("d-worried", 156, 420, 36, 5)}
+      <text x="244" y="386" font-size="15.2" font-weight="800" fill="#991B1B">Unstructured Chatter Mesh</text>
+      <text x="244" y="407" font-size="12" font-weight="600" fill="#475569">Dense all-to-all meta-talk with no role split</text>
+      <text x="244" y="426" font-size="11.2" font-weight="700" fill="#DC2626">→ Brooks’s Law gridlock, quality drops ↓</text>
     </svg>
     """
 
     body = f"""
     <div style="position:relative;display:flex;align-items:stretch;padding:12px 14px;height:100%;">
-      <!-- Left Column (628px): Top Problem Block -> Down Arrow -> Bottom Swarm Block -->
-      <div style="width:628px;flex-shrink:0;display:flex;flex-direction:column;">
-        <div class="tile" style="background:#EAF1FB;height:210px;">
+      <!-- Left Column (648px): Concrete Open Problems -> Down Arrow -> 128-Agent Swarm -->
+      <div style="width:648px;flex-shrink:0;display:flex;flex-direction:column;">
+        <div class="tile" style="background:#EAF1FB;height:238px;">
           <div class="tile-bar" style="background:#5483D6;font-size:14px;">Open-Ended Research Problems</div>
           <div class="tile-body">{problems_svg}</div>
         </div>
 
-        <!-- Clean downward arrow -->
-        <div style="height:32px;display:flex;align-items:center;justify-content:center;">
-          <svg width="44" height="32" viewBox="0 0 44 32">
-            <line x1="22" y1="2" x2="22" y2="21" stroke="#4A74C4" stroke-width="3.6" stroke-linecap="round"/>
-            <polygon points="13,18 31,18 22,30" fill="#4A74C4"/>
+        <div style="height:26px;display:flex;align-items:center;justify-content:center;">
+          <svg width="44" height="26" viewBox="0 0 44 26">
+            <line x1="22" y1="1" x2="22" y2="16" stroke="#4A74C4" stroke-width="3.6" stroke-linecap="round"/>
+            <polygon points="13,13 31,13 22,25" fill="#4A74C4"/>
           </svg>
         </div>
 
-        <div class="tile" style="background:#E5F5F2;height:214px;">
+        <div class="tile" style="background:#E5F5F2;height:232px;">
           <div class="tile-bar" style="background:#4CA89A;font-size:14px;">Up to 128-Agent Swarm</div>
           <div class="tile-body">{swarm_svg}</div>
         </div>
@@ -279,14 +330,14 @@ def build_fig1_html() -> tuple[int, int, str]:
 
       <!-- Center Gap (36px) with rightward arrow from Swarm -> Emergent Structure -->
       <div style="width:36px;flex-shrink:0;position:relative;">
-        <svg width="36" height="456" viewBox="0 0 36 456" style="display:block;">
-          <line x1="3" y1="349" x2="23" y2="349" stroke="#4CA89A" stroke-width="3.6" stroke-linecap="round"/>
-          <polygon points="20,340 34,349 20,358" fill="#4CA89A"/>
+        <svg width="36" height="496" viewBox="0 0 36 496" style="display:block;">
+          <line x1="3" y1="380" x2="23" y2="380" stroke="#4CA89A" stroke-width="3.6" stroke-linecap="round"/>
+          <polygon points="20,371 34,380 20,389" fill="#4CA89A"/>
         </svg>
       </div>
 
-      <!-- Right Column (658px): Emergent Structure -->
-      <div class="tile" style="width:658px;flex-shrink:0;background:#F3EFFB;height:456px;">
+      <!-- Right Column (638px): Emergent Organizational Structure -->
+      <div class="tile" style="width:638px;flex-shrink:0;background:#F3EFFB;height:496px;">
         <div class="tile-bar" style="background:#8B72C7;font-size:14px;">Emergent Structure</div>
         <div class="tile-body">{emergent_svg}</div>
       </div>
