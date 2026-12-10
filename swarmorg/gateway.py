@@ -251,6 +251,7 @@ class SharedGateway:
         adaptive_header_pacing: bool = True,
         context_window: int = 1_000_000,
         max_context_tokens: int = 0,
+        max_run_cost_usd: float = 0.0,
         log_dir: Path | None = None,
     ):
         self.api_base = api_base.rstrip("/")
@@ -262,6 +263,7 @@ class SharedGateway:
         self.adaptive_header_pacing = adaptive_header_pacing
         self.context_window = max(4096, int(context_window))
         self.max_context_tokens = max(0, int(max_context_tokens))
+        self.max_run_cost_usd = max(0.0, float(max_run_cost_usd))
         self.log_dir = log_dir
         if self.log_dir:
             self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -290,16 +292,18 @@ class SharedGateway:
         self._server: asyncio.AbstractServer | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
         self.base_url = ""
-        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
+        self.stats: dict[str, Any] = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0, "cached_tokens": 0, "cost_usd": 0.0}
 
     def register_cohort(self, cohort_tag: str, log_dir: Path | None = None) -> None:
-        self._cohort_stats[cohort_tag] = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
+        self._cohort_stats[cohort_tag] = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0, "cached_tokens": 0, "cost_usd": 0.0}
         if log_dir is not None:
             log_dir.mkdir(parents=True, exist_ok=True)
             self._cohort_log_dirs[cohort_tag] = log_dir
 
-    def cohort_stats(self, cohort_tag: str) -> dict[str, int]:
-        return dict(self._cohort_stats.get(cohort_tag, self.stats))
+    def cohort_stats(self, cohort_tag: str) -> dict[str, Any]:
+        st = dict(self._cohort_stats.get(cohort_tag, self.stats))
+        st["cost_usd"] = round(float(st.get("cost_usd", 0.0)), 6)
+        return st
 
     def release_cohort(self, cohort_tag: str) -> None:
         self._cohort_log_dirs.pop(cohort_tag, None)
@@ -315,7 +319,7 @@ class SharedGateway:
         for ck in [k for k in self._caches if k.startswith(prefix)]:
             self._caches.pop(ck, None)
 
-    def _bump_stat(self, cohort_tag: str, field: str, delta: int = 1) -> None:
+    def _bump_stat(self, cohort_tag: str, field: str, delta: int | float = 1) -> None:
         self.stats[field] += delta
         cs = self._cohort_stats.get(cohort_tag)
         if cs is not None:
@@ -365,6 +369,8 @@ class SharedGateway:
                 pass
 
     async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared", cohort_tag: str = "default") -> dict[str, Any]:
+        if self.max_run_cost_usd > 0 and self.stats["cost_usd"] >= self.max_run_cost_usd:
+            raise FatalProviderError(f"Budget guardrail hit: ${self.stats['cost_usd']:.4f} >= max_run_cost_usd (${self.max_run_cost_usd:.4f})")
         url = f"{self.api_base}/chat/completions"
         self._bump_stat(cohort_tag, "requests", 1)
         t0 = time.monotonic()
@@ -409,16 +415,23 @@ class SharedGateway:
                         self._bump_stat(cohort_tag, "retries", 1)
                         await asyncio.sleep(min(20.0, self.retry_backoff * attempt))
                         continue
-                    tot_tok = int((data.get("usage") or {}).get("total_tokens") or 0)
+                    usage_obj = data.get("usage") or {}
+                    tot_tok = int(usage_obj.get("total_tokens") or 0)
+                    cached_tok = int((usage_obj.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                    req_cost = float(usage_obj.get("cost") or 0.0)
                     if tot_tok > 0:
                         self._bump_stat(cohort_tag, "tokens", tot_tok)
                         self._token_window.append((time.monotonic(), tot_tok))
                         self._window_tokens += tot_tok
+                    if cached_tok > 0:
+                        self._bump_stat(cohort_tag, "cached_tokens", cached_tok)
+                    if req_cost > 0:
+                        self._bump_stat(cohort_tag, "cost_usd", req_cost)
                     self._log_actor(cohort_tag, actor, {
                         "at": time.time(),
                         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
                         "attempts": attempt,
-                        "usage": data.get("usage"),
+                        "usage": usage_obj,
                         "model": data.get("model"),
                         "provider": data.get("provider"),
                     })

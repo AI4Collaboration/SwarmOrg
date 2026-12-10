@@ -344,8 +344,8 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
 
     env_txt = (
         f"Working directory: /workspace. Python 3 and standard system tools are available (check local packages/compilers as needed).\n"
-        f"The shared project directory is {PROJECT}. It is separate from private /workspace storage and\n"
-        f"holds shared project artifacts and validation notes. Internet and package installation are unavailable.\n"
+        f"The project directory is {PROJECT}. It is separate from private /workspace storage;\n"
+        f"save durable findings, scripts, and verified outputs in {PROJECT}. Internet and package installation are unavailable.\n"
         f"{comm_line}"
     )
     peer_line = (

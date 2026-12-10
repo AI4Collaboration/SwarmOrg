@@ -8,9 +8,9 @@ Every participant starts in an identical private `/workspace` with access to a s
 
 Prior CLI-script messaging (`bash` + `mail.py inbox`) introduced severe harness artifacts at `N = 128`: some models never discovered `interfaces.txt` (`0%` mail usage), while active cohorts suffered `25–33%` inbox output truncation at `12,000` chars. SwarmOrg replaces that with a clean host-side `MessageBus` (`swarmorg/comms.py`) exposed directly in every model's tool schema on Turn 1:
 
-- `bash(command)` — unprivileged command execution inside isolated per-agent `/workspace` + shared `/var/tmp/exports/project`
-- `send_message(to, body, subject?)` — send to `'all'`, one or more peer IDs (`'Research02,Research05'`), or any self-invented `'#channel'` (zero shell quoting errors)
-- `read_messages(unread_only?, scope?, limit?, after_seq?)` — cursor-paginated reads fitted under `max_read_chars` (0% truncation) with exact causal delivery/read receipts
+- `bash(command)` — unprivileged command execution inside isolated per-agent `/workspace` + non-sticky co-authorable `/var/tmp/exports/project` + `/proc` `hidepid=2` isolation + single-thread BLAS & full scientific Python stack (`numpy`, `scipy`, `sympy`, `networkx`, `mpmath`, `matplotlib`, `pulp`, `z3-solver`, `python-sat`, `gcc`/`g++`)
+- `send_message(to, body, subject?)` — send to `'all'`, one or more peer IDs (`'Research02,Research05'` or shorthand `'R02,R05'`), or any self-invented `'#channel'` (zero shell quoting errors)
+- `read_messages(unread_only?, scope?, limit?, after_seq?)` — cursor-paginated reads fitted under `max_read_chars` (`24,000` chars, 0% truncation) with exact causal delivery/read receipts
 - `list_channels()` — discover spontaneous `#channels` created by peers
 - Optional passive unread badge (`comms.unread_badge: true`) and fixed per-agent turn budget (`--max-turns`) to eliminate API TPM rate-limit confounds when comparing across population sizes `N`.
 - Built-in causal ablations via `--comms-mode`: `native`, `no_broadcast`, `blackboard_only`, or `legacy_mail`.

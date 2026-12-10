@@ -22,6 +22,17 @@ class MessageBus:
     ):
         self.actors = list(actors)
         self.actor_set = set(actors)
+        # Map case-insensitive canonical names and common shorthands (e.g. 'R24', 'r02', 'research24') -> 'Research24'
+        self._actor_aliases: dict[str, str] = {}
+        for a in actors:
+            self._actor_aliases[a.lower()] = a
+            m = re.fullmatch(r"Research0*(\d+)", a, re.I)
+            if m:
+                num = int(m.group(1))
+                self._actor_aliases[f"r{num}"] = a
+                self._actor_aliases[f"r{num:02d}"] = a
+                self._actor_aliases[f"research{num}"] = a
+                self._actor_aliases[f"research{num:02d}"] = a
         self.allow_broadcast = allow_broadcast
         self.allow_channels = allow_channels
         self.max_read_chars = max_read_chars
@@ -103,9 +114,10 @@ class MessageBus:
                     ch = tok.lower()
                     if ch not in channels:
                         channels.append(ch)
-            elif tok in self.actor_set:
-                if tok not in direct_peers:
-                    direct_peers.append(tok)
+            elif tok.lower() in self._actor_aliases:
+                canon = self._actor_aliases[tok.lower()]
+                if canon not in direct_peers:
+                    direct_peers.append(canon)
             else:
                 invalid.append(tok)
 

@@ -118,6 +118,7 @@ async def run_cohort(
         adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
         context_window=int(env_cfg.get("context_window", 1_000_000)),
         max_context_tokens=max_ctx_toks,
+        max_run_cost_usd=float(env_cfg.get("max_run_cost_usd", 0.0) or 0.0),
         log_dir=out_dir / "transport",
     )
     gateway.register_cohort(cohort_tag, out_dir / "transport")

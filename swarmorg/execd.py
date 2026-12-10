@@ -100,8 +100,11 @@ def handle_bootstrap(msg: dict) -> dict:
     # Hide other agents' /proc/<pid> entries from unprivileged UIDs (root execd still sees all PIDs!)
     subprocess.run(["mount", "-o", "remount,hidepid=2", "/proc"], capture_output=True)
     PROJECT.mkdir(parents=True, exist_ok=True)
+    # Keep sticky bit 0o1777 on /var/tmp/exports so no agent can delete /project itself,
+    # while using 0o0777 (non-sticky) on /project so Linux fs.protected_regular=2 allows
+    # true multi-agent co-authoring (open/append/atomic replace) of shared files like synthesis.md!
     os.chmod("/var/tmp/exports", 0o1777)
-    os.chmod(PROJECT, 0o1777)
+    os.chmod(PROJECT, 0o0777)
 
     # Only provision legacy filesystem mailboxes when mail.py mode is explicitly active
     if mail_py:
@@ -328,6 +331,7 @@ def handle_exec(msg: dict) -> dict:
         "MKL_NUM_THREADS=1",
         "NUMEXPR_NUM_THREADS=1",
         "PYTHONDONTWRITEBYTECODE=1",
+        "MPLBACKEND=Agg",
         "bash", "-l", guest_script,
     ]
     t0 = time.monotonic()

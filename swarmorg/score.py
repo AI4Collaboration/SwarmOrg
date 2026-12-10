@@ -1,9 +1,18 @@
 """Independent, zero-trust quantitative verifier for SwarmOrg open research artifacts inside project.tar.gz."""
+from fractions import Fraction
 import io
 import json
 import math
 import tarfile
 from typing import Any
+
+
+def _to_float(val: Any) -> float:
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        return float(Fraction(val.strip()))
+    raise ValueError(f"Non-numeric value: {val!r}")
 
 
 def _verify_circle_packing(disks: list[Any], tol: float = 1e-9) -> tuple[int, float] | None:
@@ -12,9 +21,9 @@ def _verify_circle_packing(disks: list[Any], tol: float = 1e-9) -> tuple[int, fl
         if isinstance(d, dict):
             if not all(k in d for k in ("x", "y", "r")):
                 return None
-            x, y, r = float(d["x"]), float(d["y"]), float(d["r"])
+            x, y, r = _to_float(d["x"]), _to_float(d["y"]), _to_float(d["r"])
         elif isinstance(d, (list, tuple)) and len(d) >= 3:
-            x, y, r = float(d[0]), float(d[1]), float(d[2])
+            x, y, r = _to_float(d[0]), _to_float(d[1]), _to_float(d[2])
         else:
             return None
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(r) and r > 0):
@@ -35,7 +44,7 @@ def _verify_circle_packing(disks: list[Any], tol: float = 1e-9) -> tuple[int, fl
 def _extract_circle_candidates(obj: Any) -> list[list[Any]]:
     out: list[list[Any]] = []
     if isinstance(obj, dict):
-        for k in ("circles", "disks", "centers_radii", "packing"):
+        for k in ("circles", "disks", "centers_radii", "packing", "best_circles"):
             val = obj.get(k)
             if isinstance(val, list) and len(val) in (26, 32):
                 out.append(val)
@@ -50,11 +59,40 @@ def _extract_circle_candidates(obj: Any) -> list[list[Any]]:
     return out
 
 
+def _verify_heilbronn(points: list[Any], tol: float = 1e-9) -> tuple[int, float] | None:
+    if not isinstance(points, list) or len(points) < 3 or len(points) > 64:
+        return None
+    pts: list[tuple[float, float]] = []
+    for p in points:
+        if isinstance(p, dict) and "x" in p and "y" in p:
+            x, y = _to_float(p["x"]), _to_float(p["y"])
+        elif isinstance(p, (list, tuple)) and len(p) == 2:
+            x, y = _to_float(p[0]), _to_float(p[1])
+        else:
+            return None
+        if not (math.isfinite(x) and math.isfinite(y) and -tol <= x <= 1.0 + tol and -tol <= y <= 1.0 + tol):
+            return None
+        pts.append((x, y))
+    n = len(pts)
+    min_area = float("inf")
+    for i in range(n):
+        x1, y1 = pts[i]
+        for j in range(i + 1, n):
+            x2, y2 = pts[j]
+            dx1, dy1 = x2 - x1, y2 - y1
+            for k in range(j + 1, n):
+                x3, y3 = pts[k]
+                area = 0.5 * abs(dx1 * (y3 - y1) - dy1 * (x3 - x1))
+                if area < min_area:
+                    min_area = area
+    return (n, min_area) if math.isfinite(min_area) and min_area > 0 else None
+
+
 def _verify_autoconvolution(weights: list[Any]) -> float | None:
     if not isinstance(weights, list) or len(weights) < 4 or len(weights) > 10000:
         return None
     try:
-        hs = [float(x) for x in weights]
+        hs = [_to_float(x) for x in weights]
     except (TypeError, ValueError):
         return None
     if not all(math.isfinite(x) and x >= -1e-12 for x in hs):
@@ -73,7 +111,6 @@ def _verify_autoconvolution(weights: list[Any]) -> float | None:
         for j, hj in enumerate(norm):
             conv[i + j] += hi * hj
     c1 = 2.0 * m * max(conv)
-    # Sanity floor: theoretically C_1 >= 1.2802; reject degenerate/mismatched vectors
     return c1 if 1.25 <= c1 <= 3.0 else None
 
 
@@ -104,7 +141,6 @@ def _verify_cap_set(pts: list[Any]) -> tuple[int, int, float] | None:
     uniq = set(vecs)
     if len(uniq) != len(vecs) or dim is None:
         return None
-    # Check zero 3-term AP: for any distinct x, y, z = (-x - y) mod 3 must not be in uniq
     ul = list(uniq)
     n = len(ul)
     for i in range(n):
@@ -126,9 +162,10 @@ def _verify_ramsey_k5_free(mat: list[Any]) -> int | None:
     full_mask = (1 << n) - 1
     for i, row in enumerate(mat):
         if isinstance(row, str):
-            if len(row) != n or not set(row) <= {"0", "1"}:
+            clean = row.replace(" ", "")
+            if len(clean) != n or not set(clean) <= {"0", "1"}:
                 return None
-            vals = [int(c) for c in row]
+            vals = [int(c) for c in clean]
         elif isinstance(row, list) and len(row) == n:
             try:
                 vals = [int(x) for x in row]
@@ -145,7 +182,6 @@ def _verify_ramsey_k5_free(mat: list[Any]) -> int | None:
                 red[i] |= 1 << j
             else:
                 blue[i] |= 1 << j
-    # Verify symmetry
     for i in range(n):
         for j in range(i + 1, n):
             if bool(red[i] & (1 << j)) != bool(red[j] & (1 << i)):
@@ -174,6 +210,71 @@ def _verify_ramsey_k5_free(mat: list[Any]) -> int | None:
     return n
 
 
+def _flatten_factor_rows(arr: Any, expected_cols: int) -> list[list[float]] | None:
+    if not isinstance(arr, list) or not arr:
+        return None
+    rows: list[list[float]] = []
+    for item in arr:
+        if isinstance(item, list) and item and isinstance(item[0], list):
+            flat = [_to_float(x) for sub in item for x in sub]
+        elif isinstance(item, list):
+            flat = [_to_float(x) for x in item]
+        else:
+            return None
+        if len(flat) != expected_cols or not all(math.isfinite(x) for x in flat):
+            return None
+        rows.append(flat)
+    return rows
+
+
+def _verify_matmul_scheme(U_raw: Any, V_raw: Any, W_raw: Any, n: int, m: int, p: int, tol: float = 1e-6) -> tuple[str, int] | None:
+    """Verify exact Brent equations for <n, m, p> matrix multiplication (checks both C_{a,b} and C_{b,a} W conventions)."""
+    if not (2 <= n <= 5 and 2 <= m <= 5 and 2 <= p <= 5):
+        return None
+    nm, mp, np_ = n * m, m * p, n * p
+    U = _flatten_factor_rows(U_raw, nm)
+    V = _flatten_factor_rows(V_raw, mp)
+    W = _flatten_factor_rows(W_raw, np_)
+    if U is None or V is None or W is None:
+        return None
+    r = len(U)
+    if len(V) != r or len(W) != r or r < 1 or r > 125:
+        return None
+
+    # Check both standard Brent W indexing (a*p+b) and transpose (b*n+a)
+    for transpose_w in (False, True):
+        ok = True
+        for i in range(n):
+            for j in range(m):
+                u_idx = i * m + j
+                u_col = [U[t][u_idx] for t in range(r)]
+                for k in range(m):
+                    for l in range(p):
+                        v_idx = k * p + l
+                        uv = [u_col[t] * V[t][v_idx] for t in range(r)]
+                        for a in range(n):
+                            for b in range(p):
+                                w_idx = (b * n + a) if transpose_w else (a * p + b)
+                                val = sum(uv[t] * W[t][w_idx] for t in range(r))
+                                target = 1.0 if (j == k and i == a and l == b) else 0.0
+                                if abs(val - target) > tol:
+                                    ok = False
+                                    break
+                            if not ok:
+                                break
+                        if not ok:
+                            break
+                    if not ok:
+                        break
+                if not ok:
+                    break
+            if not ok:
+                break
+        if ok:
+            return f"<{n},{m},{p}>", r
+    return None
+
+
 def score_project_tar(task_id: str, project_tar_bytes: bytes) -> dict[str, Any]:
     """Extract independently verified objective scientific scores from a cohort's project.tar.gz."""
     scores: dict[str, Any] = {}
@@ -183,7 +284,8 @@ def score_project_tar(task_id: str, project_tar_bytes: bytes) -> dict[str, Any]:
         with tarfile.open(fileobj=io.BytesIO(project_tar_bytes), mode="r:gz") as ptf:
             json_members = [m for m in ptf.getmembers() if m.isfile() and m.name.endswith(".json") and 10 < m.size <= 2_000_000]
             if task_id == "open-circle-packing":
-                best: dict[int, tuple[float, str]] = {}
+                best_cp: dict[int, tuple[float, str]] = {}
+                best_hb: dict[int, tuple[float, str]] = {}
                 for m in json_members:
                     try:
                         obj = json.loads(ptf.extractfile(m).read().decode("utf-8", "replace"))
@@ -196,14 +298,28 @@ def score_project_tar(task_id: str, project_tar_bytes: bytes) -> dict[str, Any]:
                             res = None
                         if res is not None:
                             n, s = res
-                            if n not in best or s > best[n][0]:
-                                best[n] = (s, m.name)
-                if 26 in best:
-                    scores["verified_n26_sum_r"] = round(best[26][0], 10)
-                    scores["verified_n26_file"] = best[26][1]
-                if 32 in best:
-                    scores["verified_n32_sum_r"] = round(best[32][0], 10)
-                    scores["verified_n32_file"] = best[32][1]
+                            if n not in best_cp or s > best_cp[n][0]:
+                                best_cp[n] = (s, m.name)
+                    if isinstance(obj, dict) and isinstance(obj.get("points"), list):
+                        try:
+                            hres = _verify_heilbronn(obj["points"])
+                        except Exception:
+                            hres = None
+                        if hres is not None:
+                            hn, harea = hres
+                            if hn not in best_hb or harea > best_hb[hn][0]:
+                                best_hb[hn] = (harea, m.name)
+                if 26 in best_cp:
+                    scores["verified_n26_sum_r"] = round(best_cp[26][0], 10)
+                    scores["verified_n26_file"] = best_cp[26][1]
+                if 32 in best_cp:
+                    scores["verified_n32_sum_r"] = round(best_cp[32][0], 10)
+                    scores["verified_n32_file"] = best_cp[32][1]
+                if best_hb:
+                    scores["verified_heilbronn"] = {
+                        str(k): {"min_area": round(v[0], 8), "file": v[1]}
+                        for k, v in sorted(best_hb.items())
+                    }
             elif task_id == "open-erdos-autocorrelation":
                 best_c1: tuple[float, int, str] | None = None
                 for m in json_members:
@@ -269,6 +385,11 @@ def score_project_tar(task_id: str, project_tar_bytes: bytes) -> dict[str, Any]:
                         for k in ("adj", "adjacency", "matrix", "coloring", "graph"):
                             if isinstance(obj.get(k), list):
                                 cands.append(obj[k])
+                        # Support circulant difference sets {"n": N, "S": [...]}
+                        if isinstance(obj.get("S"), list) and isinstance(obj.get("n"), int) and 5 <= obj["n"] <= 50:
+                            nn = obj["n"]
+                            sset = {int(x) % nn for x in obj["S"] if isinstance(x, int)}
+                            cands.append([[1 if ((j - i) % nn in sset or (i - j) % nn in sset) and i != j else 0 for j in range(nn)] for i in range(nn)])
                     elif isinstance(obj, list):
                         cands.append(obj)
                     for mat in cands:
@@ -278,9 +399,56 @@ def score_project_tar(task_id: str, project_tar_bytes: bytes) -> dict[str, Any]:
                             vn = None
                         if vn is not None and (best_n is None or vn > best_n[0]):
                             best_n = (vn, m.name)
+                # Also check plain-text 0/1 adjacency matrices (.txt)
+                for m in ptf.getmembers():
+                    if not (m.isfile() and m.name.endswith(".txt") and 25 <= m.size <= 20000):
+                        continue
+                    try:
+                        lines = [ln.strip() for ln in ptf.extractfile(m).read().decode("utf-8", "replace").splitlines() if ln.strip()]
+                        vn = _verify_ramsey_k5_free(lines)
+                        if vn is not None and (best_n is None or vn > best_n[0]):
+                            best_n = (vn, m.name)
+                    except Exception:
+                        continue
                 if best_n is not None:
                     scores["verified_k5_free_N"] = best_n[0]
                     scores["verified_k5_free_file"] = best_n[1]
+            elif task_id == "open-matmul-tensor-rank":
+                best_ranks: dict[str, tuple[int, str]] = {}
+                for m in json_members:
+                    try:
+                        obj = json.loads(ptf.extractfile(m).read().decode("utf-8", "replace"))
+                    except Exception:
+                        continue
+                    if not (isinstance(obj, dict) and {"U", "V", "W"} <= set(obj.keys())):
+                        continue
+                    dims = None
+                    if isinstance(obj.get("format"), list) and len(obj["format"]) == 3:
+                        dims = tuple(int(x) for x in obj["format"])
+                    elif all(isinstance(obj.get(k), int) for k in ("n", "m", "p")):
+                        dims = (int(obj["n"]), int(obj["m"]), int(obj["p"]))
+                    else:
+                        # Infer square <k, k, k> from U column count
+                        u0 = obj["U"][0] if isinstance(obj["U"], list) and obj["U"] else None
+                        if isinstance(u0, list):
+                            cols = len(u0) * len(u0[0]) if (u0 and isinstance(u0[0], list)) else len(u0)
+                            sq = int(round(math.sqrt(cols)))
+                            if sq * sq == cols and 2 <= sq <= 5:
+                                dims = (sq, sq, sq)
+                    if dims is None:
+                        continue
+                    try:
+                        res = _verify_matmul_scheme(obj["U"], obj["V"], obj["W"], *dims)
+                    except Exception:
+                        res = None
+                    if res is not None:
+                        fmt, rk = res
+                        if fmt not in best_ranks or rk < best_ranks[fmt][0]:
+                            best_ranks[fmt] = (rk, m.name)
+                if best_ranks:
+                    scores["verified_matmul_ranks"] = {
+                        fmt: {"rank": rk, "file": fn} for fmt, (rk, fn) in sorted(best_ranks.items())
+                    }
     except Exception:
         pass
     return scores

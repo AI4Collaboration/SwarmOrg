@@ -4,8 +4,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc g++ make time procps util-linux coreutils ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir numpy scipy sympy networkx
+RUN pip install --no-cache-dir \
+        numpy scipy sympy networkx mpmath matplotlib pulp z3-solver python-sat
 
 ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
-    MKL_NUM_THREADS=1
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    MPLBACKEND=Agg

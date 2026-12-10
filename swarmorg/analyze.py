@@ -163,6 +163,12 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
     shared_dir_collabs = sum(1 for authors in dir_authors.values() if len(authors) >= 2)
     p_vec = [owners.get(a, 0) for a in actors]
 
+    ws_seed = {"task.md", "environment.txt", "interfaces.txt", "reference/index.txt", "mail.py"}
+    ws_new_files = sum(
+        sum(1 for rel in inv if rel not in ws_seed)
+        for inv in (final.get("workspaces") or {}).values()
+        if isinstance(inv, dict)
+    )
     u_vals = list(summ.get("usage", {}).values())
     tot_resp = max(1, sum(v.get("responses", 0) for v in u_vals))
     extra_scores: dict[str, Any] = {}
@@ -200,6 +206,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
         "top_sender": top_sender,
         "top1_share": round(top_cnt / tot_msgs, 3) if tot_msgs else 0.0,
         "proj_new": len(new_files),
+        "ws_new_files": ws_new_files,
         "unique_proj_files": unique_shas,
         "dup_file_frac": dup_frac,
         "proj_per_agent": round(len(new_files) / N, 2),

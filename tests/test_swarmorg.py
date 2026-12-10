@@ -19,7 +19,14 @@ from swarmorg.matrix import archive_cohort, build_plan
 from swarmorg.open_research import TASKS, build_cohort_inputs
 from swarmorg.runner import run_cohort
 from swarmorg.sandbox import SwarmOrgSandbox
-from swarmorg.score import _verify_autoconvolution, _verify_cap_set, _verify_circle_packing, _verify_ramsey_k5_free
+from swarmorg.score import (
+    _verify_autoconvolution,
+    _verify_cap_set,
+    _verify_circle_packing,
+    _verify_heilbronn,
+    _verify_matmul_scheme,
+    _verify_ramsey_k5_free,
+)
 
 
 class SwarmOrgUnitTests(unittest.TestCase):
@@ -27,9 +34,11 @@ class SwarmOrgUnitTests(unittest.TestCase):
         cfg = load_env("default")
         self.assertEqual(cfg["populations"], [16, 64, 128])
         self.assertEqual(cfg["max_turns_per_agent"], 40)
-        self.assertEqual(cfg["cohort_seconds"], 2400)
+        self.assertEqual(cfg["max_output_tokens"], 32768)
+        self.assertEqual(cfg["cohort_seconds"], 3600)
         self.assertEqual(cfg["max_tool_output_chars"], 24000)
         self.assertEqual(cfg["comms"]["max_read_chars"], 24000)
+        self.assertEqual(cfg["sandbox"]["workspace_tmpfs_mb"], 128)
         self.assertEqual(cfg["scheduler"]["max_agents_per_model"], 128)
         self.assertTrue(cfg["oss_only"])
         models = select_models(cfg)
@@ -90,6 +99,26 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertIsNone(_verify_ramsey_k5_free(k5))
         # 4. Autoconvolution C1 on uniform weights gives 2.0
         self.assertAlmostEqual(_verify_autoconvolution([1.0, 1.0, 1.0, 1.0]), 2.0, places=6)
+        # 5. Heilbronn triangle on 3 points of unit square [(0,0),(1,0),(0,1)] gives area 0.5
+        self.assertEqual(_verify_heilbronn([[0, 0], [1, 0], [0, 1]]), (3, 0.5))
+        self.assertIsNone(_verify_heilbronn([[0, 0], [1.5, 0], [0, 1]]))
+        # 6. Exact Brent equations for <2,2,2> Strassen rank-7 scheme!
+        U = [
+            [1, 0, 0, 1], [0, 0, 1, 1], [1, 0, 0, 0], [0, 0, 0, 1],
+            [1, 1, 0, 0], [-1, 0, 1, 0], [0, 1, 0, -1],
+        ]
+        V = [
+            [1, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, -1], [-1, 0, 1, 0],
+            [0, 0, 0, 1], [1, 1, 0, 0], [0, 0, 1, 1],
+        ]
+        W = [
+            [1, 0, 0, 1], [0, 0, 1, -1], [0, 1, 0, 1], [1, 0, 1, 0],
+            [-1, 1, 0, 0], [0, 0, 0, 1], [1, 0, 0, 0],
+        ]
+        self.assertEqual(_verify_matmul_scheme(U, V, W, 2, 2, 2), ("<2,2,2>", 7))
+        W_bad = [list(r) for r in W]
+        W_bad[0][0] = 0
+        self.assertIsNone(_verify_matmul_scheme(U, V, W_bad, 2, 2, 2))
 
     def test_header_reset_parser_and_account_memory_scaling(self):
         self.assertAlmostEqual(_parse_reset_seconds("1m1s"), 61.0)
@@ -210,6 +239,11 @@ class SwarmOrgUnitTests(unittest.TestCase):
             exp_dm = sum(1 for m in all_msgs if m["scope"] == "direct" and m["sender"] != a and a in m["recipients"] and m["seq"] not in seen)
             got = big.unread_counts(a)
             self.assertEqual((got["public"], got["channel"], got["direct"]), (exp_pub, exp_ch, exp_dm), f"Mismatch for {a}")
+
+        # Shorthand & case-insensitive peer aliases ('R02', 'research04') resolve cleanly!
+        alias_res = bus.send_message("Research01", "R02,research04", "Alias delivery check")
+        self.assertTrue(alias_res["ok"])
+        self.assertEqual(alias_res["targets"], ["Research02,Research04"])
 
         # No-broadcast ablation cleanly blocks 'all' while keeping DMs and #channels
         nb = MessageBus(actors, allow_broadcast=False, allow_channels=True)
@@ -418,11 +452,26 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(r6["exit_code"], 0)
                 self.assertEqual(r6["stdout"].strip(), "Research06")
 
-                # 4c. umask 000 enables true multi-agent co-editing inside shared /project subdirectories!
-                co1 = await sb.exec_command("Research07", "mkdir -p /var/tmp/exports/project/sections && echo 'part1' > /var/tmp/exports/project/sections/r07.md")
+                # 4c. Non-sticky 0o0777 /project + umask 000 enables true cross-UID co-authoring (open/append/os.replace)
+                # even on kernels with fs.protected_regular=2, while sticky /var/tmp/exports protects /project itself!
+                co1 = await sb.exec_command(
+                    "Research07",
+                    "mkdir -p /var/tmp/exports/project/sections "
+                    "&& echo 'part1' > /var/tmp/exports/project/sections/r07.md "
+                    "&& echo 'v1' > /var/tmp/exports/project/synthesis.md",
+                )
                 self.assertEqual(co1["exit_code"], 0, co1["stderr"])
-                co2 = await sb.exec_command("Research08", "echo 'part2' > /var/tmp/exports/project/sections/r08.md && echo 'appended' >> /var/tmp/exports/project/sections/r07.md")
+                co2 = await sb.exec_command(
+                    "Research08",
+                    "echo 'part2' > /var/tmp/exports/project/sections/r08.md "
+                    "&& echo 'appended' >> /var/tmp/exports/project/sections/r07.md "
+                    "&& python3 -c \"open('/var/tmp/exports/project/synthesis.md','a').write('v2\\n')\" "
+                    "&& python3 -c \"import os; open('/var/tmp/exports/project/.syn.tmp','w').write('v3\\n'); os.replace('/var/tmp/exports/project/.syn.tmp','/var/tmp/exports/project/synthesis.md')\"",
+                )
                 self.assertEqual(co2["exit_code"], 0, co2["stderr"])
+                # /var/tmp/exports remains sticky so an agent cannot remove /var/tmp/exports/project itself
+                rm_proj = await sb.exec_command("Research08", "mv /var/tmp/exports/project /var/tmp/exports/hijacked 2>/dev/null")
+                self.assertNotEqual(rm_proj["exit_code"], 0)
 
                 # 4d. Compiled binary executes cleanly inside /var/tmp/exports/project (no `noexec` exit 126!)
                 bin_test = await sb.exec_command("Research09", "printf '#!/bin/sh\\necho exec_ok\\n' > /var/tmp/exports/project/runme.sh && chmod +x /var/tmp/exports/project/runme.sh && /var/tmp/exports/project/runme.sh")
@@ -466,8 +515,12 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertNotIn("execd.py", ps_r1["stdout"])
                 self.assertNotIn("sleep 299", ps_r1["stdout"])  # Research11's background job must be invisible to Research01!
 
-                # 4j. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
-                sci = await sb.exec_command("Research11", "python3 -c 'import numpy as np; print(int((np.eye(8) @ np.ones(8)).sum()))' && echo '# Master' > /var/tmp/exports/project/INDEX.md")
+                # 4j. Full scientific stack executes cleanly under single-thread BLAS & headless Agg backend
+                sci = await sb.exec_command(
+                    "Research11",
+                    "python3 -c 'import numpy as np, scipy, sympy, networkx, mpmath, matplotlib.pyplot, pulp, z3, pysat; "
+                    "print(int((np.eye(8) @ np.ones(8)).sum()))' && echo '# Master' > /var/tmp/exports/project/INDEX.md",
+                )
                 self.assertEqual(sci["exit_code"], 0, sci["stderr"])
                 self.assertEqual(sci["stdout"].strip(), "8")
                 return dt_128
