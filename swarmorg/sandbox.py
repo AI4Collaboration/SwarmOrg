@@ -19,24 +19,13 @@ _APPARMOR_SEC_OPTS: list[str] | None = None
 
 
 def resolve_docker_image(configured: str) -> str:
-    """Resolve an available local Docker image (prefers swarmorg-sci:latest, falls back cleanly to swarmform-base or python:3.12-slim)."""
+    """Resolve an available local Docker image (prefers configured swarmorg-sci:latest, falls back cleanly to python:3.12-slim)."""
     cached = _IMAGE_ID_CACHE.get(configured)
     if cached is not None:
         return cached
     candidates = [configured]
-    if configured in ("swarmorg-sci:latest", "swarmform-base:latest"):
-        try:
-            out = subprocess.check_output(
-                ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
-                text=True, timeout=10,
-            )
-            for line in out.splitlines():
-                if line.startswith("swarmform-base:"):
-                    candidates.append(line.strip())
-                    break
-            candidates.append("python:3.12-slim")
-        except Exception:
-            pass
+    if configured == "swarmorg-sci:latest":
+        candidates.append("python:3.12-slim")
     for img in candidates:
         res = subprocess.run(
             ["docker", "image", "inspect", "--format", "{{.Id}}", img],

@@ -48,7 +48,7 @@ const slots = new Map();
 class SessionSlot {
 	constructor(slotId) {
 		this.slotId = slotId;
-		this.keyEnv = `SWARMHARM_POOL_KEY_${slotId.replace(/[^A-Za-z0-9_]/g, "_")}`;
+		this.keyEnv = `SWARMORG_POOL_KEY_${slotId.replace(/[^A-Za-z0-9_]/g, "_")}`;
 		this.waiters = new Map();
 		this.session = null;
 		this.config = null;

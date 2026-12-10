@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Generate pure-visual ICML two-column figures (exact 6.75 in vector PDF + 3x PNG) in Stargazer pastel-mosaic style with SwarmHarm robot heads."""
-from __future__ import annotations
+"""Generate pure-visual ICML two-column figures (exact 6.75 in vector PDF + 3x PNG) in borderless pastel-mosaic style."""
 
 import argparse
 import json
@@ -23,7 +22,7 @@ html, body {
   background: #ffffff;
   overflow: hidden;
 }
-/* Stargazer-style borderless soft pastel tile with solid colored header strip */
+/* Borderless soft pastel tile with solid colored header strip */
 .tile {
   position: relative;
   border-radius: 13px;
@@ -103,7 +102,7 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 1: Stargazer-Style RQ-Driven Overview of SwarmOrg
+# FIGURE 1: RQ-Driven Overview of SwarmOrg
 # Canvas: 1350 x 510 px  (ICML 6.75 x 2.55 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig1_html() -> tuple[int, int, str]:
@@ -159,7 +158,7 @@ def build_fig1_html() -> tuple[int, int, str]:
       <polygon points="164,42 176,42 168,51" fill="#FFFFFF"/>
       <text x="170" y="30" text-anchor="middle" font-size="11.6" font-weight="700" fill="#134E4A">“128 of us, same hard problem, no boss?!”</text>
 
-      <!-- Curious SwarmHarm robot crowd -->
+      <!-- Unassigned agent crowd -->
       {bot_svg("a-curious", 58, 96, 68, -6)}
       {bot_svg("b-curious", 118, 90, 68, 4)}
       {bot_svg("c-curious", 178, 98, 68, -4)}
@@ -218,7 +217,7 @@ def build_fig1_html() -> tuple[int, int, str]:
       <path d="M286 144 Q374 112 462 144" fill="none" stroke="#C4B5FD" stroke-width="2" stroke-dasharray="5 4"/>
       <path d="M188 150 Q286 184 374 150" fill="none" stroke="#6EE7B7" stroke-width="2" stroke-dasharray="5 4"/>
 
-      <!-- 5 Expressive SwarmHarm Robot Heads collaborating -->
+      <!-- Five autonomous agents collaborating -->
       {bot_svg("a-focused", 86, 134, 84, -4)}
       <rect x="52" y="178" width="68" height="22" rx="11" fill="#EFF6FF"/>
       <text x="86" y="193" text-anchor="middle" font-size="11" font-weight="700" fill="#1E40AF">R01</text>
@@ -293,7 +292,7 @@ def build_fig1_html() -> tuple[int, int, str]:
     </svg>
     """
 
-    # Right Column SVG: RQ Outcomes + Stargazer-style contrasting robot reactions!
+    # Right column: emergent outcomes and contrasting scaling reactions
     right_top_svg = f"""
     <svg width="100%" height="232" viewBox="0 0 400 232">
       <!-- 3 intuitive emergent archetypes preview -->
@@ -327,7 +326,7 @@ def build_fig1_html() -> tuple[int, int, str]:
     </svg>
     """
 
-    # Stargazer-inspired comic contrast panel at bottom-right!
+    # Contrasting scaling outcome reactions (bottom-right)
     right_bot_svg = f"""
     <svg width="100%" height="166" viewBox="0 0 400 166">
       <!-- Left joyful federated robot -->
@@ -383,7 +382,7 @@ def build_fig1_html() -> tuple[int, int, str]:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 2: Stargazer-Style RQ-Driven Real Sample Data Point (N=128)
+# FIGURE 2: RQ-Driven Real Sample Data Point (N=128)
 # Canvas: 1350 x 510 px  (ICML 6.75 x 2.55 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
@@ -614,7 +613,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 3: Stargazer-Style 2x2 Field Guide of 4 Emergent Modes at N=128
+# FIGURE 3: 2x2 Field Guide of Four Emergent Organizational Modes at N=128
 # Canvas: 1350 x 770 px  (ICML 6.75 x 3.85 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig3_html() -> tuple[int, int, str]:
@@ -899,7 +898,7 @@ def main() -> None:
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if not (out_dir / "assets/finding-agents.svg").is_file():
-        raise FileNotFoundError(f"Missing SwarmHarm robot sprite sheet at {out_dir / 'assets/finding-agents.svg'}")
+        raise FileNotFoundError(f"Missing agent sprite sheet at {out_dir / 'assets/finding-agents.svg'}")
 
     specs = [
         ("fig1_framework", build_fig1_html()),

@@ -1,4 +1,4 @@
-"""Hardened single shared async HTTP/2 keep-alive OpenRouter gateway: chunked + keep-alive local server, header-adaptive TPM pacing, 15x 429 retry."""
+"""Hardened shared async HTTP/2 keep-alive OpenAI-compatible gateway: auto-adapting parameters, header-adaptive TPM pacing, 20x retry."""
 import asyncio
 from collections import deque
 from copy import deepcopy

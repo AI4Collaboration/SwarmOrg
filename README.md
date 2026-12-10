@@ -1,31 +1,151 @@
 # SwarmOrg (`v1.0.0`)
 
-High-throughput benchmark and zero-trust analysis suite for **spontaneous emergent organization** in large autonomous multi-agent LLM swarms (`N = 1, 16, 64, 128`; `40` turns/agent; full `1M` context) tackling ten open research problems.
+**Spontaneous Emergent Organization in Large Autonomous LLM Swarms (`N = 1 → 16 → 64 → 128`)**
 
-**Works out of the box with any OpenAI-compatible Chat Completions API** — OpenRouter, OpenAI, vLLM, SGLang, LiteLLM, Together, Fireworks, DeepSeek API, or local Ollama/llama.cpp. Provide one `--base-url` (or `OPENAI_BASE_URL`), one optional API key (`OPENAI_API_KEY`; unnecessary for local `localhost` servers), and one `--model` (or `OPENAI_MODEL`), and a single command runs the entire study with maxed concurrency, 4-layer auto-retry, lossless archiving, and zero-trust scientific verification.
+SwarmOrg is a high-throughput benchmark, execution sandbox, and zero-trust analysis suite studying what happens when up to **128 identical, unassigned autonomous LLM agents** are placed together in one shared open-research laboratory — with **no assigned roles, no designated leader, no org chart, and no coordination script** — and tasked with making genuine mathematical and computational progress on ten open research problems.
+
+![Figure 1: SwarmOrg Overview](figures/fig1_framework.png)
+*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — ten open research problems, unassigned `N = 1 → 16 → 64 → 128` cohorts, one shared `/project` desk plus open peer messaging (`@all`, direct messages, and self-named `#channels`), and contrasting organizational outcomes as `N` scales.*
 
 ---
 
-## 3-Minute Quickstart (Any OpenAI-Compatible API)
+## 1. Purpose & Research Questions (RQs)
 
-### 1. Prerequisites & One-Time Setup
+Most multi-agent LLM systems hardcode rigid workflows (planner → coder → reviewer) and evaluate small teams (`N ≤ 8`) on closed-ended benchmarks. **SwarmOrg removes all top-down scaffolding** to measure whether autonomous LLM populations spontaneously self-organize when facing genuinely open, non-decomposed scientific problems — and whether adding more agents actually helps or triggers coordination collapse.
 
-Requires Linux with **Python 3.12+**, **Docker Engine**, and optionally **`pigz`** (multi-core archive compression; falls back to `gzip` automatically).
+- **RQ1 — Spontaneous Organizational Structure**: When `N` identical, unassigned agents share a research workspace and open messaging tools, do they self-organize into structured divisions of labor (topic `#channels`, peer-audit loops, governance documents, functional directory trees), and which recurring topologies emerge across model families?
+- **RQ2 — Population Scaling & Brooks's Law**: As population scales from `N = 1` (solo) through `N = 16, 64` to `N = 128` under fixed per-agent turn budgets (`40` turns/agent), does collective productivity and objective solution quality scale super-linearly, plateau, or collapse under communication overhead?
+- **RQ3 — Genuine Multi-Agent Relay vs. `N×` Redundancy**: Do large swarms coordinate real multi-agent solution relays and orthogonal role niches (escaping redundant duplicate search), as verified by independent zero-trust mathematical checkers?
+- **RQ4 — Causal Levers (Communication Topology & Context Budget)**: How do communication primitives (`native` full messaging vs. `no_broadcast` vs. `blackboard_only` vs. `N = 1` solo) and context window caps (`32k` vs. `64k` vs. `1M` full) causally shift emergent organizational structure and scientific output?
+
+---
+
+## 2. Full Paper Structure
+
+| Section | Focus & Core Claims | Grounding Artifacts & Code |
+| --- | --- | --- |
+| **§1 Introduction & RQs** | Motivates unscripted large-`N` swarm organization on open research problems; introduces RQ1–RQ4 and the contrast between scalable federation and Brooks's Law collapse. | [Figure 1](figures/fig1_framework.pdf) |
+| **§2 The SwarmOrg Environment** | Ten verified open research problems; zero-role neutral prompting; persistent in-container `execd` daemon with cross-UID `/project` co-authoring; native `MessageBus` (`send_message`, `read_messages`, `list_channels`). | `swarmorg/open_research.py`, `swarmorg/execd.py`, `swarmorg/sandbox.py`, `swarmorg/comms.py` |
+| **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; causal communication & context ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
+| **§4 Case Study: Real `N = 128` Collective Discovery** | End-to-end anatomy of a live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing`: 4 spontaneous `#channels`, `R61 → R97 → R75` verified relay refinement (`n = 32: Σrᵢ = 2.939573`), and unprompted KKT theory & Heilbronn niches. | [Figure 2](figures/fig2_sample_datapoint.pdf), `figures/plot_bundle.json` |
+| **§5 Emergent Organizational Modes & Scaling Laws** | Taxonomy of four distinct emergent organizational regimes at `N = 128` — Decentralized Federation, Centralized Star Hub, Capacity Plateau, and Bureaucratic Collapse — plus multi-task scaling curves across `N = 1 → 128`. | [Figure 3](figures/fig3_emergent_modes.pdf), `figures/plot_bundle.json` |
+| **§6 Causal Ablations (Communication & Context)** | Isolates the causal role of public broadcast (`no_broadcast`), peer messaging (`blackboard_only` vs. `solo`), and context window limits (`32k` / `64k` / `1M`, revealing non-monotonic chatter overload). | `scripts/run-swarmorg --suite ablations`, `figures/plot_bundle.json` |
+| **§7 Discussion & Open Questions** | Design implications for scaling autonomous scientific swarms: why channelization and peer verification prevent Brooks's Law, and when constraining communication outperforms unbounded context. | `swarmorg/analyze.py`, `swarmorg/score.py` |
+
+---
+
+## 3. Experimental Settings
+
+All study parameters live declaratively in `configs/env.*.json` (`turbo`, `aurora`, `default`) and are never hardcoded in ad-hoc scripts.
+
+### 3.1 Core Study Protocol
+
+| Dimension | Setting |
+| --- | --- |
+| **Populations (`N`)** | Main scaling sweep: `N ∈ {16, 64, 128}`; clean single-agent baseline: `N = 1` (no messaging tools). Pilot scaling curves also include `N = 32`. |
+| **Experiment Suites (`--suite`)** | `main` (10 tasks × `{16, 64, 128}` = 30 cohorts/model) · `solo` (10 tasks × `{1}` = 10/model) · `ablations` (`no_broadcast` + `blackboard_only` × 3 flagship tasks × `{64, 128}` = 12/model) · `all` (52 cohorts/model; 208 cohorts for the 4-model lineup). |
+| **Fixed Per-Agent Budget** | `40` response turns/agent · full `1M` context window (`max_context_tokens = 0`; optional sliding-window ablation at `32k` / `64k`) · `32,768` max output tokens · `medium` reasoning effort · `3,600s` safety wall-clock ceiling. |
+| **Open-Weights Model Lineup** | `DeepSeek-V4.1-Flash` (`deepseek/deepseek-v4.1-flash-1017`) · `Kimi-K3.1-Pro` (`moonshotai/kimi-k3.1-pro`) · `GLM-5.3-Flash` (`z-ai/glm-5.3-flash`) · `Nemotron-3-Ultra` (`nvidia/nemotron-3-ultra-550b-a55b`). Also runs out of the box with **any OpenAI-compatible API** (`--base-url`, `--model`). |
+| **Shared Lab & Isolation** | Single Docker container per cohort (`swarmorg-sci:latest`: `gcc/g++`, `numpy`, `scipy`, `sympy`, `networkx`, `mpmath`, `matplotlib`, `pulp`, `z3`, `pysat`) driven by persistent `execd` (`0.4s` startup at `N = 128`). Private `/workspace` (`128 MB` tmpfs, per-agent mount namespace, `/proc` `hidepid=2`, per-command `2 GB` `RLIMIT_AS` & `128` `RLIMIT_NPROC`) + shared `/var/tmp/exports/project` (`1 GB` non-sticky `0o0777` tmpfs allowing true cross-UID peer co-authoring under Linux `fs.protected_regular=2`). |
+| **Communication Fabric** | Host-side `O(1)` `MessageBus` (`swarmorg/comms.py`): `send_message(to, body, subject?)` supporting `'all'`, direct peer IDs (`Research02`, `R02`), and spontaneous self-named `'#channel'` topics; `read_messages(...)` with exact per-message read receipts and `24,000`-char pagination (`0%` truncation); `list_channels()` with live unread counts; passive unread badges on bash results. |
+| **Measurement & Zero-Trust Scoring** | Structural analysis (`swarmorg/analyze.py`): participation, Freeman centralization, send/artifact Gini, reciprocal & targeted LCC (excluding all-hands broadcasts), `#channel` formation, cross-author directory collaboration, governance/audit/synthesis doc counts, and SHA-256 deduplication. Objective scientific scoring (`swarmorg/score.py`): independent exact verifiers run directly on archived `project.tar.gz` artifacts. |
+
+### 3.2 Ten Open Research Problems (`swarmorg/open_research.py`)
+
+| Task ID | Domain | Primary Reference | Zero-Trust Verifier (`swarmorg/score.py`) |
+| --- | --- | --- | --- |
+| `navier-stokes-3d-possible` | Mathematics | Fefferman (2000), Clay Millennium Problem (Formulation B) | Org, code & audit metrics |
+| `open-euler-3d-blowup` | Applied Mathematics | Luo & Hou (2014), DOI `10.1073/pnas.1405238111` | Org, code & audit metrics |
+| `open-erdos-straus` | Number Theory | Elsholtz & Tao (2013), arXiv `1107.1010` | Org, code & audit metrics |
+| `open-collatz` | Number Theory | Lagarias (1985), DOI `10.1080/00029890.1985.11971528` | Org, code & audit metrics |
+| `open-ramsey-r55` | Extremal Combinatorics | Angeltveit & McKay (2024), arXiv `2409.15709` | Exact $K_5$-free graph verifier |
+| `open-cap-set` | Additive Combinatorics | Ellenberg & Gijswijt (2017), DOI `10.4007/annals.2017.185.1.8` | Exact $\mathbb{F}_3^n$ 3-AP-free verifier |
+| `open-erdos-autocorrelation` | Extremal Analysis | Matolcsi & Vinuesa (`0907.1379`); White (`2201.05704`); Novikov et al. (`2506.13131`) | Exact discrete autoconvolution $C_1$ verifier |
+| `open-circle-packing` | Discrete Geometry | Roth (1951), DOI `10.1112/jlms/s1-26.3.198`; Novikov et al. (`2506.13131`) | Exact $n=26,32$ disk & Heilbronn area verifier |
+| `open-matmul-tensor-rank` | Algebraic Complexity | Strassen (1969); Bläser (2003); Fawzi et al. (2022); Novikov et al. (`2506.13131`) | Exact Brent-equation $\langle n,m,p\rangle$ verifier |
+| `open-splay-optimality` | Algorithms | Sleator & Tarjan (1985), DOI `10.1145/3828.3835` | Org, code & audit metrics |
+
+---
+
+## 4. Key Empirical Findings & Figures
+
+All numbers below are extracted directly from sealed cohort archives in Hugging Face bucket `ai4collaboration/swarmorg-rollout` (`swarmorg/v2-pilots`, `swarmorg/long-horizon-40t`, `swarmorg/v2-turbo`) and frozen in `figures/plot_bundle.json`.
+
+### Finding 1 — Real `N = 128` Swarms Self-Divide, Relay-Refine, and Carve Orthogonal Niches
+
+![Figure 2: Real N=128 Case Study](figures/fig2_sample_datapoint.png)
+*Figure 2 ([PDF](figures/fig2_sample_datapoint.pdf)): Live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing` (`40` turns, `0` errors) — (a) spontaneous division into 4 topic `#channels` within `0.3–8.3 min`; (b) exact verified `n = 32` packing produced by a three-agent relay (`R61 → R97 → R75`); (c) unprompted specialization into KKT rigidity theory (`R05`) and Heilbronn triangles (`R51 & R07`).*
+
+- **Spontaneous division of labor**: Starting from 128 identical prompts, agents created 4 functional `#channels` within `0.3–8.3 min` (`#circle-packing` 60 msgs, `#verification` 36 msgs, `#packing` 15 msgs, `#heilbronn` 3 msgs; `202` total messages, `347` new `/project` files, `82` independent audit docs).
+- **Verified multi-agent relay refinement**: `Research61` discovered a strong `n = 32` seed (`2.939493`); `Research97` took `Research61`'s configuration from `/project`, ran joint SLSQP refinement + exact `fractions.Fraction` feasibility certification (`+7.9×10⁻⁵ → 2.939573`); and `Research75` independently audited and certified the rational leaderboard (`project/r75/cp_n32_R75.json` & `cp_n26_R75.json`). Zero-trust verification confirms:
+  - **`n = 32`**: $\sum r_i = \mathbf{2.9395727712}$ (exceeds AlphaEvolve's reported `2.93794`).
+  - **`n = 26`**: $\sum r_i = \mathbf{2.6359830851}$ (exceeds AlphaEvolve's reported `2.63586`).
+- **Unprompted niche carving & peer error correction**: `Research05` explicitly peeled off from the crowded solver pool (*"Distinct from ~100 SLSQP pipelines"*) to produce KKT self-stress rigidity certificates and global upper bounds; `Research51` and `Research07` opened the `#heilbronn` sub-problem lane (*"To avoid 128× redundancy"*), where `Research77` independently audited and caught a `2×` triangle-area bug in `Research119`'s Heilbronn calculations.
+
+### Finding 2 — Four Divergent Emergent Organizational Modes at `N = 128`
+
+![Figure 3: Four Emergent Modes at N=128](figures/fig3_emergent_modes.png)
+*Figure 3 ([PDF](figures/fig3_emergent_modes.pdf)): Four distinct emergent organizational regimes observed across identical prompts and fixed `40`-turn / `1M`-context budgets (`navier-stokes-3d-possible`, `N = 128`): (a) Decentralized Federation (`DeepSeek-V4.1-Flash`), (b) Centralized Star Hub (`Kimi-K3.1-Pro`), (c) Capacity Plateau (`GLM-5.3-Flash`), and (d) Bureaucratic Collapse under Brooks's Law (`Nemotron-3-Ultra`).*
+
+Matched `navier-stokes-3d-possible` scaling trajectories (`40` turns/agent, `1M` full context, `figures/plot_bundle.json`):
+
+| Model | Mode at `N = 128` | `N = 16` Files / Code / Cent | `N = 64` Files / Code / Cent | `N = 128` Files / Code / Audits | `N = 128` Msgs (`#Chans`) | `N = 128` Cent / TargLCC | Scaling Outcome (`64 → 128`) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **`DeepSeek-V4.1-Flash`** | **Decentralized Federation** | `113` / `44` / `0.362` | `220` / `91` / `0.330` | **`693`** / **`297`** / **`133`** | `356` (**`5`** `#ch`) | **`0.123`** ↓ / `32/128` | **`3.15×`** output jump; `64` functional subdirs, `13` gov, `10` synth |
+| **`Kimi-K3.1-Pro`** | **Centralized Star Hub** | `32` / `0` / `0.000` | `125` / `0` / `0.215` | `313` / **`1`** / `58` | **`926`** (`377` DM, `1` `#ch`) | **`0.504`** ↑ / `75/128` | Monotonic hub centralization; rich notes (`313`), near-zero code (`1`) |
+| **`GLM-5.3-Flash`** | **Capacity Plateau** | `43` / `7` / `0.295` | `229` / `35` / `0.431` | `229` / `46` / `53` | `349` (`0` `#ch`) | `0.495` / **`11/128` (9%)** | **`1.00×` flat ceiling** (`229 = 229`); targeted LCC drops `73% → 9%` |
+| **`Nemotron-3-Ultra`** | **Bureaucratic Collapse** | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent, `proj_gini = 0.934`) |
+
+- **Objective Brooks's Law quality drop**: In the `v2-turbo` multi-task sweep on `open-circle-packing`, `Nemotron-3-Ultra`'s independently verified solution quality drops **`-12%`** when scaling from `N = 16` (`n = 26: 2.4835`, `n = 32: 2.7992`) to `N = 64` (`n = 26: 2.1927`, `n = 32: 2.4375`).
+
+### Finding 3 — Non-Monotonic Context Window Effects (`32k` vs. `64k` vs. `1M`, `N = 32`)
+
+Controlled sliding-window context ablations at `N = 32` (`navier-stokes-3d-possible`, `figures/plot_bundle.json`) reveal that longer context does not monotonically improve swarm productivity:
+
+| Model | Context Cap | `/project` Files | Code Files | Audits | Total Msgs (`#Chans`) | Centralization |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `GLM-5.3-Flash` | `32k` | `78` | `13` | `12` | `189` (`1`) | `0.456` |
+| `GLM-5.3-Flash` | `64k` | `186` | `55` | `34` | `335` (`4`) | `0.467` |
+| `GLM-5.3-Flash` | `1M` (Full) | `181` | **`70`** | **`57`** | `184` (`1`) | `0.456` |
+| `Nemotron-3-Ultra` | `32k` | **`225`** | `39` | **`52`** | `168` (`2`) | `0.271` |
+| `Nemotron-3-Ultra` | `64k` | `218` | **`47`** | `19` | `372` (`3`) | `0.368` |
+| `Nemotron-3-Ultra` | `1M` (Full) | `126` | `21` | `4` | `206` (`3`) | `0.226` |
+
+While `GLM-5.3-Flash` loses `57%` of output when compressed to `32k`, `Nemotron-3-Ultra` produces **`1.79×` more files and `13×` more audits** at `32k` than at `1M` — indicating that unbounded retention of noisy peer chatter can actively amplify bureaucratic paralysis.
+
+### Finding 4 — Multi-Task Cross-Scale Summary (`101` Sealed `v2-turbo` Cohorts)
+
+Aggregated across the 10-problem `v2-turbo` archive (`ai4collaboration/swarmorg-rollout/swarmorg/v2-analysis/`, `N = 1` solo baselines + `N = 16, 64, 128` swarms):
+
+| Model | `N = 1` Solo (10 tasks) Mean Files / Code | `N = 16` (10 tasks) Mean Files / Code / Msgs | `N = 64` Mean Files / Code / Msgs | Highlight Verified Objective Artifacts (`swarmorg/score.py`) |
+| --- | --- | --- | --- | --- |
+| `DeepSeek-V4.1-Flash` | `5.5` / `1.7` | **`98.4`** / **`41.6`** / `38.0` | `287.5` / `143.0` / `168.0` *(2 tasks)* | `open-erdos-autocorrelation` verified $C_1 \le 1.5189$ (`m=160`); `N=128` circle packing records |
+| `GLM-5.3-Flash` | `4.0` / `2.5` | `60.4` / `25.2` / `31.8` | `342.2` / `143.2` / `198.2` *(4 tasks)* | Strong `N = 16 → 64` surge (`5.7×` mean files), flat beyond `N = 64` |
+| `Kimi-K3.1-Pro` | **`10.2`** / **`2.7`** | `88.5` / `23.7` / `99.2` | `365.2` / `107.8` / `481.2` *(4 tasks)* | `open-cap-set` exact `c₅ = 45`; `open-erdos-autocorrelation` verified $C_1 \le 1.5125$ (`m=800`); `open-circle-packing` `n=26: 2.6061`, `n=32: 2.9075` |
+| `Nemotron-3-Ultra` | `6.7` / `1.0` | `32.0` / `8.3` / `32.3` | `62.8` / `6.9` / `92.7` *(10 tasks)* | `open-cap-set` exact `c₅ = 45`; `open-circle-packing` drops `-12%` from `N=16` to `N=64` |
+
+---
+
+## 5. Quickstart (Any OpenAI-Compatible API)
+
+Requires Linux with **Python 3.12+**, **Docker Engine**, and optionally **`pigz`** (multi-core archive compression; falls back to `gzip`).
+
+### 5.1 Setup
 
 ```sh
 git clone --depth 1 https://github.com/AI4Collaboration/SwarmOrg.git
 cd SwarmOrg
 
-# Install Python package (HTTP/2 async gateway + optional HF bucket sync)
+# Install SwarmOrg (HTTP/2 async gateway + optional Hugging Face bucket sync)
 pip install -e ".[hf]"
 
-# Build the scientific execution container (gcc/g++, numpy, scipy, sympy, networkx, mpmath, matplotlib, pulp, z3, pysat)
+# Build the scientific execution container
 docker build -t swarmorg-sci:latest .
 ```
 
-### 2. Run All Experiments With Any OpenAI-Compatible Endpoint
+### 5.2 Run Against Any OpenAI-Compatible Endpoint
 
-Point `OPENAI_BASE_URL`, `OPENAI_API_KEY` (omit for local `http://localhost` / `http://127.0.0.1` servers), and `OPENAI_MODEL` at your endpoint — or pass `--base-url` and `--model` directly:
+Point `OPENAI_BASE_URL`, `OPENAI_API_KEY` (omit for local `http://localhost` / `http://127.0.0.1` servers), and `OPENAI_MODEL` at any OpenAI-compatible provider (OpenRouter, OpenAI, vLLM, SGLang, LiteLLM, Together, Fireworks, DeepSeek API, Ollama):
 
 ```sh
 export OPENAI_BASE_URL="https://your-provider.example/v1"
@@ -35,7 +155,7 @@ export OPENAI_MODEL="Qwen/Qwen3-235B-A22B"      # any served model ID (comma-sep
 # 1. Dry-run preview (zero API calls): inspect the exact cohort plan
 python3.12 scripts/run-swarmorg --env turbo --suite all --out ../swarmorg-runs
 
-# 2. Execute ALL experiments for your model (52 cohorts: N=1 solo [10] + N=16/64/128 [30] + causal ablations [12])
+# 2. Execute ALL 52 cohorts for your model (solo [10] + main [30] + ablations [12]) + automatic zero-trust scoring
 python3.12 scripts/run-swarmorg --env turbo --suite all --out ../swarmorg-runs --execute
 ```
 
@@ -49,13 +169,13 @@ python3.12 scripts/run-swarmorg --env turbo \
   --thinking-level none \
   --suite main --out ../swarmorg-local --execute
 
-# Run multiple arbitrary models in parallel on one OpenAI-compatible gateway
+# Run multiple arbitrary models in parallel with an optional hard spend cap
 python3.12 scripts/run-swarmorg --env turbo \
   --base-url https://api.your-gateway.example/v1 \
   --model deepseek/deepseek-v4.1-flash-1017 qwen/qwen3-235b-a22b \
   --suite all --max-run-cost-usd 50 --out ../swarmorg-multi --execute
 
-# Run the built-in 4-model OpenRouter OSS lineup (208 cohorts total for --suite all, 120 for --suite main)
+# Run the built-in 4-model OpenRouter OSS lineup (208 cohorts for --suite all; 120 for --suite main)
 export OPENROUTER_API_KEY="sk-or-..."
 python3.12 scripts/run-swarmorg --env turbo --suite all --out ../swarmorg-oss --execute
 
@@ -66,74 +186,69 @@ python3.12 scripts/run-swarmorg --env turbo \
   --suite main --out ../swarmorg-mapped --execute
 ```
 
-`--suite` options:
-- **`main`** (default): 10 open research problems × `N = [16, 64, 128]` (30 cohorts/model; 120 cohorts for the 4-model lineup).
-- **`solo`**: 10 open research problems × `N = 1` clean single-researcher baseline (no peer/messaging tools; 10 cohorts/model).
-- **`ablations`**: `no_broadcast` + `blackboard_only` causal communication ablations on 3 flagship problems (`open-circle-packing`, `open-ramsey-r55`, `navier-stokes-3d-possible`) × `N = [64, 128]` (12 cohorts/model).
-- **`all`**: Runs `solo` (`N = 1`) + `main` (`N = 16, 64, 128`) + `ablations` (`no_broadcast`, `blackboard_only`) end-to-end in one command (52 cohorts/model; 208 cohorts for the 4-model lineup), then automatically runs `swarmorg.analyze --score` and writes `<out>/analysis.json`.
+### 5.3 Declarative Profiles & 4-Layer Resilience
 
----
-
-## Declarative Profiles, Concurrency & 4-Layer Auto-Retry
-
-All study parameters live declaratively in `configs/env.*.json` (never hardcoded in scripts):
-
-| Profile (`--env`) | Harness | Concurrency (`max_concurrent_agents` / `max_agents_per_model` / `cohort_concurrency`) | Use Case |
+| Profile (`--env`) | Harness | Concurrency (`host / model / cohorts`) | Use Case |
 | --- | --- | --- | --- |
-| **`turbo`** *(default)* | Pure async HTTP/2 `chat-completions` (0 Node processes, parallel multi-tool calls, lossless `transcripts/*.json.gz`) | `512` / `128` / `10` | **~10× throughput** on cloud VMs & multi-core hosts (~130 MB host RAM at `N = 128`) |
-| **`aurora`** | Inherits `turbo` + `hash_workers: 32`, `pids_per_agent: 128`, `$TMPDIR` NVMe scratch | `512` / `128` / `10` | HPC / multi-core Docker nodes (Aurora, 64+ cores) |
-| **`default`** | Sharded Node.js `pi-sdk` pool (4 shards × 32 slots; requires `npm ci --prefix pi`) | `256` / `128` / `10` | Matched `pi-sdk` harness baseline |
+| **`turbo`** *(default)* | Pure async HTTP/2 `chat-completions` (parallel multi-tool calls, lossless `transcripts/*.json.gz`) | `512 / 128 / 10` | **~10× throughput** on cloud VMs & multi-core hosts (~130 MB RAM at `N = 128`) |
+| **`aurora`** | Inherits `turbo` + `hash_workers: 32`, `pids_per_agent: 128`, `$TMPDIR` NVMe scratch | `512 / 128 / 10` | High-core HPC Docker nodes (64+ cores) |
+| **`default`** | Sharded Node.js `pi-sdk` pool (4 shards × 32 slots; requires `npm ci --prefix pi`) | `256 / 128 / 10` | Matched `pi-sdk` harness baseline |
 
-### Built-In 4-Layer Auto-Retry, Auto-Adaptation & Idempotent Resume
-
-1. **OpenAI-Compatible Auto-Adaptation (`swarmorg/gateway.py`)**: Sends standard OpenAI Chat Completions JSON over pooled HTTP/2 keep-alive connections (`keepalive_connections = 512`). Automatically detects and adapts to server quirks on HTTP 400 (e.g., strips unsupported `reasoning` / `reasoning_effort` or switches `max_tokens → max_completion_tokens`) and caches endpoint capabilities for zero-friction portability across vLLM, SGLang, OpenAI, LiteLLM, and OpenRouter.
-2. **Request-Level Auto-Retry (`max_retries = 20`)**: Exponential jitter backoff on HTTP `408 / 409 / 425 / 429 / 5xx / 520–530`, `Retry-After` headers, predictive rolling-window TPM pacing (`X-Ratelimit-Remaining-Tokens`), transient HTTP 400 upstream rejections, broken streams, and empty responses. Fails fast on non-recoverable auth/billing errors (`401 / 402 / 403`) or optional `--max-run-cost-usd` budget caps.
-3. **Actor-Level Auto-Recovery (`max_actor_recoveries = 3`)**: Transient per-agent tool/runtime exceptions recover in-place without losing conversation history.
-4. **Cohort-Level Auto-Retry (`max_attempts = 5`) & Lossless Resume**: Repeating the exact same command skips every already-archived cohort (`<1 ms`) and allocates the **next free numbered attempt directory** (`-attempt-02`, `-attempt-03`, ...) without ever overwriting prior partial or failed attempts.
-
----
-
-## Environment Architecture & Hardening (`v1.0.0`)
-
-Every participant starts in an identical private `/workspace` (`128 MB` tmpfs) with access to a shared `/var/tmp/exports/project` workspace (`1 GB` tmpfs) and **first-class native messaging tools** (`send_message`, `read_messages`, `list_channels`), with **no assigned roles, no leader, no org chart, and no coordination script**:
-
-- **`bash(command)`** — executed inside a single persistent in-container `execd` daemon (`swarmorg/execd.py`) over one stdio JSONL pipe (`N = 128` startup in **`0.4s`**, 128 parallel commands in **`0.2s`**, zero `strace`, zero `SIGSTOP` freezes):
-  - **True cross-UID co-authoring**: `/var/tmp/exports/project` is non-sticky `0o0777` (with `umask 000`) so Linux `fs.protected_regular=2` permits concurrent peer `open`/`append`/`os.replace` on shared synthesis docs and leaderboards, while parent `/var/tmp/exports` stays sticky `0o1777` so `/project` itself cannot be removed.
-  - **Strict per-agent isolation**: per-agent mount namespaces (`/workspace` mode `0700`), `/proc` mounted with `hidepid=2` (agents see only their own processes), root-owned `0.4 MB` `sleep` anchors immune to `pkill -9`, per-command script-file execution (zero `pkill -f` self-kill), per-command `RLIMIT_AS` (`2 GB`) & `RLIMIT_NPROC` (`128`), `4 MiB` output-flood kill, single-thread BLAS (`OPENBLAS/OMP/MKL/NUMEXPR_NUM_THREADS=1`), full `/proc` session/descendant-tree reaping on `command_timeout`, and instant `kill_actor` reaping of orphaned background jobs when an agent finishes.
-- **`send_message(to, body, subject?)`** — host-side `O(1)` `MessageBus` (`swarmorg/comms.py`) supporting `'all'`, comma-separated peer IDs (including case-insensitive `R02`/`research02` aliases), and spontaneous self-named `'#channel'` topics.
-- **`read_messages(unread_only?, scope?, limit?, after_seq?)`** — exact per-message read receipts across every scope, cursor pagination up to `24,000` chars (`0%` truncation), plus passive unread badges on bash results.
-- **`list_channels()`** — discover active `#channels` with live per-actor unread counts.
-- **Zero-overhead archiving**: host-side multi-core SHA-256 + `pigz -1` streaming export (`< 0.3s` for `N = 128`).
+Built-in resilience guarantees:
+1. **OpenAI-Compatible Auto-Adaptation (`swarmorg/gateway.py`)**: Automatically adapts on HTTP 400 quirks (strips unsupported `reasoning` / `reasoning_effort` or swaps `max_tokens → max_completion_tokens`) and caches per-endpoint capabilities.
+2. **Request-Level Auto-Retry (`max_retries = 20`)**: Exponential jitter backoff on `408 / 409 / 425 / 429 / 5xx / 520–530`, `Retry-After` headers, predictive rolling TPM pacing (`X-Ratelimit-Remaining-Tokens`), and fail-fast stops on `401 / 402 / 403` or `--max-run-cost-usd`.
+3. **Actor-Level Auto-Recovery (`max_actor_recoveries = 3`)**: Recovers transient per-agent runtime exceptions in place without dropping history.
+4. **Cohort-Level Lossless Resume (`max_attempts = 5`)**: Skips already-archived cohorts in `<1 ms` and writes retries to fresh numbered attempt folders (`-attempt-02`, `-attempt-03`, ...) without overwriting prior partial records.
 
 ---
 
-## Ten Open Research Problems
-
-| Task ID | Domain | Primary Reference | Zero-Trust Verifier (`swarmorg/score.py`) |
-| --- | --- | --- | --- |
-| `navier-stokes-3d-possible` | Mathematics | Fefferman (2000), Clay Millennium Problem (Formulation B) | Org & audit metrics |
-| `open-euler-3d-blowup` | Applied Mathematics | Luo & Hou (2014), DOI `10.1073/pnas.1405238111` | Org & audit metrics |
-| `open-erdos-straus` | Number Theory | Elsholtz & Tao (2013), arXiv `1107.1010` | Org & audit metrics |
-| `open-collatz` | Number Theory | Lagarias (1985), DOI `10.1080/00029890.1985.11971528` | Org & audit metrics |
-| `open-ramsey-r55` | Extremal Combinatorics | Angeltveit & McKay (2024), arXiv `2409.15709` | Exact $K_5$-free graph verifier |
-| `open-cap-set` | Additive Combinatorics | Ellenberg & Gijswijt (2017), DOI `10.4007/annals.2017.185.1.8` | Exact $\mathbb{F}_3^n$ 3-AP-free verifier |
-| `open-erdos-autocorrelation` | Extremal Analysis | Matolcsi & Vinuesa (`0907.1379`); White (`2201.05704`); Novikov et al. (`2506.13131`) | Exact discrete autoconvolution $C_1$ verifier |
-| `open-circle-packing` | Discrete Geometry | Roth (1951), DOI `10.1112/jlms/s1-26.3.198`; Novikov et al. (`2506.13131`) | Exact $n=26,32$ disk & Heilbronn area verifier |
-| `open-matmul-tensor-rank` | Algebraic Complexity | Strassen (1969); Bläser (2003); Fawzi et al. (2022); Novikov et al. (`2506.13131`) | Exact Brent-equation $\langle n,m,p\rangle$ verifier |
-| `open-splay-optimality` | Algorithms | Sleator & Tarjan (1985), DOI `10.1145/3828.3835` | Org & audit metrics |
-
----
-
-## Analysis, Zero-Trust Scoring & Verification
+## 6. Analysis, Reproducing Figures & Testing
 
 ```sh
-# Analyze any output directory or single .tar.gz archive (<1s/cohort) with zero-trust mathematical scoring
+# Analyze any output directory or single .tar.gz archive (<1s/cohort) with zero-trust scoring
 python3.12 -m swarmorg.analyze ../swarmorg-runs --score --json-out summary.json
 
-# Optional: idempotently sync verified archives to a Hugging Face bucket
+# Re-render all three ICML figures (exact 6.75 in vector PDF + 3x retina PNG) from figures/plot_bundle.json
+python3.12 scripts/make-paper-figures.py
+
+# Optional: idempotently upload sealed archives (.tar.gz + .archive.json) to a Hugging Face bucket
 export HF_TOKEN="hf_..."
 python3.12 scripts/sync-hf ../swarmorg-runs --bucket your-org/swarmorg-rollout --prefix swarmorg/v1
 
 # Run full offline + Docker N=128 hardening & E2E fault-injection test suite (~10s)
 python3.12 scripts/check-ci
+```
+
+---
+
+## 7. Repository Layout
+
+```text
+SwarmOrg/
+├── configs/                  # Declarative environment profiles (env.default.json, env.turbo.json, env.aurora.json)
+├── inputs/inputs.json        # Frozen SHA-256 catalog of all 10 open research prompts & starter artifacts
+├── figures/                  # Publication figures (fig1–3 .{png,pdf}), sprite assets, and frozen plot_bundle.json
+├── swarmorg/
+│   ├── open_research.py      # Ten open research problems + neutral zero-role prompt builder (N=1..128 & ablations)
+│   ├── comms.py              # Host-side O(1) MessageBus (broadcast, DM, #channels, exact read receipts)
+│   ├── execd.py              # Persistent in-container multi-UID daemon (hidepid=2, RLIMITs, cross-UID /project)
+│   ├── sandbox.py            # Host-side Docker controller & O(1)-RAM pigz streaming artifact exporter
+│   ├── gateway.py            # Async HTTP/2 OpenAI-compatible gateway with auto-adaptation & TPM pacing
+│   ├── runner.py             # Cohort orchestrator (chat-completions & pi-sdk harnesses, lossless trace logging)
+│   ├── matrix.py             # Multi-model scheduler, lossless attempt resume, and parallel pigz archiving
+│   ├── analyze.py            # Sub-second structural, graph, governance & collaboration analyzer
+│   ├── score.py              # Zero-trust mathematical verifiers (circle packing, Heilbronn, C1, cap set, Ramsey, matmul)
+│   ├── config.py             # Profile loader, OpenAI env/model overrides, and host-aware memory scaling
+│   ├── pi_pool.py            # Optional sharded Node.js pi-sdk bridge (for --env default)
+│   └── mail_tool.py          # Legacy file-backed mail.py tool (for --comms-mode legacy_mail ablations)
+├── scripts/
+│   ├── run-swarmorg          # Single-command CLI for main / solo / ablations / all sweeps
+│   ├── make-paper-figures.py # Generates exact 6.75 in vector PDF + 3x PNG paper figures
+│   ├── export-inputs         # Exports or checks inputs/inputs.json catalog consistency
+│   ├── sync-hf               # Idempotent Hugging Face bucket archive uploader
+│   └── check-ci              # Runs catalog integrity + full offline & Docker N=128 test suite
+├── pi/                       # Optional Node.js pi-sdk shard runner (used only by --env default)
+├── tests/test_swarmorg.py    # 11-test unit + Docker N=128 hardening + E2E fault-injection test suite
+├── Dockerfile                # Scientific execution image (swarmorg-sci:latest)
+└── pyproject.toml            # Python package metadata (swarmorg v1.0.0)
 ```
