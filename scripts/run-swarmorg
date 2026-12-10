@@ -17,7 +17,7 @@ from swarmorg.open_research import TASKS
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--env", default="default", help="Declarative env profile name (default, aurora) or JSON path")
+    ap.add_argument("--env", default="default", help="Declarative env profile name (default, turbo, aurora) or JSON path")
     ap.add_argument("--models", nargs="+", default=None, help="Model aliases from env JSON (default: env default_models)")
     ap.add_argument("--tasks", nargs="+", choices=TASKS, default=None, help="Open research tasks (default: all 10)")
     ap.add_argument("--populations", nargs="+", type=int, default=None, help="Populations N (default: env populations)")
@@ -27,6 +27,7 @@ def main() -> int:
     ap.add_argument("--comms-mode", choices=("native", "no_broadcast", "blackboard_only", "legacy_mail"), default=None, help="Communication mode / ablation")
     ap.add_argument("--harness", choices=("pi-sdk", "chat-completions"), default=None, help="Override agent harness")
     ap.add_argument("--max-concurrent-agents", type=int, default=None, help="Override host-wide active agent cap")
+    ap.add_argument("--max-agents-per-model", type=int, default=None, help="Override per-model active agent budget")
     ap.add_argument("--cohort-concurrency", type=int, default=None, help="Override per-model parallel cohort cap")
     ap.add_argument("--oss-only", action="store_true", default=None, help="Enforce free OSS models only")
     ap.add_argument("--allow-paid", action="store_true", help="Explicitly disable oss_only guard")
@@ -48,6 +49,8 @@ def main() -> int:
         env_cfg["harness"] = args.harness
     if args.max_concurrent_agents is not None:
         env_cfg["scheduler"]["max_concurrent_agents"] = args.max_concurrent_agents
+    if args.max_agents_per_model is not None:
+        env_cfg["scheduler"]["max_agents_per_model"] = args.max_agents_per_model
     if args.cohort_concurrency is not None:
         env_cfg["scheduler"]["cohort_concurrency"] = args.cohort_concurrency
 

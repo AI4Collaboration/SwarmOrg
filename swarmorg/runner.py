@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from swarmorg.comms import MessageBus, native_comms_tools
-from swarmorg.gateway import ContextLengthError, FatalProviderError, SharedGateway
+from swarmorg.gateway import ContextLengthError, FatalProviderError, SharedGateway, _prune_messages_to_budget
 from swarmorg.open_research import build_cohort_inputs
 from swarmorg.pi_pool import PiSessionPool
 from swarmorg.sandbox import SwarmOrgSandbox, sweep_dead_containers
@@ -18,15 +18,15 @@ BASH_TOOL = {
     "description": "Execute a bash command inside your private /workspace (with access to shared /var/tmp/exports/project).",
     "parameters": {
         "type": "object",
-        "properties": {"command": {"type": "string", "description": "Shell command to run in bash -lc"}},
+        "properties": {"command": {"type": "string", "description": "Shell command to run in bash"}},
         "required": ["command"],
     },
 }
 
-MAX_TOOL_OUTPUT_CHARS = 12_000
+DEFAULT_MAX_TOOL_OUTPUT_CHARS = 24_000
 
 
-def _bound_text(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
+def _bound_text(text: str, limit: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS) -> str:
     if len(text) <= limit:
         return text
     marker = "\n[... truncated for provider context ...]\n"
@@ -65,6 +65,7 @@ async def run_cohort(
     out_dir: Path,
     cohort_seconds: int | None = None,
     harness: str | None = None,
+    shared_gateway: SharedGateway | None = None,
 ) -> dict[str, Any]:
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
@@ -72,6 +73,8 @@ async def run_cohort(
     max_turns = int(env_cfg.get("max_turns_per_agent", 0) or 0)
     chosen_harness = harness or env_cfg.get("harness", "pi-sdk")
     cmd_timeout = float(env_cfg.get("command_timeout_seconds", 30))
+    max_tool_chars = int(env_cfg.get("max_tool_output_chars", DEFAULT_MAX_TOOL_OUTPUT_CHARS))
+    max_ctx_toks = int(env_cfg.get("max_context_tokens", 0) or 0)
     max_recoveries = int(env_cfg.get("max_actor_recoveries", 2))
     max_fail_frac = float(env_cfg.get("max_failed_actors_fraction", 0.0))
 
@@ -80,7 +83,7 @@ async def run_cohort(
     allow_broadcast = bool(comms_cfg.get("allow_broadcast", True)) and comms_mode != "no_broadcast"
     allow_channels = bool(comms_cfg.get("allow_channels", True))
     unread_badge = bool(comms_cfg.get("unread_badge", True)) and comms_mode in ("native", "no_broadcast")
-    max_read_chars = int(comms_cfg.get("max_read_chars", 10_000))
+    max_read_chars = int(comms_cfg.get("max_read_chars", 24_000))
 
     await asyncio.to_thread(sweep_dead_containers)
     inputs = build_cohort_inputs(task_id, population, comms_mode=comms_mode)
@@ -99,7 +102,9 @@ async def run_cohort(
 
     sandbox = SwarmOrgSandbox(inputs, env_cfg)
     gw_cfg = env_cfg["gateway"]
-    gateway = SharedGateway(
+    cohort_tag = out_dir.name
+    owns_gateway = shared_gateway is None
+    gateway = shared_gateway or SharedGateway(
         api_base=env_cfg["api_base"],
         api_key=api_key,
         model_id=model_cfg["model_id"],
@@ -112,9 +117,10 @@ async def run_cohort(
         http2=bool(gw_cfg.get("http2", True)),
         adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
         context_window=int(env_cfg.get("context_window", 1_000_000)),
-        max_context_tokens=int(env_cfg.get("max_context_tokens", 0) or 0),
+        max_context_tokens=max_ctx_toks,
         log_dir=out_dir / "transport",
     )
+    gateway.register_cohort(cohort_tag, out_dir / "transport")
     pi_pool: PiSessionPool | None = None
     traces: dict[str, ActorTrace] = {}
     usage: dict[str, dict[str, int]] = {a: {"responses": 0, "tools": 0, "tokens": 0} for a in inputs["actors"]}
@@ -199,8 +205,8 @@ async def run_cohort(
             })
             payload: dict[str, Any] = {
                 "exit_code": ec,
-                "stdout": _bound_text(res.get("stdout", "")),
-                "stderr": _bound_text(err_out),
+                "stdout": _bound_text(res.get("stdout", ""), max_tool_chars),
+                "stderr": _bound_text(err_out, max_tool_chars),
                 "output_truncated": bool(res.get("output_truncated")),
             }
             if unread_badge and bus is not None:
@@ -221,7 +227,7 @@ async def run_cohort(
         if bus is not None and tool_name == "read_messages":
             unread_only = bool(parsed_args.get("unread_only", True)) if isinstance(parsed_args, dict) else True
             scope = str(parsed_args.get("scope", "all")) if isinstance(parsed_args, dict) else "all"
-            limit = int(parsed_args.get("limit", 20)) if isinstance(parsed_args, dict) and parsed_args.get("limit") is not None else 20
+            limit = int(parsed_args.get("limit", 30)) if isinstance(parsed_args, dict) and parsed_args.get("limit") is not None else 30
             after_seq = parsed_args.get("after_seq") if isinstance(parsed_args, dict) else None
             traces[actor].write({"s": s_now, "kind": "tool_start", "tool": "read_messages", "call_id": call_id, "scope": scope, "unread_only": unread_only})
             res = bus.read_messages(actor, unread_only=unread_only, scope=scope, limit=limit, after_seq=after_seq)
@@ -258,7 +264,7 @@ async def run_cohort(
                 "tokens": tot_tok,
                 "avg_tpm": round(tot_tok / (elapsed / 60.0)),
                 "messages": bus.total_messages if bus else 0,
-                "gateway": gateway.stats,
+                "gateway": gateway.cohort_stats(cohort_tag),
                 "errors": len(errors),
             }, indent=2) + "\n")
             tmp.replace(status_path)
@@ -278,7 +284,7 @@ async def run_cohort(
                     actor=actor,
                     folder=out_dir / "native" / (actor if recovery == 0 else f"{actor}-r{recovery}"),
                     model=model_cfg["model_id"],
-                    api_base=gateway.actor_api_base(actor),
+                    api_base=gateway.actor_api_base(actor, cohort_tag=cohort_tag),
                     api_key=gateway.token,
                     thinking_level=env_cfg.get("thinking_level", "medium"),
                     max_output_tokens=int(env_cfg.get("max_output_tokens", 16384)),
@@ -291,6 +297,7 @@ async def run_cohort(
                 seen_fps: set[str] = set()
                 idle_streak = 0
                 turn_had_novel = False
+                pending_turn_calls = 0
                 try:
                     while _active():
                         try:
@@ -308,16 +315,23 @@ async def run_cohort(
                             resp = (msg.get("event") or {}).get("response") or {}
                             if resp.get("status") == "failed":
                                 raise RuntimeError(str(resp.get("error")))
+                            pending_turn_calls = 0
                             for item in resp.get("output") or []:
                                 if item.get("type") == "function_call":
                                     calls[item["call_id"]] = item
+                                    pending_turn_calls += 1
                             u = resp.get("usage") or {}
                             tok = int(u.get("total_tokens") or (int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)))
                             usage[actor]["responses"] += 1
                             usage[actor]["tokens"] += tok
                             traces[actor].write({"s": s_now, "kind": "response", "tokens": tok})
+                            if max_turns and usage[actor]["responses"] >= max_turns and pending_turn_calls == 0:
+                                finished[actor] = "turn_limit"
+                                traces[actor].write({"s": s_now, "kind": "turn_limit", "responses": usage[actor]["responses"]})
+                                return
                         elif kind == "tool_call":
                             usage[actor]["tools"] += 1
+                            pending_turn_calls = max(0, pending_turn_calls - 1)
                             call_id = str(msg["call_id"]).split("|")[0]
                             call = calls.get(call_id) or {}
                             tool_name = call.get("name") or msg.get("name") or "bash"
@@ -331,11 +345,12 @@ async def run_cohort(
                             if fp not in seen_fps:
                                 seen_fps.add(fp)
                                 turn_had_novel = True
-                            sess.reply(msg["id"], output=out_str)
-                            if max_turns and usage[actor]["responses"] >= max_turns:
+                            # Never reply to the final tool call of the final turn — prevents Pi SDK from firing a wasted Turn N+1!
+                            if max_turns and usage[actor]["responses"] >= max_turns and pending_turn_calls == 0:
                                 finished[actor] = "turn_limit"
                                 traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "turn_limit", "responses": usage[actor]["responses"]})
                                 return
+                            sess.reply(msg["id"], output=out_str)
                         elif kind == "settled":
                             err_msg = msg.get("error_message")
                             if err_msg:
@@ -376,6 +391,10 @@ async def run_cohort(
             if not stop_ev.is_set():
                 await sandbox.kill_actor(actor)
 
+    transcript_dir = out_dir / "transcripts"
+    if chosen_harness != "pi-sdk":
+        transcript_dir.mkdir(parents=True, exist_ok=True)
+
     async def _run_chat_actor(actor: str) -> None:
         messages: list[dict[str, Any]] = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         tools = [{"type": "function", "function": t} for t in active_tools]
@@ -386,9 +405,10 @@ async def run_cohort(
                 if max_turns and usage[actor]["responses"] >= max_turns:
                     finished[actor] = "turn_limit"
                     return
+                send_msgs = _prune_messages_to_budget(messages, max_ctx_toks)[0] if max_ctx_toks > 0 else messages
                 req: dict[str, Any] = {
                     "model": model_cfg["model_id"],
-                    "messages": messages,
+                    "messages": send_msgs,
                     "tools": tools,
                     "stream": False,
                     "max_tokens": int(env_cfg.get("max_output_tokens", 16384)),
@@ -398,7 +418,7 @@ async def run_cohort(
                     req["reasoning_effort"] = effort
                     req["reasoning"] = {"effort": effort, "summary": "auto"}
                 try:
-                    data = await gateway.chat_completion(req, actor=actor)
+                    data = await gateway.chat_completion(req, actor=actor, cohort_tag=cohort_tag)
                 except ContextLengthError:
                     finished[actor] = "context_limit"
                     return
@@ -422,8 +442,8 @@ async def run_cohort(
                     await asyncio.sleep(min(15.0, float(2 ** idle_streak)))
                     messages.append({"role": "user", "content": "Continue your work on the task in /workspace/task.md."})
                     continue
-                turn_novel = False
-                for tc in tool_calls:
+
+                async def _exec_tc(tc: dict[str, Any]):
                     usage[actor]["tools"] += 1
                     tname = tc["function"]["name"]
                     try:
@@ -431,13 +451,24 @@ async def run_cohort(
                     except Exception:
                         parsed = {}
                     res, out_str = await _dispatch_tool(actor, tname, parsed, tc["id"])
+                    return tc["id"], tname, parsed, res, out_str
+
+                # Execute parallel tool calls emitted within one assistant turn concurrently!
+                if len(tool_calls) > 1:
+                    tc_results = await asyncio.gather(*[_exec_tc(tc) for tc in tool_calls])
+                else:
+                    tc_results = [await _exec_tc(tool_calls[0])]
+
+                turn_novel = False
+                for cid, tname, parsed, res, out_str in tc_results:
                     fp = _tool_fp(tname, parsed, res)
                     if fp not in seen_fps:
                         seen_fps.add(fp)
                         turn_novel = True
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out_str})
+                    messages.append({"role": "tool", "tool_call_id": cid, "content": out_str})
                 if max_turns and usage[actor]["responses"] >= max_turns:
                     finished[actor] = "turn_limit"
+                    traces[actor].write({"s": round(time.monotonic() - start_mono, 3), "kind": "turn_limit", "responses": usage[actor]["responses"]})
                     return
                 idle_streak = 0 if turn_novel else idle_streak + 1
                 if idle_streak > 6:
@@ -448,10 +479,17 @@ async def run_cohort(
         except Exception as exc:
             _record_actor_error(actor, exc)
         finally:
+            try:
+                (transcript_dir / f"{actor}.json.gz").write_bytes(
+                    gzip.compress(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), compresslevel=1)
+                )
+            except Exception:
+                pass
             if not stop_ev.is_set():
                 await sandbox.kill_actor(actor)
 
     telem = asyncio.create_task(_telemetry_loop())
+    cohort_gw_stats: dict[str, int] = {}
     try:
         if chosen_harness == "pi-sdk":
             await gateway.start_local_server()
@@ -478,7 +516,10 @@ async def run_cohort(
     finally:
         telem.cancel()
         await asyncio.gather(telem, return_exceptions=True)
-        await gateway.close()
+        cohort_gw_stats = gateway.cohort_stats(cohort_tag)
+        gateway.release_cohort(cohort_tag)
+        if owns_gateway:
+            await gateway.close()
         if pi_pool is not None:
             await asyncio.to_thread(pi_pool.close_all)
         for tr in traces.values():
@@ -510,7 +551,7 @@ async def run_cohort(
         "startup_seconds": sandbox.startup_seconds,
         "usage": usage,
         "finished": finished,
-        "gateway_stats": gateway.stats,
+        "gateway_stats": cohort_gw_stats,
         "errors": errors,
         "project_files_total": export_meta.get("project_count", 0),
         "messages_total": (comms_export["total_messages"] if comms_export is not None else export_meta.get("message_count", 0)),

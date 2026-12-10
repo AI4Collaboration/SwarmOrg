@@ -97,6 +97,8 @@ def handle_bootstrap(msg: dict) -> dict:
     tmp_mb = int(msg.get("tmp_tmpfs_mb", 32))
 
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Hide other agents' /proc/<pid> entries from unprivileged UIDs (root execd still sees all PIDs!)
+    subprocess.run(["mount", "-o", "remount,hidepid=2", "/proc"], capture_output=True)
     PROJECT.mkdir(parents=True, exist_ok=True)
     os.chmod("/var/tmp/exports", 0o1777)
     os.chmod(PROJECT, 0o1777)

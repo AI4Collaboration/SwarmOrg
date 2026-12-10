@@ -18,7 +18,7 @@ class MessageBus:
         *,
         allow_broadcast: bool = True,
         allow_channels: bool = True,
-        max_read_chars: int = 10_000,
+        max_read_chars: int = 24_000,
     ):
         self.actors = list(actors)
         self.actor_set = set(actors)
@@ -219,12 +219,12 @@ class MessageBus:
         *,
         unread_only: bool = True,
         scope: str = "all",
-        limit: int = 20,
+        limit: int = 30,
         after_seq: int | None = None,
     ) -> dict[str, Any]:
         if reader not in self.actor_set:
             return {"ok": False, "error": f"Unknown reader {reader}"}
-        limit = max(1, min(50, int(limit or 20)))
+        limit = max(1, min(100, int(limit or 30)))
         scope_norm = (scope or "all").strip().lower()
 
         with self._lock:
@@ -361,7 +361,7 @@ def native_comms_tools(*, allow_broadcast: bool = True, allow_channels: bool = T
                 "properties": {
                     "unread_only": {"type": "boolean", "description": "If true (default), return only messages you have not yet read."},
                     "scope": {"type": "string", "description": "'all' (default), 'direct', 'public', 'channel', or a specific '#channel' name."},
-                    "limit": {"type": "integer", "description": "Max messages to return per call (1-50, default 20)."},
+                    "limit": {"type": "integer", "description": "Max messages to return per call (1-100, default 30)."},
                     "after_seq": {"type": "integer", "description": "Optional sequence cursor to paginate forward."},
                 },
             },

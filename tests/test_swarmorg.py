@@ -27,12 +27,23 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual(cfg["populations"], [16, 64, 128])
         self.assertEqual(cfg["max_turns_per_agent"], 40)
         self.assertEqual(cfg["cohort_seconds"], 2400)
+        self.assertEqual(cfg["max_tool_output_chars"], 24000)
+        self.assertEqual(cfg["comms"]["max_read_chars"], 24000)
+        self.assertEqual(cfg["scheduler"]["max_agents_per_model"], 128)
         self.assertTrue(cfg["oss_only"])
         models = select_models(cfg)
         self.assertEqual([m["alias"] for m in models], ["glm-flash", "kimi", "deepseek", "nemotron"])
 
+        turbo = load_env("turbo")
+        self.assertEqual(turbo["profile"], "turbo")
+        self.assertEqual(turbo["harness"], "chat-completions")
+        self.assertEqual(turbo["command_timeout_seconds"], 30)
+        self.assertEqual(turbo["scheduler"]["max_concurrent_agents"], 512)
+        self.assertEqual(turbo["scheduler"]["max_agents_per_model"], 128)
+
         aurora = load_env("aurora")
         self.assertEqual(aurora["profile"], "aurora")
+        self.assertEqual(aurora["harness"], "chat-completions")
         self.assertEqual(aurora["scheduler"]["max_concurrent_agents"], 512)
         self.assertEqual(aurora["populations"], [16, 64, 128])
 
@@ -427,7 +438,14 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 check_r12 = await sb.exec_command("Research12", "pgrep -u $(id -u) -f 'sleep 888' || echo child_reaped_ok")
                 self.assertEqual(check_r12["stdout"].strip(), "child_reaped_ok")
 
-                # 4i. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
+                # 4i. /proc hidepid=2 isolates sibling UIDs AND never leaks execd.py source code in `ps aux`!
+                ps_r1 = await sb.exec_command("Research01", "ps -e -o pid,uid,args")
+                self.assertEqual(ps_r1["exit_code"], 0)
+                self.assertNotIn("EXECD_PY", ps_r1["stdout"])
+                self.assertNotIn("execd.py", ps_r1["stdout"])
+                self.assertNotIn("sleep 299", ps_r1["stdout"])  # Research11's background job must be invisible to Research01!
+
+                # 4j. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
                 sci = await sb.exec_command("Research11", "python3 -c 'import numpy as np; print(int((np.eye(8) @ np.ones(8)).sum()))' && echo '# Master' > /var/tmp/exports/project/INDEX.md")
                 self.assertEqual(sci["exit_code"], 0, sci["stderr"])
                 self.assertEqual(sci["stdout"].strip(), "8")
@@ -513,6 +531,11 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                     self.assertEqual(summ_chat["channels_created"], 1)
                     self.assertGreaterEqual(summ_chat["gateway_stats"]["retries"], 3)
                     self.assertGreaterEqual(counters["faults"], 3)
+                    # Verify full lossless transcripts saved in chat-completions (turbo) mode!
+                    tr_files = list((root / "e2e-chat-n16" / "transcripts").glob("Research*.json.gz"))
+                    self.assertEqual(len(tr_files), 16)
+                    tr0 = json.loads(gzip.decompress(tr_files[0].read_bytes()))
+                    self.assertGreaterEqual(len(tr0), 5)
 
                     man_chat = archive_cohort(root / "e2e-chat-n16", root / "archives", remove_source=True)
                     rep_chat = analyze_cohort(root / "archives" / man_chat["archive"])
@@ -523,7 +546,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                     self.assertEqual(rep_chat["shared_dir_collabs"], 1)
                     self.assertEqual(rep_chat["code_files"], 16)
 
-                    # 2. Full end-to-end REAL Node.js pi-sdk sharded pool N=16 cohort!
+                    # 2. Full end-to-end REAL Node.js pi-sdk sharded pool N=16 cohort (verify ZERO Turn N+1 aborted calls!)
                     cfg_pi = load_env("default")
                     cfg_pi["api_base"] = mock_base
                     cfg_pi["harness"] = "pi-sdk"
@@ -546,6 +569,13 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                     self.assertEqual(summ_pi["errors"], {})
                     self.assertEqual(summ_pi["messages_total"], 32)
                     self.assertEqual(summ_pi["channels_created"], 1)
+                    # Exact 16 x 4 = 64 gateway requests: ZERO wasted Turn 5 calls, ZERO aborted/error stopReasons!
+                    self.assertEqual(summ_pi["gateway_stats"]["requests"], 64)
+                    for sess_file in (root / "e2e-pi-n16" / "native").rglob("*.jsonl"):
+                        for ln in sess_file.read_text(errors="replace").splitlines():
+                            if '"stopReason"' in ln:
+                                self.assertNotIn('"aborted"', ln)
+                                self.assertNotIn('"error"', ln)
 
                     man_pi = archive_cohort(root / "e2e-pi-n16", root / "archives", remove_source=True)
                     rep_pi = analyze_cohort(root / "archives" / man_pi["archive"])

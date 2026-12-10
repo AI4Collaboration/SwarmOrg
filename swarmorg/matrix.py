@@ -11,6 +11,7 @@ import tarfile
 import time
 from typing import Any
 
+from swarmorg.gateway import SharedGateway
 from swarmorg.open_research import TASKS
 from swarmorg.runner import run_cohort
 
@@ -81,9 +82,10 @@ def build_plan(
         raise ValueError(f"Unknown task(s): {unknown}")
     comms_mode = str((env_cfg.get("comms") or {}).get("mode", "native"))
     rows = []
+    # Interleave models round-robin per task so all 4 independent OpenRouter model TPM buckets saturate immediately!
     for pop in populations:
-        for m in models:
-            for task in selected_tasks:
+        for task in selected_tasks:
+            for m in models:
                 comms_tag = "" if comms_mode == "native" else f"|{comms_mode}"
                 key_hash = hashlib.sha256(f"{m['model_id']}|{task}|{pop}|{env_cfg['harness']}|{env_cfg['thinking_level']}|{env_cfg.get('max_context_tokens', 0)}|{env_cfg.get('max_turns_per_agent', 0)}{comms_tag}".encode()).hexdigest()[:12]
                 rows.append({
@@ -104,7 +106,7 @@ async def execute_matrix(
     out_root: Path,
     execute: bool = False,
 ) -> dict[str, Any]:
-    """Execute planned cohorts with agent-cap scheduling, automatic resume, and fast archiving."""
+    """Execute planned cohorts with per-model & host agent-budget scheduling, shared per-model HTTP/2 gateways, automatic resume, and fast archiving."""
     out_root = out_root.expanduser().resolve()
     if not execute:
         return {"planned": len(rows), "rows": [{k: v for k, v in r.items() if k != "model_cfg"} for r in rows]}
@@ -112,18 +114,43 @@ async def execute_matrix(
     out_root.mkdir(parents=True, exist_ok=True)
     sched = env_cfg["scheduler"]
     arch = env_cfg["archiving"]
-    max_agents = int(sched.get("max_concurrent_agents", 128))
+    gw_cfg = env_cfg["gateway"]
+    max_agents = int(sched.get("max_concurrent_agents", 256))
+    max_agents_per_model = int(sched.get("max_agents_per_model", 128))
+    per_model_cohort_cap = max(1, int(sched.get("cohort_concurrency", 8)))
     max_attempts = int(env_cfg.get("max_attempts", 3))
     backoff_s = float(env_cfg.get("retry_backoff_seconds", 15))
     scratch_root = Path(arch["scratch_dir"]).expanduser().resolve() if arch.get("scratch_dir") else None
     if scratch_root:
         scratch_root.mkdir(parents=True, exist_ok=True)
 
+    # Share ONE SharedGateway (HTTP/2 pool + global TPM pacer) per model across all concurrent cohorts of that model!
+    shared_gateways: dict[str, SharedGateway] = {}
+    for r in rows:
+        alias = r["alias"]
+        if alias not in shared_gateways:
+            mcfg = r["model_cfg"]
+            shared_gateways[alias] = SharedGateway(
+                api_base=env_cfg["api_base"],
+                api_key=api_key,
+                model_id=mcfg["model_id"],
+                tpm_limit=int(mcfg.get("tpm_limit", 0)),
+                max_inflight=int(mcfg.get("max_inflight", 128)),
+                max_retries=int(gw_cfg.get("max_retries", 15)),
+                retry_backoff=float(gw_cfg.get("retry_backoff_seconds", 1.5)),
+                request_timeout=float(env_cfg.get("request_timeout_seconds", 300)),
+                keepalive_connections=int(gw_cfg.get("keepalive_connections", 256)),
+                http2=bool(gw_cfg.get("http2", True)),
+                adaptive_header_pacing=bool(gw_cfg.get("adaptive_header_pacing", True)),
+                context_window=int(env_cfg.get("context_window", 1_000_000)),
+                max_context_tokens=int(env_cfg.get("max_context_tokens", 0) or 0),
+            )
+
     # Track per-model & host-wide active agents cleanly
     cond = asyncio.Condition()
     active_agents = 0
-    active_by_model: dict[str, int] = {}
-    per_model_cap = max(1, int(sched.get("cohort_concurrency", 1)))
+    active_agents_by_model: dict[str, int] = {}
+    active_cohorts_by_model: dict[str, int] = {}
     results: list[dict[str, Any]] = []
 
     async def _run_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -139,10 +166,15 @@ async def execute_matrix(
             return {"cohort_id": cid, "alias": alias, "task": row["task"], "population": pop, "status": "skipped_archived"}
 
         async with cond:
-            while (active_agents > 0 and active_agents + pop > max_agents) or active_by_model.get(alias, 0) >= per_model_cap:
+            while (
+                (active_agents > 0 and active_agents + pop > max_agents)
+                or (active_agents_by_model.get(alias, 0) > 0 and active_agents_by_model.get(alias, 0) + pop > max_agents_per_model)
+                or active_cohorts_by_model.get(alias, 0) >= per_model_cohort_cap
+            ):
                 await cond.wait()
             active_agents += pop
-            active_by_model[alias] = active_by_model.get(alias, 0) + 1
+            active_agents_by_model[alias] = active_agents_by_model.get(alias, 0) + pop
+            active_cohorts_by_model[alias] = active_cohorts_by_model.get(alias, 0) + 1
 
         try:
             last_summary: dict[str, Any] = {}
@@ -161,10 +193,10 @@ async def execute_matrix(
                     env_cfg=env_cfg,
                     api_key=api_key,
                     out_dir=run_dir,
+                    shared_gateway=shared_gateways[alias],
                 )
                 if last_summary.get("complete"):
                     if arch.get("enabled", True):
-                        # Rename attempt dir cleanly if retry succeeded
                         target_dir = work_parent / cid
                         if run_dir != target_dir:
                             if not target_dir.exists():
@@ -189,16 +221,20 @@ async def execute_matrix(
         finally:
             async with cond:
                 active_agents -= pop
-                active_by_model[alias] = max(0, active_by_model.get(alias, 0) - 1)
+                active_agents_by_model[alias] = max(0, active_agents_by_model.get(alias, 0) - pop)
+                active_cohorts_by_model[alias] = max(0, active_cohorts_by_model.get(alias, 0) - 1)
                 cond.notify_all()
 
-    tasks = [asyncio.create_task(_run_row(r)) for r in rows]
-    idx_path = out_root / "index.json"
-    for fut in asyncio.as_completed(tasks):
-        res = await fut
-        results.append(res)
-        tmp_idx = idx_path.with_suffix(".tmp")
-        tmp_idx.write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
-        tmp_idx.replace(idx_path)
+    try:
+        tasks = [asyncio.create_task(_run_row(r)) for r in rows]
+        idx_path = out_root / "index.json"
+        for fut in asyncio.as_completed(tasks):
+            res = await fut
+            results.append(res)
+            tmp_idx = idx_path.with_suffix(".tmp")
+            tmp_idx.write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
+            tmp_idx.replace(idx_path)
+    finally:
+        await asyncio.gather(*(gw.close() for gw in shared_gateways.values()), return_exceptions=True)
 
     return {"total": len(rows), "runs": results}

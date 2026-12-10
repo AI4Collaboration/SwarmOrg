@@ -61,9 +61,10 @@ npm ci --prefix pi
 # 2. Preview plan (no API calls)
 python3.12 scripts/run-swarmorg --env default --out ../swarmorg-runs
 
-# 3. Execute on standard Docker host or Aurora multi-core Docker node
+# 3. Execute on standard Docker host, 10x turbo profile, or Aurora multi-core Docker node
 export OPENROUTER_API_KEY="sk-or-..."
 python3.12 scripts/run-swarmorg --env default --out ../swarmorg-runs --execute
+python3.12 scripts/run-swarmorg --env turbo   --out ../swarmorg-runs --execute
 python3.12 scripts/run-swarmorg --env aurora  --out /path/to/shared/swarmorg-runs --execute
 
 # 4. Analyze emergent organization (<1s per cohort)

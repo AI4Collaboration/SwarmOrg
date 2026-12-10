@@ -272,7 +272,11 @@ class SharedGateway:
         self._inflight_est_tokens = 0
         self._cooldown_until = 0.0
         self._caches: dict[str, dict[str, dict]] = {}
-        self._log_handles: dict[str, gzip.GzipFile] = {}
+        self._log_handles: dict[tuple[str, str], gzip.GzipFile] = {}
+        self._cohort_log_dirs: dict[str, Path] = {}
+        self._cohort_stats: dict[str, dict[str, int]] = {}
+        if self.log_dir:
+            self._cohort_log_dirs["default"] = self.log_dir
         self._client = httpx.AsyncClient(
             http2=bool(http2 and _HAS_H2),
             timeout=httpx.Timeout(request_timeout, connect=30.0),
@@ -280,7 +284,7 @@ class SharedGateway:
             headers={
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "SwarmOrg-Gateway/0.2",
+                "User-Agent": "SwarmOrg-Gateway/0.3",
             },
         )
         self._server: asyncio.AbstractServer | None = None
@@ -288,13 +292,44 @@ class SharedGateway:
         self.base_url = ""
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
 
-    def _log_actor(self, actor: str, record: dict[str, Any]) -> None:
-        if not self.log_dir:
+    def register_cohort(self, cohort_tag: str, log_dir: Path | None = None) -> None:
+        self._cohort_stats[cohort_tag] = {"requests": 0, "retries": 0, "rate_limits": 0, "tokens": 0}
+        if log_dir is not None:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            self._cohort_log_dirs[cohort_tag] = log_dir
+
+    def cohort_stats(self, cohort_tag: str) -> dict[str, int]:
+        return dict(self._cohort_stats.get(cohort_tag, self.stats))
+
+    def release_cohort(self, cohort_tag: str) -> None:
+        self._cohort_log_dirs.pop(cohort_tag, None)
+        self._cohort_stats.pop(cohort_tag, None)
+        for key in [k for k in self._log_handles if k[0] == cohort_tag]:
+            fh = self._log_handles.pop(key, None)
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+        prefix = f"{cohort_tag}:"
+        for ck in [k for k in self._caches if k.startswith(prefix)]:
+            self._caches.pop(ck, None)
+
+    def _bump_stat(self, cohort_tag: str, field: str, delta: int = 1) -> None:
+        self.stats[field] += delta
+        cs = self._cohort_stats.get(cohort_tag)
+        if cs is not None:
+            cs[field] += delta
+
+    def _log_actor(self, cohort_tag: str, actor: str, record: dict[str, Any]) -> None:
+        ldir = self._cohort_log_dirs.get(cohort_tag) or self.log_dir
+        if not ldir:
             return
-        fh = self._log_handles.get(actor)
+        key = (cohort_tag, actor)
+        fh = self._log_handles.get(key)
         if fh is None:
-            fh = gzip.open(self.log_dir / f"{actor}.jsonl.gz", "wt", compresslevel=1, encoding="utf-8")
-            self._log_handles[actor] = fh
+            fh = gzip.open(ldir / f"{actor}.jsonl.gz", "wt", compresslevel=1, encoding="utf-8")
+            self._log_handles[key] = fh
         fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
     async def _pace(self, est_tokens: int = 0) -> None:
@@ -329,9 +364,9 @@ class SharedGateway:
             except ValueError:
                 pass
 
-    async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared") -> dict[str, Any]:
+    async def chat_completion(self, request_body: dict[str, Any], *, actor: str = "shared", cohort_tag: str = "default") -> dict[str, Any]:
         url = f"{self.api_base}/chat/completions"
-        self.stats["requests"] += 1
+        self._bump_stat(cohort_tag, "requests", 1)
         t0 = time.monotonic()
         # Serialize once with compact separators (avoids double JSON serialization & cuts wire bytes ~15%)
         body_bytes = json.dumps(request_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -363,23 +398,23 @@ class SharedGateway:
                             raise RuntimeError(f"Upstream error ({code}): {json.dumps(err_obj)[:400]}")
                         delay = min(45.0, self.retry_backoff * (1.7 ** min(attempt - 1, 5)) + random.uniform(0, 0.8))
                         if numeric == 429:
-                            self.stats["rate_limits"] += 1
+                            self._bump_stat(cohort_tag, "rate_limits", 1)
                             self._cooldown_until = max(self._cooldown_until, time.monotonic() + min(delay, 15.0))
-                        self.stats["retries"] += 1
+                        self._bump_stat(cohort_tag, "retries", 1)
                         await asyncio.sleep(delay)
                         continue
                     if not isinstance(data, dict) or not data.get("choices"):
                         if attempt == self.max_retries:
                             raise RuntimeError("Upstream returned empty choices")
-                        self.stats["retries"] += 1
+                        self._bump_stat(cohort_tag, "retries", 1)
                         await asyncio.sleep(min(20.0, self.retry_backoff * attempt))
                         continue
                     tot_tok = int((data.get("usage") or {}).get("total_tokens") or 0)
                     if tot_tok > 0:
-                        self.stats["tokens"] += tot_tok
+                        self._bump_stat(cohort_tag, "tokens", tot_tok)
                         self._token_window.append((time.monotonic(), tot_tok))
                         self._window_tokens += tot_tok
-                    self._log_actor(actor, {
+                    self._log_actor(cohort_tag, actor, {
                         "at": time.time(),
                         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
                         "attempts": attempt,
@@ -407,8 +442,8 @@ class SharedGateway:
                     except Exception:
                         pass
                 if resp.status_code == 429:
-                    self.stats["rate_limits"] += 1
-                self.stats["retries"] += 1
+                    self._bump_stat(cohort_tag, "rate_limits", 1)
+                self._bump_stat(cohort_tag, "retries", 1)
                 base_wait = retry_after if retry_after is not None else min(45.0, self.retry_backoff * (1.8 ** min(attempt - 1, 5)))
                 delay = min(65.0, max(base_wait, min(15.0, 1.5 * attempt)) + random.uniform(0.3, 2.5))
                 if resp.status_code == 429:
@@ -418,12 +453,14 @@ class SharedGateway:
                 last_err = exc
                 if attempt == self.max_retries:
                     raise RuntimeError(f"Transport failed after {attempt} attempts: {exc}") from exc
-                self.stats["retries"] += 1
+                self._bump_stat(cohort_tag, "retries", 1)
                 await asyncio.sleep(min(30.0, self.retry_backoff * (1.7 ** min(attempt - 1, 5)) + random.uniform(0, 0.5)))
         raise RuntimeError(f"Request failed: {last_err}")
 
     async def start_local_server(self) -> str:
-        """Start keep-alive + chunked-capable local HTTP/1.1 server translating Pi SDK /a/<actor>/v1/responses."""
+        """Start keep-alive + chunked-capable local HTTP/1.1 server translating Pi SDK /c/<cohort>/a/<actor>/v1/responses."""
+        if self._server is not None and self.base_url:
+            return self.base_url
         async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             self._active_writers.add(writer)
             try:
@@ -457,9 +494,14 @@ class SharedGateway:
                         break
 
                     path = raw_path.split("?", 1)[0].rstrip("/")
+                    cohort_tag = "default"
                     actor = "shared"
                     parts = [p for p in path.split("/") if p]
-                    if len(parts) >= 3 and parts[0] == "a":
+                    if len(parts) >= 5 and parts[0] == "c" and parts[2] == "a":
+                        cohort_tag = parts[1]
+                        actor = parts[3]
+                        endpoint = "/" + "/".join(parts[4:])
+                    elif len(parts) >= 3 and parts[0] == "a":
                         actor = parts[1]
                         endpoint = "/" + "/".join(parts[2:])
                     else:
@@ -471,9 +513,9 @@ class SharedGateway:
                     elif method == "POST" and endpoint == "/v1/responses":
                         try:
                             req_body = json.loads(body_bytes)
-                            cache = self._caches.setdefault(actor, {})
+                            cache = self._caches.setdefault(f"{cohort_tag}:{actor}", {})
                             chat_req = _responses_to_chat(req_body, self.model_id, cache, max_context_tokens=self.max_context_tokens)
-                            data = await self.chat_completion(chat_req, actor=actor)
+                            data = await self.chat_completion(chat_req, actor=actor, cohort_tag=cohort_tag)
                             sse = _chat_to_responses_sse(data, req_body.get("model") or self.model_id, cache)
                             self._write_resp(writer, 200, sse, "text/event-stream", keep_alive=keep_alive)
                         except FatalProviderError as exc:
@@ -515,7 +557,9 @@ class SharedGateway:
         ).encode("latin1")
         writer.write(hdr + body)
 
-    def actor_api_base(self, actor: str) -> str:
+    def actor_api_base(self, actor: str, cohort_tag: str | None = None) -> str:
+        if cohort_tag:
+            return f"{self.base_url}/c/{cohort_tag}/a/{actor}/v1"
         return f"{self.base_url}/a/{actor}/v1"
 
     async def close(self) -> None:

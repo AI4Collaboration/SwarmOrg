@@ -140,8 +140,17 @@ class SwarmOrgSandbox:
         if res.returncode != 0:
             raise RuntimeError(f"docker run failed ({res.returncode}): {res.stderr[-1000:]}")
 
+        # Stage execd.py inside root-only /run/swarmorg/execd.py so /proc/<pid>/cmdline never leaks daemon source code!
+        stage = subprocess.run(
+            ["docker", "exec", "-i", "--user", "0:0", self.name, "sh", "-c", "mkdir -p /run/swarmorg && cat > /run/swarmorg/execd.py && chmod 700 /run/swarmorg/execd.py"],
+            input=EXECD_PY.encode("utf-8"), capture_output=True, timeout=30,
+        )
+        if stage.returncode != 0:
+            self.close()
+            raise RuntimeError(f"Failed to stage execd.py ({stage.returncode}): {stage.stderr.decode('utf-8', 'replace')[-500:]}")
+
         self.proc = subprocess.Popen(
-            ["docker", "exec", "-i", "--user", "0:0", self.name, "python3", "-I", "-u", "-c", EXECD_PY],
+            ["docker", "exec", "-i", "--user", "0:0", self.name, "python3", "-I", "-u", "/run/swarmorg/execd.py"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0,
         )
