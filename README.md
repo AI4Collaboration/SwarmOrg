@@ -1,6 +1,6 @@
 # SwarmOrg
 
-High-throughput benchmark and analysis suite for **spontaneous emergent organization** in large autonomous multi-agent LLM swarms (`N = 32, 64, 128`) tackling ten open research problems.
+High-throughput benchmark and analysis suite for **spontaneous emergent organization** in large autonomous multi-agent LLM swarms (`N = 16, 64, 128`; `40` turns/agent; full `1M` context) tackling ten open research problems.
 
 Every participant starts in an identical private `/workspace` with access to a shared `/var/tmp/exports/project` workspace and **first-class native messaging tools** (`send_message`, `read_messages`, `list_channels`) supporting direct messages, public broadcasts, and spontaneous self-named `#channels`, with **no assigned roles, no leader, no org chart, and no coordination script**.
 

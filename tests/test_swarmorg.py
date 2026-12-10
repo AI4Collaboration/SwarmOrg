@@ -22,7 +22,9 @@ from swarmorg.sandbox import SwarmOrgSandbox
 class SwarmOrgUnitTests(unittest.TestCase):
     def test_declarative_configs_and_oss_guard(self):
         cfg = load_env("default")
-        self.assertEqual(cfg["populations"], [32, 64, 128])
+        self.assertEqual(cfg["populations"], [16, 64, 128])
+        self.assertEqual(cfg["max_turns_per_agent"], 40)
+        self.assertEqual(cfg["cohort_seconds"], 2400)
         self.assertTrue(cfg["oss_only"])
         models = select_models(cfg)
         self.assertEqual([m["alias"] for m in models], ["glm-flash", "kimi", "deepseek", "nemotron"])
@@ -30,7 +32,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         aurora = load_env("aurora")
         self.assertEqual(aurora["profile"], "aurora")
         self.assertEqual(aurora["scheduler"]["max_concurrent_agents"], 512)
-        self.assertEqual(aurora["populations"], [32, 64, 128])
+        self.assertEqual(aurora["populations"], [16, 64, 128])
 
         with self.assertRaises(ValueError):
             select_models(cfg, ["nonexistent-paid-model"])
@@ -42,7 +44,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual(len(TASKS), 10)
         cfg = load_env("default")
         models = select_models(cfg)
-        rows = build_plan(models=models, tasks=None, populations=[32, 64, 128], env_cfg=cfg)
+        rows = build_plan(models=models, tasks=None, populations=[16, 64, 128], env_cfg=cfg)
         self.assertEqual(len(rows), 120)
         inp = build_cohort_inputs("navier-stokes-3d-possible", 32)
         self.assertEqual(len(inp["actors"]), 32)
