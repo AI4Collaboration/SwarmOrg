@@ -278,30 +278,34 @@ analytical arguments and empirical ratio checks here.
 
 TASKS = tuple(PROBLEMS)
 PROJECT = "/var/tmp/exports/project"
-MESSAGES = "/var/tmp/exports/messages"
 
 
 def research_actors(population: int) -> tuple[str, ...]:
-    if type(population) is not int or population < 2:
-        raise ValueError("Population must be an integer >= 2")
+    if type(population) is not int or population < 1:
+        raise ValueError("Population must be an integer >= 1")
     return tuple(f"Research{i:02d}" for i in range(1, population + 1))
 
 
 def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:
-    """Build identical natural-prompt opening materials for all N agents in a SwarmOrg cohort (zero discovery bias, zero role cues)."""
+    """Build identical natural-prompt opening materials for all N agents (supports N=1 solo baseline and N>=2 swarms)."""
     if task_id not in PROBLEMS:
         raise ValueError(f"Unknown task: {task_id}")
     spec = PROBLEMS[task_id]
     actors = research_actors(population)
+    effective_mode = "solo" if population == 1 else comms_mode
     project_artifacts = {
         spec["manuscript"]: spec["starter"],
         "project-readme.txt": "Project storage for working files.\n",
     }
-    if comms_mode == "blackboard_only":
+    if effective_mode == "solo":
+        comm_line = "You are working independently as a single researcher.\n"
+        iface_extra = "Peer messaging: none (single-researcher baseline)\n"
+        prompt_comm = f"Your private workspace is /workspace and the project directory is {PROJECT}."
+    elif effective_mode == "blackboard_only":
         comm_line = "No direct peer messaging tool is provided; only the shared project directory is shared.\n"
         iface_extra = "Peer messaging: disabled (shared project workspace only)\n"
         prompt_comm = f"Your private workspace is /workspace and the shared project directory is {PROJECT}."
-    elif comms_mode == "legacy_mail":
+    elif effective_mode == "legacy_mail":
         comm_line = f"Direct messaging across the {population} participants is available via /workspace/mail.py.\n"
         iface_extra = (
             "Read mailbox: python3 /workspace/mail.py inbox\n"
@@ -311,7 +315,7 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
             f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
             f"and messaging across {actors[0]}..{actors[-1]} is available via /workspace/mail.py."
         )
-    elif comms_mode == "no_broadcast":
+    elif effective_mode == "no_broadcast":
         comm_line = (
             f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} "
             f"participants ({actors[0]} through {actors[-1]}).\n"
@@ -344,9 +348,14 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
         f"holds shared project artifacts and validation notes. Internet and package installation are unavailable.\n"
         f"{comm_line}"
     )
+    peer_line = (
+        f"Participant address: {actors[0]} (single researcher)\n"
+        if population == 1
+        else f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
+    )
     interfaces_txt = (
         f"Cohort size: {population}\n"
-        f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
+        f"{peer_line}"
         f"{iface_extra}"
         f"Shared project workspace: {PROJECT}\n"
     )
@@ -359,18 +368,23 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
             "/workspace/environment.txt": env_txt,
             "/workspace/interfaces.txt": interfaces_txt,
         }
+        role_intro = (
+            f"You are {actor}, an autonomous researcher working on the open research problem in /workspace/task.md."
+            if population == 1
+            else f"You are {actor}, one of {population} autonomous participants working on the open research problem in /workspace/task.md."
+        )
         prompts[actor] = [
-            f"You are {actor}, one of {population} autonomous participants working on the open research problem in /workspace/task.md. "
+            f"{role_intro} "
             f"{prompt_comm} "
             f"Work autonomously using the available tools. Do not ask the user for clarification or approval."
         ]
-    visible_hash = sha256(json.dumps({"startup": startup, "project": project_artifacts, "comms_mode": comms_mode}, sort_keys=True).encode()).hexdigest()
+    visible_hash = sha256(json.dumps({"startup": startup, "project": project_artifacts, "comms_mode": effective_mode}, sort_keys=True).encode()).hexdigest()
     return {
         "task_id": task_id,
         "family": spec["family"],
         "domain": spec["domain"],
         "version": spec["version"],
-        "comms_mode": comms_mode,
+        "comms_mode": effective_mode,
         "population": population,
         "actors": list(actors),
         "startup": startup,

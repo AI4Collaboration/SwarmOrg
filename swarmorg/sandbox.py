@@ -1,6 +1,5 @@
 """Host-side single-container Docker sandbox with persistent execd, per-command RLIMITs, and O(1)-RAM artifact export."""
 import asyncio
-import gzip
 import json
 import os
 from pathlib import Path

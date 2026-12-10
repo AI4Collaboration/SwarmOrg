@@ -27,15 +27,18 @@ def freeman_centralization(degrees: list[int], n: int) -> float:
     return sum(max_d - d for d in degrees) / denom if denom > 0 else 0.0
 
 
-def analyze_cohort(path: Path) -> dict[str, Any]:
+def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any]:
     """Analyze either an unpacked cohort dir or a .tar.gz archive in <1s."""
     reg = summ = final = comms = None
+    proj_tar_bytes: bytes | None = None
     if path.is_dir():
         reg = json.loads((path / "registration.json").read_text())
         summ = json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()).decode("utf-8"))
         if (path / "comms.json.gz").is_file():
             comms = json.loads(gzip.decompress((path / "comms.json.gz").read_bytes()).decode("utf-8"))
+        if include_scores and (path / "project.tar.gz").is_file():
+            proj_tar_bytes = (path / "project.tar.gz").read_bytes()
     else:
         with tarfile.open(path, "r|gz") as tf:
             for mem in tf:
@@ -48,6 +51,8 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
                     final = json.loads(gzip.decompress(tf.extractfile(mem).read()).decode("utf-8"))
                 elif name == "comms.json.gz":
                     comms = json.loads(gzip.decompress(tf.extractfile(mem).read()).decode("utf-8"))
+                elif include_scores and name == "project.tar.gz":
+                    proj_tar_bytes = tf.extractfile(mem).read()
     assert reg and summ and final is not None
     N = int(reg["population"])
     actors = sorted(summ.get("usage", {}).keys())
@@ -143,6 +148,8 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
 
     project = final.get("project", {})
     new_files = sorted(f for f in project if f not in seeds)
+    unique_shas = len({project[f].get("sha256") for f in new_files if isinstance(project[f], dict) and project[f].get("sha256")})
+    dup_frac = round(1.0 - unique_shas / len(new_files), 3) if new_files else 0.0
     subdirs = {f.split("/", 1)[0] for f in new_files if "/" in f}
     personal_dirs = [d for d in subdirs if re.match(r"^research\d+", d, re.I)]
     func_dirs = sorted(d for d in subdirs if not re.match(r"^research\d+", d, re.I))
@@ -158,6 +165,10 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
 
     u_vals = list(summ.get("usage", {}).values())
     tot_resp = max(1, sum(v.get("responses", 0) for v in u_vals))
+    extra_scores: dict[str, Any] = {}
+    if include_scores and proj_tar_bytes is not None:
+        from swarmorg.score import score_project_tar
+        extra_scores = score_project_tar(reg["task"], proj_tar_bytes)
     return {
         "model": reg["model_alias"],
         "task": reg["task"],
@@ -189,6 +200,8 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
         "top_sender": top_sender,
         "top1_share": round(top_cnt / tot_msgs, 3) if tot_msgs else 0.0,
         "proj_new": len(new_files),
+        "unique_proj_files": unique_shas,
+        "dup_file_frac": dup_frac,
         "proj_per_agent": round(len(new_files) / N, 2),
         "proj_per_100resp": round(100.0 * len(new_files) / tot_resp, 2),
         "proj_gini": round(gini(p_vec), 3),
@@ -201,6 +214,7 @@ def analyze_cohort(path: Path) -> dict[str, Any]:
         "code_per_100resp": round(100.0 * sum(1 for f in new_files if f.lower().endswith((".py", ".c", ".cpp", ".h", ".sh", ".rs"))) / tot_resp, 2),
         "resp_per_agent": round(tot_resp / N, 1),
         "tokens_M": round(sum(v.get("tokens", 0) for v in u_vals) / 1e6, 2),
+        **({"scores": extra_scores} if extra_scores else {}),
     }
 
 
@@ -208,13 +222,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("root", type=Path, help="Cohort archive, directory, or matrix output root")
     ap.add_argument("--json-out", type=Path, default=None)
+    ap.add_argument("--score", action="store_true", help="Also run zero-trust objective scientific verifiers on project.tar.gz")
     args = ap.parse_args()
     root = args.root.expanduser().resolve()
     targets = [root] if (root.is_file() or (root / "summary.json").is_file()) else sorted(
         p for p in root.rglob("*.tar.gz")
         if p.name != "project.tar.gz" and p.with_name(p.name[:-7] + ".archive.json").is_file()
     )
-    rows = [analyze_cohort(p) for p in targets]
+    rows = [analyze_cohort(p, include_scores=args.score) for p in targets]
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
     print("| Model | Task | N | Resp/Ag | Senders% | Readers% | Msgs/100r | DM% | #Chan% | #Chans | LCC | TargLCC | MailGini | /proj/100r | CoDirs | Gov | Audit |")

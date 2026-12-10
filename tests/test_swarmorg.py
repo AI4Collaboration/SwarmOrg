@@ -19,6 +19,7 @@ from swarmorg.matrix import archive_cohort, build_plan
 from swarmorg.open_research import TASKS, build_cohort_inputs
 from swarmorg.runner import run_cohort
 from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.score import _verify_autoconvolution, _verify_cap_set, _verify_circle_packing, _verify_ramsey_k5_free
 
 
 class SwarmOrgUnitTests(unittest.TestCase):
@@ -69,6 +70,26 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertNotEqual(rows_nb[0]["cohort_id"], rows[0]["cohort_id"])
         inp_nb = build_cohort_inputs("navier-stokes-3d-possible", 16, comms_mode="no_broadcast")
         self.assertNotIn("'all' (public)", inp_nb["startup"]["Research01"]["/workspace/interfaces.txt"])
+        # N=1 solo baseline support (no peer/messaging cues)
+        solo = build_cohort_inputs("open-circle-packing", 1)
+        self.assertEqual(solo["actors"], ["Research01"])
+        self.assertEqual(solo["comms_mode"], "solo")
+        self.assertNotIn("send_message", solo["startup"]["Research01"]["/workspace/interfaces.txt"])
+
+    def test_zero_trust_objective_verifiers(self):
+        # 1. Circle packing: valid 2-disk configuration passes, overlapping fails
+        self.assertIsNotNone(_verify_circle_packing([[0.25, 0.25, 0.25], [0.75, 0.75, 0.25]]))
+        self.assertIsNone(_verify_circle_packing([[0.3, 0.3, 0.25], [0.4, 0.3, 0.25]]))
+        # 2. Cap set in F_3^2 (size 4 max: {00, 01, 10, 11}) passes; adding 22 breaks 00+11+22=0!
+        self.assertEqual(_verify_cap_set(["00", "01", "10", "11"]), (2, 4, 2.0))
+        self.assertIsNone(_verify_cap_set(["00", "01", "10", "11", "22"]))
+        # 3. Ramsey K5-free: 4-vertex complete graph has no K5 (or 5-vertex cycle C5 has no K5/I5!)
+        c5 = [[0,1,0,0,1],[1,0,1,0,0],[0,1,0,1,0],[0,0,1,0,1],[1,0,0,1,0]]
+        self.assertEqual(_verify_ramsey_k5_free(c5), 5)
+        k5 = [[0 if i == j else 1 for j in range(5)] for i in range(5)]
+        self.assertIsNone(_verify_ramsey_k5_free(k5))
+        # 4. Autoconvolution C1 on uniform weights gives 2.0
+        self.assertAlmostEqual(_verify_autoconvolution([1.0, 1.0, 1.0, 1.0]), 2.0, places=6)
 
     def test_header_reset_parser_and_account_memory_scaling(self):
         self.assertAlmostEqual(_parse_reset_seconds("1m1s"), 61.0)

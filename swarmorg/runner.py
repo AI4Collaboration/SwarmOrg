@@ -79,7 +79,7 @@ async def run_cohort(
     max_fail_frac = float(env_cfg.get("max_failed_actors_fraction", 0.0))
 
     comms_cfg = env_cfg.get("comms") or {}
-    comms_mode = str(comms_cfg.get("mode", "native"))
+    comms_mode = "solo" if population == 1 else str(comms_cfg.get("mode", "native"))
     allow_broadcast = bool(comms_cfg.get("allow_broadcast", True)) and comms_mode != "no_broadcast"
     allow_channels = bool(comms_cfg.get("allow_channels", True))
     unread_badge = bool(comms_cfg.get("unread_badge", True)) and comms_mode in ("native", "no_broadcast")
