@@ -255,7 +255,25 @@ class SwarmOrgSandbox:
             "command_memory_limit_mb": int(sb.get("command_memory_limit_mb", 1024)),
             "command_nproc_limit": int(sb.get("command_nproc_limit", 64)),
         })
-        return await asyncio.wait_for(fut, timeout=timeout + 15.0)
+        return await asyncio.wait_for(fut, timeout=timeout + 20.0)
+
+    async def kill_actor(self, actor: str) -> dict[str, Any]:
+        """Reap any orphaned background jobs owned by a finished actor so remaining agents get full CPU/RAM."""
+        if self._closed or self.proc is None or self.proc.poll() is not None:
+            return {"ok": True, "killed": 0}
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        with self._pending_lock:
+            self._req_seq += 1
+            req_id = self._req_seq
+            self._pending[req_id] = (loop, fut)
+        try:
+            self._send({"id": req_id, "op": "kill_actor", "actor": actor})
+            return await asyncio.wait_for(fut, timeout=10.0)
+        except Exception:
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
+            return {"ok": False, "killed": 0}
 
     def export_final(self, out_dir: Path) -> dict[str, Any]:
         """O(1)-RAM export: stream final_state.json.gz and full lossless project.tar.gz out of container."""

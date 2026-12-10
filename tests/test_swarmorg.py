@@ -399,12 +399,35 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
 
                 # 4e. Backgrounded child (`sleep 30 &`) must NOT cause bash command to hang until timeout!
                 t_bg0 = time.monotonic()
-                bg_res = await sb.exec_command("Research10", "sleep 30 & echo bg_ok")
+                bg_res = await sb.exec_command("Research10", "nohup sleep 300 >/dev/null 2>&1 & echo bg_ok")
                 self.assertLess(time.monotonic() - t_bg0, 3.0)
                 self.assertEqual(bg_res["exit_code"], 0, bg_res["stderr"])
                 self.assertEqual(bg_res["stdout"].strip(), "bg_ok")
 
-                # 4f. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
+                # 4f. `pkill -f <pattern>` must NEVER kill the agent's own shell (no -15 self-suicide!)
+                pk_res = await sb.exec_command("Research10", "pkill -f some_unique_solver_xyz || true; echo survived_pkill_ok")
+                self.assertEqual(pk_res["exit_code"], 0, pk_res["stderr"])
+                self.assertEqual(pk_res["stdout"].strip(), "survived_pkill_ok")
+
+                # 4g. `kill_actor` reaps finished actor's orphaned background jobs without harming workspace or peers!
+                await sb.exec_command("Research11", "nohup sleep 299 >/dev/null 2>&1 & echo peer_bg_started")
+                k_res = await sb.kill_actor("Research10")
+                self.assertGreaterEqual(k_res["killed"], 1)
+                check_r10 = await sb.exec_command("Research10", "cat /workspace/mine.txt && (pgrep -u $(id -u) -f 'sleep 300' || echo reaped_ok)")
+                self.assertEqual(check_r10["exit_code"], 0, check_r10["stderr"])
+                self.assertIn("Research10", check_r10["stdout"])
+                self.assertIn("reaped_ok", check_r10["stdout"])
+                check_r11 = await sb.exec_command("Research11", "pgrep -u $(id -u) -f 'sleep 299' >/dev/null && echo peer_intact")
+                self.assertEqual(check_r11["stdout"].strip(), "peer_intact")
+
+                # 4h. GNU `timeout` creates a new process group; command_timeout must kill BOTH `timeout` AND its child!
+                to_res = await sb.exec_command("Research12", "timeout 900 sleep 888", timeout=1.0)
+                self.assertEqual(to_res["exit_code"], 124)
+                self.assertIn("timed out", to_res["stderr"])
+                check_r12 = await sb.exec_command("Research12", "pgrep -u $(id -u) -f 'sleep 888' || echo child_reaped_ok")
+                self.assertEqual(check_r12["stdout"].strip(), "child_reaped_ok")
+
+                # 4i. Scientific stack (numpy) executes cleanly under single-thread BLAS cap
                 sci = await sb.exec_command("Research11", "python3 -c 'import numpy as np; print(int((np.eye(8) @ np.ones(8)).sum()))' && echo '# Master' > /var/tmp/exports/project/INDEX.md")
                 self.assertEqual(sci["exit_code"], 0, sci["stderr"])
                 self.assertEqual(sci["stdout"].strip(), "8")

@@ -136,6 +136,62 @@ def handle_bootstrap(msg: dict) -> dict:
     return {"ok": True, "accounts": len(NS_PIDS)}
 
 
+def _kill_tree(root_pid: int) -> None:
+    """Kill root_pid's process group AND all /proc descendants (catches GNU `timeout` / `setsid` children!)."""
+    try:
+        os.killpg(root_pid, signal.SIGKILL)
+    except OSError:
+        pass
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            stat_txt = (entry / "stat").read_text()
+            rparen = stat_txt.rfind(")")
+            if rparen < 0:
+                continue
+            ppid = int(stat_txt[rparen + 2:].split()[1])
+            children.setdefault(ppid, []).append(pid)
+        except (OSError, ValueError, IndexError):
+            continue
+    stack = [root_pid]
+    victims: list[int] = []
+    seen = {root_pid}
+    while stack:
+        cur = stack.pop()
+        victims.append(cur)
+        for ch in children.get(cur, ()):
+            if ch not in seen:
+                seen.add(ch)
+                stack.append(ch)
+    for pid in reversed(victims):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _kill_uid(uid: int) -> int:
+    """Kill all processes owned by a specific agent UID (root-owned mount-namespace anchor is untouched)."""
+    anchor_pids = {ns_pid for _, ns_pid in NS_PIDS.values()}
+    killed = 0
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid in (1, os.getpid()) or pid in anchor_pids:
+            continue
+        try:
+            if entry.stat().st_uid == uid:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+        except OSError:
+            continue
+    return killed
+
+
 def _read_bounded(proc: subprocess.Popen, *, timeout_s: float, max_bytes: int, hard_kill_bytes: int) -> tuple[bytes, bytes, bool, bool, bool]:
     """Read stdout/stderr non-blocking with strict RAM cap and hard timeout."""
     assert proc.stdout is not None and proc.stderr is not None
@@ -204,25 +260,22 @@ def _read_bounded(proc: subprocess.Popen, *, timeout_s: float, max_bytes: int, h
             break
 
     if timed_out or output_flood:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill_tree(proc.pid)
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
             pass
-        proc.kill()
-        proc.wait(timeout=2.0)
 
     truncated = (total_out > max_bytes) or (total_err > max_bytes) or output_flood
     return bytes(out_buf), bytes(err_buf), truncated, timed_out, output_flood
 
 
 def handle_exec(msg: dict) -> dict:
+    req_id = msg.get("id", 0)
     actor = msg["actor"]
     command = msg["command"]
     timeout_s = float(msg.get("timeout", 30.0))
@@ -232,16 +285,24 @@ def handle_exec(msg: dict) -> dict:
     nproc_limit = int(msg.get("command_nproc_limit", 0))
     uid, ns_pid = NS_PIDS[actor]
 
-    # Build clean per-command wrapper:
+    # Build clean per-command wrapper executed from a private temp script inside the actor's /tmp:
+    # - /proc/<pid>/cmdline stays `bash -l /tmp/.cmd_<id>.sh`, so `pkill -f <script>` NEVER kills the agent's own shell!
     # - umask 000 lets peers collaborate inside shared /var/tmp/exports/project subdirectories
-    #   while each agent's private /workspace remains mode 0700 inside its own mount namespace!
+    #   while each agent's private /workspace remains mode 0700 inside its own mount namespace.
     # - per-command RLIMIT_AS & RLIMIT_NPROC isolate runaway allocations/forks per agent.
     preamble = ["umask 000"]
     if mem_limit_mb > 0:
         preamble.append(f"ulimit -v {mem_limit_mb * 1024} 2>/dev/null || true")
     if nproc_limit > 0:
         preamble.append(f"ulimit -u {nproc_limit} 2>/dev/null || true")
-    wrapped_cmd = "; ".join(preamble) + "\n" + command
+    wrapped_cmd = "; ".join(preamble) + "\n" + command + "\n"
+
+    script_name = f".cmd_{req_id}_{threading.get_ident()}.sh"
+    host_script = Path(f"/proc/{ns_pid}/root/tmp/{script_name}")
+    guest_script = f"/tmp/{script_name}"
+    host_script.write_text(wrapped_cmd, encoding="utf-8")
+    os.chown(host_script, uid, uid)
+    os.chmod(host_script, 0o600)
 
     argv = [
         "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
@@ -256,7 +317,7 @@ def handle_exec(msg: dict) -> dict:
         "MKL_NUM_THREADS=1",
         "NUMEXPR_NUM_THREADS=1",
         "PYTHONDONTWRITEBYTECODE=1",
-        "bash", "-lc", wrapped_cmd,
+        "bash", "-l", guest_script,
     ]
     t0 = time.monotonic()
     proc = subprocess.Popen(
@@ -278,10 +339,16 @@ def handle_exec(msg: dict) -> dict:
                     s.close()
             except OSError:
                 pass
+        try:
+            host_script.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     rc = 124 if timed_out else (137 if flood else (proc.returncode if proc.returncode is not None else -1))
     stderr_txt = err_b.decode("utf-8", "replace")
-    if flood:
+    if timed_out:
+        stderr_txt += f"\n[command timed out after {int(timeout_s)}s]"
+    elif flood:
         stderr_txt += "\n[command terminated: output exceeded 4 MiB safety limit]"
     return {
         "ok": True,
@@ -293,6 +360,15 @@ def handle_exec(msg: dict) -> dict:
         "output_flood": flood,
         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
     }
+
+
+def handle_kill_actor(msg: dict) -> dict:
+    actor = msg["actor"]
+    entry = NS_PIDS.get(actor)
+    if not entry:
+        return {"ok": True, "killed": 0}
+    uid, _ = entry
+    return {"ok": True, "killed": _kill_uid(uid)}
 
 
 def _kill_all_workers() -> None:
@@ -432,6 +508,8 @@ def main() -> None:
                 res = handle_bootstrap(msg)
             elif op == "exec":
                 res = handle_exec(msg)
+            elif op == "kill_actor":
+                res = handle_kill_actor(msg)
             elif op == "capture_final":
                 res = handle_capture_final(msg)
             elif op == "ping":
