@@ -49,9 +49,10 @@ html, body {
   justify-content: space-between;
   padding: 7px 14px;
   color: #ffffff;
-  font-size: 13.5px;
+  font-family: "Liberation Serif", Georgia, "DejaVu Serif", serif;
+  font-size: 14.5px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
   flex-shrink: 0;
 }
 .tile-pill {
@@ -524,16 +525,17 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     return W, H, _html_doc(W, H, body)
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 2: RQ-Driven Real Sample Data Point (N=128)
+# FIGURE 2: Borderless Editorial Real Sample Data Point (N = 128)
 # Canvas: 1350 x 510 px  (ICML 6.75 x 2.55 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
     W, H = 1350, 510
+    SERIF = '"Liberation Serif", Georgia, "DejaVu Serif", serif'
 
     circles = bundle["fig2_n32_circles"]
     radii = [c[2] for c in circles]
     rmin, rmax = min(radii), max(radii)
-    sq_x, sq_y, sq_s = 138, 60, 226
+    sq_x, sq_y, sq_s = 139, 64, 224
 
     contact_lines = []
     for i in range(len(circles)):
@@ -543,16 +545,16 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
             if abs(math.hypot(x1 - x2, y1 - y2) - (r1 + r2)) < 3e-3:
                 px1, py1 = sq_x + x1 * sq_s, sq_y + (1 - y1) * sq_s
                 px2, py2 = sq_x + x2 * sq_s, sq_y + (1 - y2) * sq_s
-                contact_lines.append(f'<line x1="{px1:.1f}" y1="{py1:.1f}" x2="{px2:.1f}" y2="{py2:.1f}" stroke="#94A3B8" stroke-width="0.9" opacity="0.5"/>')
+                contact_lines.append(f'<line x1="{px1:.1f}" y1="{py1:.1f}" x2="{px2:.1f}" y2="{py2:.1f}" stroke="#7B93AE" stroke-width="0.9" opacity="0.45"/>')
 
     def _disk_color(r: float) -> str:
         t = (r - rmin) / max(1e-9, rmax - rmin)
         if t < 0.5:
             u = t * 2
-            c0, c1 = (143, 211, 193), (68, 138, 196)
+            c0, c1 = (116, 190, 179), (98, 152, 206)
         else:
             u = (t - 0.5) * 2
-            c0, c1 = (68, 138, 196), (34, 82, 152)
+            c0, c1 = (98, 152, 206), (62, 108, 178)
         rgb = tuple(int(c0[k] + (c1[k] - c0[k]) * u) for k in range(3))
         return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
 
@@ -561,8 +563,9 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
         cx = sq_x + x * sq_s
         cy = sq_y + (1 - y) * sq_s
         rr = r * sq_s
-        disk_els.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{rr:.2f}" fill="{_disk_color(r)}" fill-opacity="0.92" stroke="#1E293B" stroke-width="1.1"/>')
+        disk_els.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{rr:.2f}" fill="{_disk_color(r)}" fill-opacity="0.92" stroke="#243040" stroke-width="1.05"/>')
 
+    # Panel (a): Borderless spontaneous division into 4 #channels on #EAF1F9
     panel_a_svg = f"""
     <svg width="100%" height="446" viewBox="0 0 400 446">
       <defs>
@@ -571,182 +574,185 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
         </marker>
       </defs>
 
-      <!-- Top unassigned crowd -->
-      <rect x="12" y="10" width="376" height="104" rx="12" fill="#FFFFFF"/>
-      <text x="200" y="30" text-anchor="middle" font-size="11.8" font-weight="700" fill="#475569">t = 0 min · 128 Identical Unassigned Agents</text>
-      {bot_svg("a-curious", 68, 74, 58)}
-      {bot_svg("b-curious", 124, 76, 58)}
-      {bot_svg("c-curious", 180, 72, 58)}
-      {bot_svg("d-curious", 236, 76, 58)}
-      {bot_svg("a-curious", 292, 74, 58)}
-      {bot_svg("b-curious", 344, 76, 52)}
+      <!-- Top unassigned crowd directly on soft pastel blue -->
+      <text x="200" y="28" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.5" font-weight="700" fill="#2A4D8F">t = 0 min · 128 identical unassigned agents</text>
+      {bot_svg("a-curious", 66, 70, 56)}
+      {bot_svg("b-curious", 120, 70, 56)}
+      {bot_svg("c-curious", 174, 70, 56)}
+      {bot_svg("d-curious", 228, 70, 56)}
+      {bot_svg("a-curious", 282, 70, 56)}
+      {bot_svg("b-curious", 336, 70, 52, 0.70)}
 
-      <!-- Split arrows -->
-      <path d="M120 116 Q102 136 102 154" fill="none" stroke="#5483D6" stroke-width="2.2" marker-end="url(#fa2)"/>
-      <path d="M280 116 Q298 136 298 154" fill="none" stroke="#5483D6" stroke-width="2.2" marker-end="url(#fa2)"/>
-      <rect x="134" y="124" width="132" height="24" rx="12" fill="#FFFFFF"/>
-      <text x="200" y="140" text-anchor="middle" font-size="11" font-weight="700" fill="#1E40AF">0.3–8.3 min · Self-Split</text>
+      <!-- Clean branching split arrows -->
+      <path d="M124 102 Q104 124 104 146" fill="none" stroke="#5483D6" stroke-width="2.1" marker-end="url(#fa2)"/>
+      <path d="M276 102 Q296 124 296 146" fill="none" stroke="#5483D6" stroke-width="2.1" marker-end="url(#fa2)"/>
+      <text x="200" y="130" text-anchor="middle" font-family={SERIF!r} font-size="11.6" font-weight="700" fill="#2A4D8F">0.3–8.3 min · Self-Split</text>
 
-      <!-- 4 Emergent #Channel Islands -->
-      <rect x="12" y="160" width="182" height="130" rx="12" fill="#FFFFFF"/>
-      <rect x="22" y="169" width="110" height="22" rx="11" fill="#5483D6"/>
-      <text x="77" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#circle-packing</text>
-      <text x="184" y="184" text-anchor="end" font-size="10.5" font-weight="700" fill="#5483D6">60</text>
-      {bot_svg("a-speaking", 60, 228, 62)}
-      {bot_svg("b-focused", 114, 234, 58)}
-      {bot_svg("a-attentive", 158, 226, 52)}
-      <text x="103" y="278" text-anchor="middle" font-size="10.4" font-weight="600" fill="#334155">“Sharing n=26, 32 seeds”</text>
+      <!-- Subtle hairline 2x2 grid separating the 4 emergent #channels (zero white boxes!) -->
+      <line x1="200" y1="158" x2="200" y2="430" stroke="#C7D8EE" stroke-width="1.2" stroke-dasharray="4 4"/>
+      <line x1="18" y1="296" x2="382" y2="296" stroke="#C7D8EE" stroke-width="1.2" stroke-dasharray="4 4"/>
 
-      <rect x="206" y="160" width="182" height="130" rx="12" fill="#FFFFFF"/>
-      <rect x="216" y="169" width="96" height="22" rx="11" fill="#4CA89A"/>
-      <text x="264" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#verification</text>
-      <text x="378" y="184" text-anchor="end" font-size="10.5" font-weight="700" fill="#1F5F5B">36</text>
-      {bot_svg("b-squinting", 256, 228, 62)}
-      {bot_svg("c-focused", 318, 232, 60)}
-      <circle cx="362" cy="222" r="14" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
-      <path d="M356 222 L360 226 L369 217" fill="none" stroke="#15803D" stroke-width="2.4" stroke-linecap="round"/>
-      <text x="297" y="278" text-anchor="middle" font-size="10.4" font-weight="600" fill="#1F5F5B">“Exact rational check ✓”</text>
+      <!-- Channel 1: #circle-packing -->
+      <rect x="20" y="162" width="108" height="22" rx="11" fill="#5483D6"/>
+      <text x="74" y="177" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#circle-packing</text>
+      <text x="184" y="177" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#2A4D8F">60 msgs</text>
+      {bot_svg("a-speaking", 56, 224, 58)}
+      {bot_svg("b-focused", 108, 226, 56)}
+      {bot_svg("a-attentive", 156, 224, 52)}
+      <text x="102" y="274" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#3B4E66">“Sharing n=26, 32 seeds”</text>
 
-      <rect x="12" y="302" width="182" height="130" rx="12" fill="#FFFFFF"/>
-      <rect x="22" y="311" width="76" height="22" rx="11" fill="#D6983A"/>
-      <text x="60" y="326" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#packing</text>
-      <text x="184" y="326" text-anchor="end" font-size="10.5" font-weight="700" fill="#92400E">15</text>
-      {bot_svg("c-speaking", 68, 372, 60)}
-      {bot_svg("d-attentive", 136, 374, 58)}
-      <text x="103" y="420" text-anchor="middle" font-size="10.4" font-weight="600" fill="#784B0D">“Sharing fast C++ code”</text>
+      <!-- Channel 2: #verification -->
+      <rect x="216" y="162" width="96" height="22" rx="11" fill="#4CA89A"/>
+      <text x="264" y="177" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#verification</text>
+      <text x="382" y="177" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#23685F">36 msgs</text>
+      {bot_svg("b-squinting", 254, 224, 58)}
+      {bot_svg("c-focused", 316, 224, 58)}
+      <circle cx="364" cy="222" r="13.5" fill="#DDF0EC" stroke="#368A7B" stroke-width="1.6"/>
+      <path d="M358 222 L362 226 L371 217" fill="none" stroke="#23685F" stroke-width="2.3" stroke-linecap="round"/>
+      <text x="298" y="274" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#23685F">“Exact rational check ✓”</text>
 
-      <rect x="206" y="302" width="182" height="130" rx="12" fill="#FFFFFF"/>
-      <rect x="216" y="311" width="84" height="22" rx="11" fill="#8B72C7"/>
-      <text x="258" y="326" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#heilbronn</text>
-      <text x="378" y="326" text-anchor="end" font-size="10.5" font-weight="700" fill="#5B21B6">8.3m</text>
-      {bot_svg("d-curious", 262, 372, 60)}
-      {bot_svg("a-focused", 330, 374, 58)}
-      <text x="297" y="420" text-anchor="middle" font-size="10.4" font-weight="600" fill="#5B21B6">“Taking triangle lane!”</text>
+      <!-- Channel 3: #packing -->
+      <rect x="20" y="310" width="76" height="22" rx="11" fill="#C98A3A"/>
+      <text x="58" y="325" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#packing</text>
+      <text x="184" y="325" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#8C581A">15 msgs</text>
+      {bot_svg("c-speaking", 68, 372, 58)}
+      {bot_svg("d-attentive", 136, 372, 58)}
+      <text x="102" y="422" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#7A4D18">“Sharing fast C++ code”</text>
+
+      <!-- Channel 4: #heilbronn -->
+      <rect x="216" y="310" width="84" height="22" rx="11" fill="#8670C2"/>
+      <text x="258" y="325" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#heilbronn</text>
+      <text x="382" y="325" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#524088">8.3 min</text>
+      {bot_svg("d-curious", 264, 372, 58)}
+      {bot_svg("a-focused", 332, 372, 58)}
+      <text x="298" y="422" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#524088">“Taking triangle lane!”</text>
     </svg>
     """
 
+    # Panel (b): Borderless R61 -> R97 -> R75 verified relay on #E3F3EF
     panel_b_svg = f"""
     <svg width="100%" height="446" viewBox="0 0 502 446">
       <defs>
         <marker id="fb2-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#15803D"/>
+          <path d="M0 1 L9 5 L0 9 z" fill="#23685F"/>
         </marker>
         <marker id="fb2-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#3B71CA"/>
+          <path d="M0 1 L9 5 L0 9 z" fill="#4D79C2"/>
         </marker>
       </defs>
 
-      <!-- Top verified stamp -->
-      <rect x="96" y="10" width="310" height="36" rx="18" fill="#FFFFFF"/>
-      <text x="251" y="33" text-anchor="middle" font-size="13.5" font-weight="800" fill="#14533E">Verified n = 32 : Σrᵢ = 2.939573 ✓</text>
+      <!-- Top verified result directly on soft seafoam canvas -->
+      <text x="251" y="32" text-anchor="middle" font-family={SERIF!r} font-size="15.2" font-weight="700" fill="#184C44">Verified n = 32 :  Σrᵢ = 2.939573 ✓</text>
+      <text x="251" y="50" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" fill="#3B6C64">Exceeds AlphaEvolve (2.93794) · Also verified n = 26 : 2.635983</text>
 
       <!-- Real n=32 unit square -->
-      <rect x="{sq_x-8}" y="{sq_y-8}" width="{sq_s+16}" height="{sq_s+16}" rx="11" fill="#FFFFFF"/>
-      <rect x="{sq_x}" y="{sq_y}" width="{sq_s}" height="{sq_s}" fill="#F8FBFE" stroke="#0F172A" stroke-width="2"/>
+      <rect x="{sq_x}" y="{sq_y}" width="{sq_s}" height="{sq_s}" fill="#F7FAFE" stroke="#243040" stroke-width="1.9"/>
       {''.join(contact_lines)}
       {''.join(disk_els)}
 
-      <!-- Left Robot: R61 (Seed) -->
-      <rect x="8" y="96" width="108" height="156" rx="13" fill="#FFFFFF"/>
-      {bot_svg("b-focused", 62, 142, 74)}
-      <text x="62" y="192" text-anchor="middle" font-size="13" font-weight="800" fill="#1E40AF">R61</text>
-      <text x="62" y="211" text-anchor="middle" font-size="10.8" font-weight="700" fill="#334155">“Found a seed!”</text>
-      <text x="62" y="232" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">2.939493</text>
+      <!-- Left Robot: R61 (Seed) floating directly on seafoam -->
+      {bot_svg("b-focused", 66, 138, 72)}
+      <text x="66" y="186" text-anchor="middle" font-family={SERIF!r} font-size="14" font-weight="700" fill="#2A4D8F">R61</text>
+      <text x="66" y="204" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#334155">“Found a seed!”</text>
+      <text x="66" y="223" text-anchor="middle" font-size="11" font-weight="700" fill="#465568">2.939493</text>
 
-      <!-- Right Robot: R75 (Auditor) -->
-      <rect x="386" y="96" width="108" height="156" rx="13" fill="#FFFFFF"/>
-      {bot_svg("c-relieved", 440, 142, 74)}
-      <text x="440" y="192" text-anchor="middle" font-size="13" font-weight="800" fill="#92400E">R75</text>
-      <text x="440" y="211" text-anchor="middle" font-size="10.8" font-weight="700" fill="#334155">“All checks pass”</text>
-      <text x="440" y="232" text-anchor="middle" font-size="11" font-weight="800" fill="#15803D">Verified ✓</text>
+      <!-- Right Robot: R75 (Auditor) floating directly on seafoam -->
+      {bot_svg("c-relieved", 436, 138, 72)}
+      <text x="436" y="186" text-anchor="middle" font-family={SERIF!r} font-size="14" font-weight="700" fill="#8C581A">R75</text>
+      <text x="436" y="204" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#334155">“All checks pass”</text>
+      <text x="436" y="223" text-anchor="middle" font-size="11.2" font-weight="700" fill="#23685F">Verified ✓</text>
 
-      <!-- Bottom Robot: R97 (Polish & Proof) -->
-      <rect x="86" y="330" width="330" height="102" rx="14" fill="#FFFFFF"/>
-      {bot_svg("a-speaking", 142, 381, 80)}
-      <text x="194" y="362" font-size="13.2" font-weight="800" fill="#14533E">R97 · “Polished R61’s centers!”</text>
-      <text x="194" y="384" font-size="11.5" font-weight="800" fill="#15803D">+7.9×10⁻⁵ → 2.939573 ✓</text>
-      <text x="194" y="406" font-size="10.8" font-weight="600" fill="#475569">Exact proof · Also n=26: 2.635983</text>
+      <!-- Subtle hairline separating bottom R97 polish stage -->
+      <line x1="94" y1="322" x2="408" y2="322" stroke="#BBE0D9" stroke-width="1.1" stroke-dasharray="4 4"/>
 
-      <!-- Relay arrows -->
-      <path d="M60 254 Q60 348 84 368" fill="none" stroke="#3B71CA" stroke-width="2.8" marker-end="url(#fb2-b)"/>
-      <path d="M418 368 Q442 348 442 256" fill="none" stroke="#15803D" stroke-width="2.8" marker-end="url(#fb2-g)"/>
-      <line x1="251" y1="328" x2="251" y2="300" stroke="#15803D" stroke-width="2.4" marker-end="url(#fb2-g)"/>
+      <!-- Bottom Robot: R97 (Polish & Proof) floating directly on seafoam -->
+      {bot_svg("a-speaking", 142, 378, 76)}
+      <text x="194" y="358" font-family={SERIF!r} font-size="14.2" font-weight="700" fill="#184C44">R97 · <tspan font-style="italic" font-size="13">“Polished R61’s centers!”</tspan></text>
+      <text x="194" y="381" font-size="12" font-weight="700" fill="#23685F">+7.9×10⁻⁵ → 2.939573 ✓</text>
+      <text x="194" y="403" font-family={SERIF!r} font-size="11.5" fill="#465568">Joint SLSQP + exact rational proof</text>
+
+      <!-- Graceful curved relay arrows -->
+      <path d="M64 238 Q64 358 96 376" fill="none" stroke="#4D79C2" stroke-width="2.5" marker-end="url(#fb2-b)"/>
+      <path d="M406 376 Q438 358 438 240" fill="none" stroke="#23685F" stroke-width="2.5" marker-end="url(#fb2-g)"/>
+      <line x1="251" y1="320" x2="251" y2="296" stroke="#23685F" stroke-width="2.2" marker-end="url(#fb2-g)"/>
     </svg>
     """
 
+    # Panel (c): Borderless unprompted role differentiation on #F3EFF9
     panel_c_svg = f"""
     <svg width="100%" height="446" viewBox="0 0 386 446">
       <defs>
         <marker id="fc2-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#7C3AED"/>
+          <path d="M0 1 L9 5 L0 9 z" fill="#7F6BB8"/>
         </marker>
       </defs>
 
-      <!-- Top crowd -->
-      <rect x="12" y="10" width="362" height="84" rx="12" fill="#FFFFFF"/>
-      {bot_svg("a-focused", 56, 52, 54)}
-      {bot_svg("b-focused", 96, 54, 54)}
-      {bot_svg("c-focused", 136, 52, 54)}
-      {bot_svg("d-focused", 176, 54, 54)}
-      <text x="286" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="#1E293B">~100 Solvers</text>
-      <text x="286" y="67" text-anchor="middle" font-size="11" font-weight="600" fill="#64748B">Crowded search pool</text>
+      <!-- Top solver pool directly on lavender -->
+      {bot_svg("a-focused", 54, 48, 52)}
+      {bot_svg("b-focused", 94, 48, 52)}
+      {bot_svg("c-focused", 134, 48, 52)}
+      {bot_svg("d-focused", 174, 48, 52)}
+      <text x="288" y="44" text-anchor="middle" font-family={SERIF!r} font-size="14" font-weight="700" fill="#243040">~100 Solvers</text>
+      <text x="288" y="63" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#5A6B82">Crowded search pool</text>
 
       <!-- Peel-off arrow -->
-      <line x1="193" y1="96" x2="193" y2="126" stroke="#7C3AED" stroke-width="2.4" marker-end="url(#fc2-p)"/>
-      <rect x="210" y="100" width="146" height="22" rx="11" fill="#FFFFFF"/>
-      <text x="283" y="115" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5B21B6">Peel off unprompted</text>
+      <line x1="193" y1="84" x2="193" y2="118" stroke="#7F6BB8" stroke-width="2.2" marker-end="url(#fc2-p)"/>
+      <text x="206" y="106" font-family={SERIF!r} font-style="italic" font-size="11.2" font-weight="700" fill="#524088">Peel off unprompted</text>
 
-      <!-- Niche 1: R05 Theory -->
-      <rect x="12" y="132" width="362" height="144" rx="13" fill="#FFFFFF"/>
-      <rect x="24" y="142" width="144" height="22" rx="11" fill="#8B72C7"/>
-      <text x="96" y="157" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">R05 · Theory Niche</text>
-      {bot_svg("a-squinting", 70, 214, 86)}
-      <rect x="130" y="172" width="232" height="92" rx="10" fill="#F8F5FF"/>
-      <circle cx="166" cy="218" r="18" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.8"/>
-      <line x1="166" y1="218" x2="188" y2="206" stroke="#6D28D9" stroke-width="2" marker-end="url(#fc2-p)"/>
-      <line x1="166" y1="218" x2="144" y2="206" stroke="#6D28D9" stroke-width="2" marker-end="url(#fc2-p)"/>
-      <line x1="166" y1="218" x2="166" y2="242" stroke="#6D28D9" stroke-width="2" marker-end="url(#fc2-p)"/>
-      <text x="204" y="196" font-size="11.5" font-weight="800" fill="#3B1D6E">“100 run solvers —</text>
-      <text x="204" y="214" font-size="11.5" font-weight="800" fill="#3B1D6E">I’ll prove rigidity!”</text>
-      <text x="204" y="237" font-size="10.5" font-weight="600" fill="#475569">KKT optimality &amp;</text>
-      <text x="204" y="253" font-size="10.5" font-weight="600" fill="#475569">global upper bounds</text>
+      <line x1="20" y1="126" x2="366" y2="126" stroke="#D3C8EC" stroke-width="1.1" stroke-dasharray="4 4"/>
 
-      <!-- Niche 2: R51 & R07 Heilbronn -->
-      <rect x="12" y="288" width="362" height="144" rx="13" fill="#FFFFFF"/>
-      <rect x="24" y="298" width="166" height="22" rx="11" fill="#5483D6"/>
-      <text x="107" y="313" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">R51 &amp; R07 · Sub-Problem</text>
-      {bot_svg("c-curious", 56, 370, 74)}
-      {bot_svg("b-focused", 100, 386, 64)}
-      <rect x="140" y="328" width="222" height="92" rx="10" fill="#F2F7FD"/>
-      <rect x="152" y="348" width="52" height="52" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
-      <polygon points="158,394 198,390 176,354" fill="#BFDBFE" fill-opacity="0.75" stroke="#285F97" stroke-width="1.5"/>
-      <circle cx="158" cy="394" r="3.2" fill="#0F172A"/>
-      <circle cx="198" cy="390" r="3.2" fill="#0F172A"/>
-      <circle cx="176" cy="354" r="3.2" fill="#0F172A"/>
-      <circle cx="196" cy="356" r="3.2" fill="#0F172A"/>
-      <circle cx="158" cy="360" r="3.2" fill="#0F172A"/>
-      <text x="216" y="354" font-size="11.5" font-weight="800" fill="#163D73">“Avoid 128×</text>
-      <text x="216" y="372" font-size="11.5" font-weight="800" fill="#163D73">redundancy!”</text>
-      <text x="216" y="394" font-size="10.5" font-weight="600" fill="#475569">Heilbronn triangles</text>
-      <text x="216" y="410" font-size="10.5" font-weight="600" fill="#475569">n = 11..14 verified</text>
+      <!-- Niche 1: R05 Theory (directly on lavender) -->
+      <rect x="20" y="138" width="144" height="22" rx="11" fill="#8670C2"/>
+      <text x="92" y="153" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">R05 · Theory Niche</text>
+      {bot_svg("a-squinting", 66, 214, 80)}
+
+      <!-- Clean KKT rigidity stress icon + serif quote -->
+      <circle cx="152" cy="214" r="19" fill="#E6DFF5" stroke="#6E5CA8" stroke-width="1.6"/>
+      <line x1="152" y1="214" x2="174" y2="202" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
+      <line x1="152" y1="214" x2="130" y2="202" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
+      <line x1="152" y1="214" x2="152" y2="238" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
+      <text x="192" y="196" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#3B2B6E">“100 run solvers —</text>
+      <text x="192" y="214" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#3B2B6E">I’ll prove rigidity!”</text>
+      <text x="192" y="236" font-size="10.8" font-weight="600" fill="#465568">KKT optimality &amp;</text>
+      <text x="192" y="252" font-size="10.8" font-weight="600" fill="#465568">global upper bounds</text>
+
+      <line x1="20" y1="278" x2="366" y2="278" stroke="#D3C8EC" stroke-width="1.1" stroke-dasharray="4 4"/>
+
+      <!-- Niche 2: R51 & R07 Heilbronn (directly on lavender) -->
+      <rect x="20" y="292" width="166" height="22" rx="11" fill="#5483D6"/>
+      <text x="103" y="307" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">R51 &amp; R07 · Sub-Problem</text>
+      {bot_svg("c-curious", 52, 368, 68)}
+      {bot_svg("b-focused", 96, 384, 62)}
+
+      <rect x="138" y="346" width="54" height="54" rx="3" fill="#F7FAFE" stroke="#2A4D8F" stroke-width="1.4"/>
+      <polygon points="145,393 186,389 163,353" fill="#BFD5F4" fill-opacity="0.78" stroke="#4D79C2" stroke-width="1.4"/>
+      <circle cx="145" cy="393" r="3.0" fill="#243040"/>
+      <circle cx="186" cy="389" r="3.0" fill="#243040"/>
+      <circle cx="163" cy="353" r="3.0" fill="#243040"/>
+      <circle cx="184" cy="355" r="3.0" fill="#243040"/>
+      <circle cx="145" cy="359" r="3.0" fill="#243040"/>
+      <text x="206" y="356" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#2A4D8F">“Avoid 128×</text>
+      <text x="206" y="374" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#2A4D8F">redundancy!”</text>
+      <text x="206" y="396" font-size="10.8" font-weight="600" fill="#465568">Heilbronn triangles</text>
+      <text x="206" y="412" font-size="10.8" font-weight="600" fill="#465568">n = 11..14 verified</text>
     </svg>
     """
 
     body = f"""
     <div style="display:flex;align-items:stretch;gap:12px;padding:12px 14px;height:100%;">
       <!-- Exact width: 400 + 506 + 392 + 24 gaps + 28 pad = 1350px -->
-      <div class="tile" style="width:400px;flex-shrink:0;background:#EAF1FB;">
-        <div class="tile-bar" style="background:#5483D6;">(a) How do 128 agents divide the work?</div>
+      <div class="tile" style="width:400px;flex-shrink:0;background:#EAF1F9;">
+        <div class="tile-bar" style="background:#5483D6;">(a) Spontaneous Division into #Channels</div>
         <div class="tile-body">{panel_a_svg}</div>
       </div>
 
-      <div class="tile" style="width:506px;flex-shrink:0;background:#E5F5F2;">
-        <div class="tile-bar" style="background:#4CA89A;">(b) Can peers relay-refine a real solution?</div>
+      <div class="tile" style="width:506px;flex-shrink:0;background:#E3F3EF;">
+        <div class="tile-bar" style="background:#4CA89A;">(b) Multi-Agent Relay Refinement</div>
         <div class="tile-body">{panel_b_svg}</div>
       </div>
 
-      <div class="tile" style="width:392px;flex-shrink:0;background:#F3EFFB;">
-        <div class="tile-bar" style="background:#8B72C7;">(c) Do distinct roles emerge unprompted?</div>
+      <div class="tile" style="width:392px;flex-shrink:0;background:#F3EFF9;">
+        <div class="tile-bar" style="background:#8670C2;">(c) Unprompted Role Differentiation</div>
         <div class="tile-body">{panel_c_svg}</div>
       </div>
     </div>
@@ -755,240 +761,258 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 3: 2x2 Field Guide of Four Emergent Organizational Modes at N=128
-# Canvas: 1350 x 770 px  (ICML 6.75 x 3.85 in)
+# FIGURE 3: Borderless Editorial Field Guide of 4 Emergent Topologies at N = 128
+# Synced verbatim with Figure 1's literature-grounded taxonomy
+# Canvas: 1350 x 750 px  (ICML 6.75 x 3.75 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig3_html() -> tuple[int, int, str]:
-    W, H = 1350, 770
+    W, H = 1350, 750
+    SERIF = '"Liberation Serif", Georgia, "DejaVu Serif", serif'
 
-    # Mode (a): Decentralized Federation (DeepSeek)
+    # Mode (a): Federation (Horling & Lesser, 2004) — DeepSeek-V4.1-Flash, N = 128
     mode_a_svg = f"""
-    <svg width="100%" height="320" viewBox="0 0 652 320">
-      <line x1="166" y1="98" x2="296" y2="98" stroke="#5483D6" stroke-width="2.5" stroke-dasharray="5 4"/>
-      <line x1="166" y1="224" x2="296" y2="224" stroke="#5483D6" stroke-width="2.5" stroke-dasharray="5 4"/>
-      <line x1="112" y1="146" x2="112" y2="176" stroke="#5483D6" stroke-width="2.5" stroke-dasharray="5 4"/>
-      <line x1="354" y1="146" x2="354" y2="176" stroke="#5483D6" stroke-width="2.5" stroke-dasharray="5 4"/>
+    <svg width="100%" height="314" viewBox="0 0 652 314">
+      <!-- Speech line directly on pastel blue -->
+      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#2A4D8F">“Split cleanly into 5 specialized #channels”</text>
 
-      <!-- 4 Autonomous #channel Sub-Teams -->
-      <rect x="16" y="34" width="190" height="114" rx="13" fill="#FFFFFF"/>
-      <rect x="26" y="42" width="76" height="20" rx="10" fill="#5483D6"/>
-      <text x="64" y="56" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#theory</text>
-      {bot_svg("a-curious", 66, 106, 64)}
-      {bot_svg("a-focused", 124, 108, 60)}
-      {bot_svg("a-relieved", 174, 100, 54)}
+      <!-- Subtle dashed cross-channel relay bridges -->
+      <line x1="168" y1="98" x2="294" y2="98" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
+      <line x1="168" y1="226" x2="294" y2="226" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
+      <line x1="112" y1="146" x2="112" y2="178" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
+      <line x1="354" y1="146" x2="354" y2="178" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
 
-      <rect x="256" y="34" width="190" height="114" rx="13" fill="#FFFFFF"/>
-      <rect x="266" y="42" width="88" height="20" rx="10" fill="#5483D6"/>
-      <text x="310" y="56" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#numerics</text>
-      {bot_svg("a-speaking", 308, 106, 64)}
-      {bot_svg("b-focused", 366, 108, 60)}
-      {bot_svg("a-curious", 414, 100, 54)}
+      <!-- 4 translucent sub-team clusters (no stark white cards!) -->
+      <rect x="20" y="38" width="188" height="110" rx="14" fill="#DCE8F8" stroke="#ADC5E8" stroke-width="1.1"/>
+      <rect x="30" y="46" width="76" height="20" rx="10" fill="#5483D6"/>
+      <text x="68" y="60" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#theory</text>
+      {bot_svg("a-curious", 66, 108, 60)}
+      {bot_svg("a-focused", 122, 108, 58)}
+      {bot_svg("a-relieved", 174, 106, 52)}
 
-      <rect x="16" y="174" width="190" height="114" rx="13" fill="#FFFFFF"/>
-      <rect x="26" y="182" width="86" height="20" rx="10" fill="#4CA89A"/>
-      <text x="69" y="196" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#auditing</text>
-      {bot_svg("b-squinting", 68, 246, 64)}
-      {bot_svg("a-attentive", 128, 248, 60)}
-      <circle cx="180" cy="240" r="15" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.7"/>
-      <path d="M174 240 L178 244 L187 235" fill="none" stroke="#15803D" stroke-width="2.5" stroke-linecap="round"/>
+      <rect x="256" y="38" width="188" height="110" rx="14" fill="#DCE8F8" stroke="#ADC5E8" stroke-width="1.1"/>
+      <rect x="266" y="46" width="86" height="20" rx="10" fill="#5483D6"/>
+      <text x="309" y="60" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#numerics</text>
+      {bot_svg("a-speaking", 304, 108, 60)}
+      {bot_svg("b-focused", 360, 108, 58)}
+      {bot_svg("a-curious", 410, 106, 52)}
 
-      <rect x="256" y="174" width="190" height="114" rx="13" fill="#FFFFFF"/>
-      <rect x="266" y="182" width="90" height="20" rx="10" fill="#8B72C7"/>
-      <text x="311" y="196" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#synthesis</text>
-      {bot_svg("a-relieved", 314, 246, 64)}
-      {bot_svg("b-curious", 384, 246, 60)}
+      <rect x="20" y="176" width="188" height="110" rx="14" fill="#DDF0EC" stroke="#9FD2C8" stroke-width="1.1"/>
+      <rect x="30" y="184" width="84" height="20" rx="10" fill="#4CA89A"/>
+      <text x="72" y="198" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#auditing</text>
+      {bot_svg("b-squinting", 68, 246, 60)}
+      {bot_svg("a-attentive", 128, 246, 58)}
+      <circle cx="180" cy="242" r="14" fill="#EAF7F4" stroke="#368A7B" stroke-width="1.6"/>
+      <path d="M174 242 L178 246 L187 237" fill="none" stroke="#23685F" stroke-width="2.4" stroke-linecap="round"/>
 
-      <!-- Speech caption -->
-      <rect x="132" y="6" width="204" height="22" rx="11" fill="#FFFFFF"/>
-      <text x="234" y="21" text-anchor="middle" font-size="10.8" font-weight="700" fill="#1E40AF">“Split cleanly into 5 #channels!”</text>
+      <rect x="256" y="176" width="188" height="110" rx="14" fill="#E8E1F6" stroke="#C2B4E3" stroke-width="1.1"/>
+      <rect x="266" y="184" width="88" height="20" rx="10" fill="#8670C2"/>
+      <text x="310" y="198" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#synthesis</text>
+      {bot_svg("a-relieved", 312, 246, 60)}
+      {bot_svg("b-curious", 382, 246, 58)}
 
-      <!-- Right Output Tower -->
-      <rect x="466" y="20" width="170" height="282" rx="14" fill="#FFFFFF"/>
-      <text x="551" y="46" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1E3A5F">/project Output</text>
-      <rect x="484" y="62" width="134" height="30" rx="7" fill="#DBEAFE"/>
-      <text x="551" y="81" text-anchor="middle" font-size="11.2" font-weight="700" fill="#1E3A5F">297 Code Files</text>
-      <rect x="484" y="99" width="134" height="30" rx="7" fill="#DCFCE7"/>
-      <text x="551" y="118" text-anchor="middle" font-size="11.2" font-weight="700" fill="#14533E">133 Audits ✓</text>
-      <rect x="484" y="136" width="134" height="30" rx="7" fill="#EDE9FE"/>
-      <text x="551" y="155" text-anchor="middle" font-size="11.2" font-weight="700" fill="#4C1D95">13 Gov · 10 Syn</text>
-      <rect x="484" y="173" width="134" height="30" rx="7" fill="#EFF6FF"/>
-      <text x="551" y="192" text-anchor="middle" font-size="11.2" font-weight="800" fill="#1E5AA8">693 Total Files</text>
+      <!-- Clean vertical editorial rule + right metrics ledger -->
+      <line x1="458" y1="20" x2="458" y2="294" stroke="#C7D8EE" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#2A4D8F">/project Output</text>
+      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#1E3A5F">693 files</text>
+      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#257456">3.15× output vs N = 64 ↑</text>
 
-      <rect x="480" y="220" width="142" height="66" rx="10" fill="#E5F5F2"/>
-      <text x="551" y="246" text-anchor="middle" font-size="12.5" font-weight="800" fill="#14533E">Cent = 0.12 ↓</text>
-      <text x="551" y="268" text-anchor="middle" font-size="11" font-weight="700" fill="#1F5F5B">3.15× output @128</text>
+      <line x1="474" y1="110" x2="636" y2="110" stroke="#CBDCEB" stroke-width="1"/>
+      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
+      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#2A4D8F">297</text>
+      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Peer audits</text>
+      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">133 ✓</text>
+      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Gov / Synth docs</text>
+      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#524088">13 / 10</text>
+      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Topic #channels</text>
+      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#2A4D8F">5</text>
+
+      <line x1="474" y1="234" x2="636" y2="234" stroke="#CBDCEB" stroke-width="1"/>
+      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#23685F">Centralization = 0.12 ↓</text>
+      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.8" fill="#5A6B82">(Horling &amp; Lesser, 2004)</text>
     </svg>
     """
 
-    # Mode (b): Centralized Star Hub (Kimi)
-    hub_cx, hub_cy = 232, 166
+    # Mode (b): Wheel / Hierarchy (Leavitt, 1951; Horling & Lesser, 2004) — Kimi-K3.1-Pro, N = 128
+    hub_cx, hub_cy = 234, 166
     spokes, sats = [], []
     for idx, deg in enumerate([0, 45, 90, 135, 180, 225, 270, 315]):
         rad = math.radians(deg)
-        sx = hub_cx + 130 * math.cos(rad)
-        sy = hub_cy + 102 * math.sin(rad)
-        spokes.append(f'<line x1="{hub_cx}" y1="{hub_cy}" x2="{sx:.1f}" y2="{sy:.1f}" stroke="#D6983A" stroke-width="2.4" opacity="0.72"/>')
-        sats.append(bot_svg("c-attentive" if idx % 2 == 0 else "c-curious", sx, sy, 54))
+        sx = hub_cx + 132 * math.cos(rad)
+        sy = hub_cy + 98 * math.sin(rad)
+        spokes.append(f'<line x1="{hub_cx}" y1="{hub_cy}" x2="{sx:.1f}" y2="{sy:.1f}" stroke="#C98A3A" stroke-width="2.2" opacity="0.72"/>')
+        sats.append(bot_svg("c-attentive" if idx % 2 == 0 else "c-curious", sx, sy, 52))
 
     mode_b_svg = f"""
-    <svg width="100%" height="320" viewBox="0 0 652 320">
-      <rect x="16" y="20" width="434" height="282" rx="14" fill="#FFFFFF"/>
-      <ellipse cx="{hub_cx}" cy="{hub_cy}" rx="130" ry="102" fill="none" stroke="#F3D49B" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <svg width="100%" height="314" viewBox="0 0 652 314">
+      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#8C581A">“Send your notes directly to me”</text>
+      <ellipse cx="{hub_cx}" cy="{hub_cy}" rx="132" ry="98" fill="none" stroke="#E5C896" stroke-width="1.4" stroke-dasharray="6 4"/>
       {''.join(spokes)}
       {''.join(sats)}
 
-      <circle cx="{hub_cx}" cy="{hub_cy}" r="50" fill="#FEF3C7" stroke="#D97706" stroke-width="2.4"/>
-      {bot_svg("c-speaking", hub_cx, hub_cy + 2, 84)}
-      <rect x="{hub_cx - 52}" y="{hub_cy + 36}" width="104" height="22" rx="11" fill="#D6983A"/>
-      <text x="{hub_cx}" y="{hub_cy + 51}" text-anchor="middle" font-size="11" font-weight="800" fill="#FFFFFF">Central Hub</text>
+      <circle cx="{hub_cx}" cy="{hub_cy}" r="48" fill="#FBEED3" stroke="#C98A3A" stroke-width="2.2"/>
+      {bot_svg("c-speaking", hub_cx, hub_cy + 1, 80)}
+      <rect x="{hub_cx - 48}" y="{hub_cy + 34}" width="96" height="20" rx="10" fill="#C98A3A"/>
+      <text x="{hub_cx}" y="{hub_cy + 48}" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">Central Hub</text>
 
-      <rect x="28" y="30" width="150" height="24" rx="12" fill="#FDF6E8"/>
-      <text x="103" y="46" text-anchor="middle" font-size="10.8" font-weight="700" fill="#92400E">“DM your notes to me!”</text>
+      <!-- Vertical rule + right metrics ledger -->
+      <line x1="458" y1="20" x2="458" y2="294" stroke="#E7D4B4" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#8C581A">/project Output</text>
+      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#6E4412">313 docs</text>
+      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#A1621B">Rich notes, code bottleneck</text>
 
-      <!-- Right Output Card -->
-      <rect x="466" y="20" width="170" height="282" rx="14" fill="#FFFFFF"/>
-      <text x="551" y="46" text-anchor="middle" font-size="12.5" font-weight="800" fill="#784B0D">/project Output</text>
-      <rect x="484" y="66" width="134" height="36" rx="7" fill="#FEF3C7"/>
-      <text x="551" y="88" text-anchor="middle" font-size="11.2" font-weight="700" fill="#784B0D">313 Docs / Notes</text>
-      <rect x="484" y="112" width="134" height="32" rx="7" fill="#DCFCE7"/>
-      <text x="551" y="132" text-anchor="middle" font-size="11.2" font-weight="700" fill="#14533E">58 Audits</text>
-      <rect x="484" y="154" width="134" height="32" rx="7" fill="#F1F5F9"/>
-      <text x="551" y="174" text-anchor="middle" font-size="11.2" font-weight="600" fill="#475569">1 Code File</text>
+      <line x1="474" y1="110" x2="636" y2="110" stroke="#E7D4B4" stroke-width="1"/>
+      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
+      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">1</text>
+      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Peer audits</text>
+      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">58</text>
+      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Total messages</text>
+      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">926</text>
+      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Direct msgs</text>
+      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">377 (41%)</text>
 
-      <rect x="480" y="220" width="142" height="66" rx="10" fill="#FDF6E8"/>
-      <text x="551" y="246" text-anchor="middle" font-size="12.5" font-weight="800" fill="#92400E">Cent = 0.50 ↑</text>
-      <text x="551" y="268" text-anchor="middle" font-size="11" font-weight="700" fill="#B45309">926 Msgs (377 DM)</text>
+      <line x1="474" y1="234" x2="636" y2="234" stroke="#E7D4B4" stroke-width="1"/>
+      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#8C581A">Centralization = 0.50 ↑</text>
+      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.6" fill="#6E6356">(Leavitt, 1951; Horling &amp; Lesser, 2004)</text>
     </svg>
     """
 
-    # Mode (c): Capacity Plateau (GLM-Flash)
+    # Mode (c): Fragmented Network (Wasserman & Faust, 1994; Borgatti, 2006) — GLM-5.3-Flash, N = 64 -> 128
     mode_c_svg = f"""
-    <svg width="100%" height="320" viewBox="0 0 652 320">
-      <!-- Left: Thriving N=64 Core -->
-      <rect x="16" y="20" width="206" height="282" rx="14" fill="#FFFFFF"/>
-      <rect x="30" y="32" width="138" height="24" rx="12" fill="#4CA89A"/>
-      <text x="99" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">N = 64 Sweet Spot</text>
-      <line x1="72" y1="122" x2="160" y2="122" stroke="#4CA89A" stroke-width="2.4"/>
-      <line x1="72" y1="122" x2="116" y2="196" stroke="#4CA89A" stroke-width="2.4"/>
-      <line x1="160" y1="122" x2="116" y2="196" stroke="#4CA89A" stroke-width="2.4"/>
-      {bot_svg("b-relieved", 72, 122, 66)}
-      {bot_svg("b-speaking", 160, 122, 66)}
-      {bot_svg("b-focused", 116, 196, 68)}
-      <text x="119" y="262" text-anchor="middle" font-size="12" font-weight="800" fill="#14533E">73% Connected</text>
-      <text x="119" y="282" text-anchor="middle" font-size="10.8" font-weight="600" fill="#1F5F5B">5× output jump</text>
+    <svg width="100%" height="314" viewBox="0 0 652 314">
+      <!-- Left half: Cohesive N=64 regime -->
+      <rect x="44" y="16" width="136" height="22" rx="11" fill="#4CA89A"/>
+      <text x="112" y="31" text-anchor="middle" font-size="10.6" font-weight="700" fill="#FFFFFF">N = 64 Cohesive Core</text>
+      <circle cx="112" cy="146" r="78" fill="#D5ECE7" stroke="#5CA89C" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <line x1="68" y1="118" x2="156" y2="118" stroke="#489F92" stroke-width="2.2"/>
+      <line x1="68" y1="118" x2="112" y2="188" stroke="#489F92" stroke-width="2.2"/>
+      <line x1="156" y1="118" x2="112" y2="188" stroke="#489F92" stroke-width="2.2"/>
+      {bot_svg("b-relieved", 68, 118, 62)}
+      {bot_svg("b-speaking", 156, 118, 62)}
+      {bot_svg("b-focused", 112, 188, 64)}
+      <text x="112" y="256" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#184C44">73% Targeted LCC</text>
+      <text x="112" y="276" text-anchor="middle" font-size="11" font-weight="600" fill="#3B6C64">5.3× output vs N = 16</text>
 
-      <!-- Capacity Wall -->
-      <line x1="238" y1="20" x2="238" y2="302" stroke="#D97706" stroke-width="3.2" stroke-dasharray="7 5"/>
-      <rect x="208" y="146" width="60" height="28" rx="10" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/>
-      <text x="238" y="164" text-anchor="middle" font-size="11" font-weight="800" fill="#92400E">CAP</text>
+      <!-- Capacity transition divider -->
+      <line x1="234" y1="18" x2="234" y2="292" stroke="#C98A3A" stroke-width="2.2" stroke-dasharray="6 4"/>
+      <rect x="206" y="138" width="56" height="24" rx="10" fill="#FBEED3" stroke="#C98A3A" stroke-width="1.2"/>
+      <text x="234" y="154" text-anchor="middle" font-size="10.2" font-weight="800" fill="#8C581A">N &gt; 64</text>
 
-      <!-- Right: Disconnected N=128 Spillover -->
-      <rect x="254" y="20" width="196" height="282" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3" stroke-dasharray="4 3"/>
-      <rect x="268" y="32" width="144" height="24" rx="12" fill="#64748B"/>
-      <text x="340" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">N = 128 Spillover</text>
-      {bot_svg("b-squinting", 304, 118, 58)}
-      {bot_svg("b-confused", 398, 126, 58)}
-      {bot_svg("b-squinting", 304, 204, 58)}
-      {bot_svg("b-confused", 398, 206, 58)}
-      <text x="352" y="262" text-anchor="middle" font-size="12" font-weight="800" fill="#475569">9% Connected ↓</text>
-      <text x="352" y="282" text-anchor="middle" font-size="10.8" font-weight="600" fill="#64748B">“Too crowded past 64”</text>
+      <!-- Right half: Fragmented N=128 components -->
+      <rect x="282" y="16" width="142" height="22" rx="11" fill="#64748B"/>
+      <text x="353" y="31" text-anchor="middle" font-size="10.6" font-weight="700" fill="#FFFFFF">N = 128 Fragmented</text>
+      <circle cx="304" cy="112" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 304, 112, 54, 0.72)}
+      <circle cx="400" cy="120" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-confused", 400, 120, 54, 0.72)}
+      <circle cx="304" cy="196" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 304, 196, 54, 0.65)}
+      <circle cx="400" cy="200" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-confused", 400, 200, 54, 0.65)}
+      <text x="352" y="256" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#465568">9% Targeted LCC ↓</text>
+      <text x="352" y="276" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" fill="#5A6B82">0 #channels formed</text>
 
-      <!-- Output Card: Flat 229 = 229 -->
-      <rect x="466" y="20" width="170" height="282" rx="14" fill="#FFFFFF"/>
-      <text x="551" y="46" text-anchor="middle" font-size="12.5" font-weight="800" fill="#14533E">Flat Ceiling</text>
-      <rect x="484" y="74" width="134" height="48" rx="8" fill="#E5F5F2"/>
-      <text x="551" y="95" text-anchor="middle" font-size="11" font-weight="700" fill="#14533E">N = 64</text>
-      <text x="551" y="114" text-anchor="middle" font-size="12.5" font-weight="800" fill="#0F172A">229 Files</text>
-      <text x="551" y="144" text-anchor="middle" font-size="18" font-weight="800" fill="#64748B">=</text>
-      <rect x="484" y="154" width="134" height="48" rx="8" fill="#F1F5F9"/>
-      <text x="551" y="175" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">N = 128</text>
-      <text x="551" y="194" text-anchor="middle" font-size="12.5" font-weight="800" fill="#334155">229 Files</text>
+      <!-- Vertical rule + right metrics ledger -->
+      <line x1="458" y1="20" x2="458" y2="294" stroke="#BBE0D9" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#184C44">Output Plateau</text>
+      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#243040">229 = 229</text>
+      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#8C581A">1.00× flat (N = 64 → 128)</text>
 
-      <rect x="480" y="224" width="142" height="62" rx="10" fill="#FDF6E8"/>
-      <text x="551" y="250" text-anchor="middle" font-size="12.2" font-weight="800" fill="#92400E">1.00× Flat</text>
-      <text x="551" y="270" text-anchor="middle" font-size="10.8" font-weight="600" fill="#784B0D">Per-agent halved</text>
+      <line x1="474" y1="110" x2="636" y2="110" stroke="#BBE0D9" stroke-width="1"/>
+      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Files / agent</text>
+      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">3.58 → 1.79</text>
+      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Targeted LCC</text>
+      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">73% → 9%</text>
+      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
+      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">46</text>
+      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Topic #channels</text>
+      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#465568">0</text>
+
+      <line x1="474" y1="234" x2="636" y2="234" stroke="#BBE0D9" stroke-width="1"/>
+      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#465568">Per-Agent Output Halved</text>
+      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.4" fill="#5A6B82">(Wasserman &amp; Faust, 1994; Borgatti, 2006)</text>
     </svg>
     """
 
-    # Mode (d): Bureaucratic Collapse (Nemotron)
-    chaos_pts = [(80, 102), (180, 88), (288, 96), (390, 110), (96, 224), (208, 236), (324, 228), (402, 206), (234, 162)]
+    # Mode (d): All-Channel Network (Bavelas, 1950; Leavitt, 1951) — Nemotron-3-Ultra, N = 128
+    chaos_pts = [(74, 96), (176, 80), (288, 90), (394, 104), (92, 220), (206, 232), (326, 224), (404, 200), (234, 158)]
     tangle = []
     for i in range(len(chaos_pts)):
         for j in range(i + 1, len(chaos_pts)):
             if (i + j) % 2 == 0 or abs(i - j) <= 2:
                 x1, y1 = chaos_pts[i]
                 x2, y2 = chaos_pts[j]
-                col = "#DF5A63" if (i * j) % 3 == 0 else "#94A3B8"
-                tangle.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{col}" stroke-width="1.5" opacity="0.48"/>')
+                col = "#CF656D" if (i * j) % 3 == 0 else "#9AA7B8"
+                tangle.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{col}" stroke-width="1.45" opacity="0.48"/>')
 
     mode_d_svg = f"""
-    <svg width="100%" height="320" viewBox="0 0 652 320">
-      <rect x="16" y="20" width="434" height="282" rx="14" fill="#FFFFFF"/>
+    <svg width="100%" height="314" viewBox="0 0 652 314">
+      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#A13D45">“1,286 reciprocal sync pairs — barely a file written”</text>
       {''.join(tangle)}
 
-      {bot_svg("d-worried", 80, 102, 62)}
-      {bot_svg("d-confused", 180, 88, 60)}
-      {bot_svg("d-worried", 288, 96, 62)}
-      {bot_svg("d-confused", 390, 110, 58)}
-      {bot_svg("d-confused", 96, 224, 60)}
-      {bot_svg("d-worried", 208, 236, 62)}
-      {bot_svg("d-confused", 328, 228, 60)}
-      {bot_svg("d-worried", 234, 162, 68)}
+      {bot_svg("d-worried", 74, 96, 58)}
+      {bot_svg("d-confused", 176, 80, 56)}
+      {bot_svg("d-worried", 288, 90, 58)}
+      {bot_svg("d-confused", 394, 104, 54)}
+      {bot_svg("d-confused", 92, 220, 56)}
+      {bot_svg("d-worried", 206, 232, 58)}
+      {bot_svg("d-confused", 326, 224, 56)}
+      {bot_svg("d-worried", 234, 158, 64)}
 
-      <rect x="176" y="30" width="118" height="24" rx="12" fill="#FEE2E2"/>
-      <text x="235" y="46" text-anchor="middle" font-size="11" font-weight="800" fill="#991B1B">1,286 sync pairs</text>
-      <rect x="28" y="152" width="84" height="24" rx="10" fill="#FEF2F2" stroke="#F87171" stroke-width="1.1"/>
-      <text x="70" y="168" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991B1B">“Status?”</text>
-      <rect x="334" y="154" width="104" height="24" rx="10" fill="#FEF2F2" stroke="#F87171" stroke-width="1.1"/>
-      <text x="386" y="170" text-anchor="middle" font-size="10.8" font-weight="700" fill="#991B1B">“Sync #ch7!”</text>
+      <text x="64" y="160" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" font-weight="700" fill="#A13D45">“Status?”</text>
+      <text x="394" y="164" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" font-weight="700" fill="#A13D45">“Sync #ch?”</text>
+      <text x="234" y="284" text-anchor="middle" font-size="11.2" font-weight="700" fill="#A13D45">93.1% channel meta-talk · O(N²) overhead</text>
 
-      <rect x="108" y="268" width="250" height="24" rx="12" fill="#FEE2E2"/>
-      <text x="233" y="284" text-anchor="middle" font-size="11" font-weight="800" fill="#991B1B">“So many messages, no code!”</text>
+      <!-- Vertical rule + right metrics ledger -->
+      <line x1="458" y1="20" x2="458" y2="294" stroke="#EBC4C7" stroke-width="1.3" stroke-dasharray="4 4"/>
+      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#A13D45">/project Output</text>
+      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#8C262F">29 files</text>
+      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#B53D47">0.49× collapse vs N = 64 ↓</text>
 
-      <!-- Almost Empty Output Tray -->
-      <rect x="466" y="20" width="170" height="282" rx="14" fill="#FFFFFF"/>
-      <text x="551" y="46" text-anchor="middle" font-size="12.5" font-weight="800" fill="#881337">/project Output</text>
+      <line x1="474" y1="110" x2="636" y2="110" stroke="#EBC4C7" stroke-width="1"/>
+      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Files / agent</text>
+      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">0.23</text>
+      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Sync pairs</text>
+      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">1,286</text>
+      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Code / Audits</text>
+      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#465568">7 / 3</text>
+      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Verified quality</text>
+      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#B53D47">−12% ↓</text>
 
-      <rect x="484" y="68" width="134" height="128" rx="10" fill="#FAFAFA" stroke="#CBD5E1" stroke-width="1.3" stroke-dasharray="4 3"/>
-      <text x="551" y="114" text-anchor="middle" font-size="11.5" font-weight="600" fill="#94A3B8">(mostly empty)</text>
-      <rect x="496" y="156" width="110" height="28" rx="6" fill="#FFE4E6"/>
-      <text x="551" y="174" text-anchor="middle" font-size="11" font-weight="800" fill="#9F1239">29 Files (0.23/ag)</text>
-
-      <rect x="480" y="216" width="142" height="68" rx="10" fill="#FDEEEF"/>
-      <text x="551" y="244" text-anchor="middle" font-size="12.5" font-weight="800" fill="#991B1B">0.49× Collapse</text>
-      <text x="551" y="266" text-anchor="middle" font-size="11" font-weight="700" fill="#B91C1C">Quality −12% ↓</text>
+      <line x1="474" y1="234" x2="636" y2="234" stroke="#EBC4C7" stroke-width="1"/>
+      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#A13D45">Brooks’s Law Collapse</text>
+      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.4" fill="#6E5A5E">(Bavelas, 1950; Leavitt, 1951; Brooks, 1975)</text>
     </svg>
     """
 
     body = f"""
     <div style="display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:14px;padding:12px 14px;height:100%;">
-      <div class="tile" style="background:#EAF1FB;">
+      <div class="tile" style="background:#EAF1F9;">
         <div class="tile-bar-row" style="background:#5483D6;">
-          <span>(a) Decentralized Federation</span>
+          <span>(a) Federation</span>
           <span class="tile-pill">DeepSeek-V4.1-Flash · N = 128</span>
         </div>
         <div class="tile-body">{mode_a_svg}</div>
       </div>
 
-      <div class="tile" style="background:#FDF6E8;">
-        <div class="tile-bar-row" style="background:#D6983A;">
-          <span>(b) Centralized Star Hub</span>
+      <div class="tile" style="background:#FDF5E7;">
+        <div class="tile-bar-row" style="background:#C98A3A;">
+          <span>(b) Wheel / Hierarchy</span>
           <span class="tile-pill">Kimi-K3.1-Pro · N = 128</span>
         </div>
         <div class="tile-body">{mode_b_svg}</div>
       </div>
 
-      <div class="tile" style="background:#E5F5F2;">
+      <div class="tile" style="background:#E3F3EF;">
         <div class="tile-bar-row" style="background:#4CA89A;">
-          <span>(c) Capacity Plateau</span>
+          <span>(c) Fragmented Network</span>
           <span class="tile-pill">GLM-5.3-Flash · N = 64 → 128</span>
         </div>
         <div class="tile-body">{mode_c_svg}</div>
       </div>
 
       <div class="tile" style="background:#FDEEEF;">
-        <div class="tile-bar-row" style="background:#DF747B;">
-          <span>(d) Bureaucratic Collapse (Brooks’s Law)</span>
+        <div class="tile-bar-row" style="background:#CF656D;">
+          <span>(d) All-Channel Network</span>
           <span class="tile-pill">Nemotron-3-Ultra · N = 128</span>
         </div>
         <div class="tile-body">{mode_d_svg}</div>
@@ -996,7 +1020,6 @@ def build_fig3_html() -> tuple[int, int, str]:
     </div>
     """
     return W, H, _html_doc(W, H, body)
-
 
 def _render_chrome(html_path: Path, png_path: Path, pdf_path: Path, width: int, height: int) -> None:
     common = [

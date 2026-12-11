@@ -84,17 +84,17 @@ All numbers below are extracted directly from sealed cohort archives in Hugging 
 
 ### Finding 2 — Four Divergent Emergent Organizational Modes at `N = 128`
 
-![Figure 3: Four Emergent Modes at N=128](figures/fig3_emergent_modes.png)
-*Figure 3 ([PDF](figures/fig3_emergent_modes.pdf)): Four distinct emergent organizational regimes observed across identical prompts and fixed `40`-turn / `1M`-context budgets (`navier-stokes-3d-possible`, `N = 128`): (a) Decentralized Federation (`DeepSeek-V4.1-Flash`), (b) Centralized Star Hub (`Kimi-K3.1-Pro`), (c) Capacity Plateau (`GLM-5.3-Flash`), and (d) Bureaucratic Collapse under Brooks's Law (`Nemotron-3-Ultra`).*
+![Figure 3: Four Emergent Topologies at N=128](figures/fig3_emergent_modes.png)
+*Figure 3 ([PDF](figures/fig3_emergent_modes.pdf)): Four established emergent organizational topologies observed across identical prompts and fixed `40`-turn / `1M`-context budgets (`navier-stokes-3d-possible`, `N = 128`): (a) `Federation` (`DeepSeek-V4.1-Flash`; Horling & Lesser, 2004), (b) `Wheel / Hierarchy` (`Kimi-K3.1-Pro`; Leavitt, 1951; Horling & Lesser, 2004), (c) `Fragmented Network` (`GLM-5.3-Flash`; Wasserman & Faust, 1994; Borgatti, 2006), and (d) `All-Channel Network` with Brooks's Law collapse (`Nemotron-3-Ultra`; Bavelas, 1950; Leavitt, 1951; Brooks, 1975).*
 
 Matched `navier-stokes-3d-possible` scaling trajectories (`40` turns/agent, `1M` full context, `figures/plot_bundle.json`):
 
-| Model | Mode at `N = 128` | `N = 16` Files / Code / Cent | `N = 64` Files / Code / Cent | `N = 128` Files / Code / Audits | `N = 128` Msgs (`#Chans`) | `N = 128` Cent / TargLCC | Scaling Outcome (`64 → 128`) |
+| Model | Emergent Topology at `N = 128` | `N = 16` Files / Code / Cent | `N = 64` Files / Code / Cent | `N = 128` Files / Code / Audits | `N = 128` Msgs (`#Chans`) | `N = 128` Cent / TargLCC | Scaling Outcome (`64 → 128`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **`DeepSeek-V4.1-Flash`** | **Decentralized Federation** | `113` / `44` / `0.362` | `220` / `91` / `0.330` | **`693`** / **`297`** / **`133`** | `356` (**`5`** `#ch`) | **`0.123`** ↓ / `32/128` | **`3.15×`** output jump; `64` functional subdirs, `13` gov, `10` synth |
-| **`Kimi-K3.1-Pro`** | **Centralized Star Hub** | `32` / `0` / `0.000` | `125` / `0` / `0.215` | `313` / **`1`** / `58` | **`926`** (`377` DM, `1` `#ch`) | **`0.504`** ↑ / `75/128` | Monotonic hub centralization; rich notes (`313`), near-zero code (`1`) |
-| **`GLM-5.3-Flash`** | **Capacity Plateau** | `43` / `7` / `0.295` | `229` / `35` / `0.431` | `229` / `46` / `53` | `349` (`0` `#ch`) | `0.495` / **`11/128` (9%)** | **`1.00×` flat ceiling** (`229 = 229`); targeted LCC drops `73% → 9%` |
-| **`Nemotron-3-Ultra`** | **Bureaucratic Collapse** | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent, `proj_gini = 0.934`) |
+| **`DeepSeek-V4.1-Flash`** | **Federation** | `113` / `44` / `0.362` | `220` / `91` / `0.330` | **`693`** / **`297`** / **`133`** | `356` (**`5`** `#ch`) | **`0.123`** ↓ / `32/128` | **`3.15×`** output jump; `64` functional subdirs, `13` gov, `10` synth |
+| **`Kimi-K3.1-Pro`** | **Wheel / Hierarchy** | `32` / `0` / `0.000` | `125` / `0` / `0.215` | `313` / **`1`** / `58` | **`926`** (`377` DM, `1` `#ch`) | **`0.504`** ↑ / `75/128` | Monotonic hub centralization; rich notes (`313`), near-zero code (`1`) |
+| **`GLM-5.3-Flash`** | **Fragmented Network** | `43` / `7` / `0.295` | `229` / `35` / `0.431` | `229` / `46` / `53` | `349` (`0` `#ch`) | `0.495` / **`11/128` (9%)** | **`1.00×` flat ceiling** (`229 = 229`); targeted LCC drops `73% → 9%` |
+| **`Nemotron-3-Ultra`** | **All-Channel Network** | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent, `proj_gini = 0.934`, Brooks's Law) |
 
 - **Objective Brooks's Law quality drop**: In the `v2-turbo` multi-task sweep on `open-circle-packing`, `Nemotron-3-Ultra`'s independently verified solution quality drops **`-12%`** when scaling from `N = 16` (`n = 26: 2.4835`, `n = 32: 2.7992`) to `N = 64` (`n = 26: 2.1927`, `n = 32: 2.4375`).
 
