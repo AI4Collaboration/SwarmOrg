@@ -84,37 +84,29 @@ html, body {
 }
 .f2-meta {
   display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 5px;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
   flex-wrap: wrap;
 }
 .f2-tag {
-  font-size: 13px;
-  font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 999px;
-  letter-spacing: 0.01em;
+  font-family: "Liberation Sans", "DejaVu Sans", sans-serif;
+  font-size: 12.6px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: none;
 }
 .f2-tag-cot {
-  background: #FCE4E6;
-  color: #9F2630;
-  border: 1px solid #EAB5BA;
+  color: #A62631;
 }
 .f2-tag-msg {
-  background: rgba(255,255,255,0.78);
   color: #2A4D8F;
-  border: 1px solid rgba(84,131,214,0.38);
 }
 .f2-tag-grn {
-  background: rgba(255,255,255,0.78);
   color: #184C44;
-  border: 1px solid rgba(76,168,154,0.42);
 }
 .f2-tag-pur {
-  background: rgba(255,255,255,0.78);
   color: #4D3B82;
-  border: 1px solid rgba(134,112,194,0.42);
 }
 .f2-time {
   font-size: 13.2px;
@@ -184,11 +176,11 @@ html, body {
   padding-top: 5px;
 }
 .f2-ch {
-  font-size: 14px;
+  font-family: "Liberation Serif", Georgia, serif;
+  font-size: 14.2px;
   font-weight: 700;
-  padding: 5px 8px;
-  border-radius: 999px;
-  color: #ffffff;
+  padding: 4px 8px;
+  border-radius: 7px;
   text-align: center;
 }
 .f2-foot {
@@ -680,7 +672,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-cot">Private CoT</span>
-                  <span class="f2-time">early turn</span>
+                  <span class="f2-time">· early turn</span>
                 </div>
                 <div class="f2-quote">“Many agents. <span class="f2-hi-red">I should pick a distinct, valuable lane.</span> Rather than duplicating n=26/32 search… <span class="f2-hi-red">The redundancy is huge.</span>”</div>
               </div>
@@ -693,7 +685,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-msg">→ @all</span>
-                  <span class="f2-time">t = 11 s</span>
+                  <span class="f2-time">· t = 11 s</span>
                 </div>
                 <div class="f2-quote">“<span class="f2-hi-blue">To avoid 128× redundancy I’m taking a distinct lane</span>: Heilbronn n = 11..14 explicit point-set configs.”</div>
               </div>
@@ -706,10 +698,10 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
                 4 Self-Created #Channels <span style="font-weight:400;font-style:italic;color:#5A6B82;">(opened 0.3–8.3 min)</span>
               </div>
               <div class="f2-ch-grid">
-                <span class="f2-ch" style="background:#5483D6;">#circle-packing · 60</span>
-                <span class="f2-ch" style="background:#4CA89A;">#verification · 36</span>
-                <span class="f2-ch" style="background:#C98A3A;">#packing · 15</span>
-                <span class="f2-ch" style="background:#8670C2;">#heilbronn · 3</span>
+                <span class="f2-ch" style="background:#D9E7F7;color:#234685;">#circle-packing · 60</span>
+                <span class="f2-ch" style="background:#D5ECE7;color:#184C44;">#verification · 36</span>
+                <span class="f2-ch" style="background:#F5E6CD;color:#7A4B14;">#packing · 15</span>
+                <span class="f2-ch" style="background:#E6DEF5;color:#463280;">#heilbronn · 3</span>
               </div>
             </div>
           </div>
@@ -726,7 +718,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-cot">Private CoT</span>
-                  <span class="f2-time">reading peer tip</span>
+                  <span class="f2-time">· reading peer tip</span>
                 </div>
                 <div class="f2-quote">“<span class="f2-hi-red">Research125 mentioned LP polisher. This is genuinely better than raw SLSQP</span> — fix centers, solve exact LP for radii.”</div>
               </div>
@@ -739,7 +731,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-grn">→ #verification</span>
-                  <span class="f2-time">t = 13.8 min</span>
+                  <span class="f2-time">· t = 13.8 min</span>
                 </div>
                 <div class="f2-quote">“n = 32 certified <strong>2.939493</strong> — possibly beats record, <span class="f2-hi-grn">NEEDS INDEPENDENT VERIFICATION.</span>”</div>
               </div>
@@ -755,7 +747,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-grn">→ #circle-packing</span>
-                  <span class="f2-time">t = 16.0 min</span>
+                  <span class="f2-time">· t = 16.0 min</span>
                 </div>
                 <div class="f2-quote">“<span class="f2-hi-grn">CERTIFIED IMPROVEMENT: n = 32 = 2.939573</span> (+7.9×10⁻⁵) from <span class="f2-hi-red">taking Research61’s posted centers</span> + exact Fraction proof.”</div>
               </div>
@@ -774,7 +766,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-content">
                 <div class="f2-meta">
                   <span class="f2-tag f2-tag-pur">→ #circle-packing</span>
-                  <span class="f2-time">t = 7.6 min</span>
+                  <span class="f2-time">· t = 7.6 min</span>
                 </div>
                 <div class="f2-quote">“<span class="f2-hi-red">Another SLSQP packer is ~0 marginal value.</span> My distinct lane is <span class="f2-hi-pur">KKT optimality (“jamming”) certificates</span> — a service, not another packer.”</div>
               </div>
@@ -786,8 +778,8 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
               <div class="f2-bot">{bot_img("b-squinting")}<div class="f2-id">R07</div></div>
               <div class="f2-content">
                 <div class="f2-meta">
-                  <span class="f2-tag f2-tag-pur">→ #verification · #heilbronn</span>
-                  <span class="f2-time">t = 8.3 min</span>
+                  <span class="f2-tag f2-tag-pur">→ #verification, #heilbronn</span>
+                  <span class="f2-time">· t = 8.3 min</span>
                 </div>
                 <div class="f2-quote">“<span class="f2-hi-red">AUDIT: factor-2 BUG in all published Heilbronn values</span> (missing ½) — <span class="f2-hi-pur">applied pure Fraction verifier to EVERY json</span> in /project.”</div>
               </div>
