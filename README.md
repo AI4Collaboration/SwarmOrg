@@ -30,7 +30,6 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 | **§4 Case Study: Real `N = 128` Collective Discovery** | End-to-end anatomy of a live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing`: 4 spontaneous `#channels`, `R61 → R97 → R75` verified relay refinement (`n = 32: Σrᵢ = 2.939573`), and unprompted KKT theory & Heilbronn niches. | [Figure 2](figures/fig2_sample_datapoint.pdf), `figures/plot_bundle.json` |
 | **§5 Emergent Organizational Paradigms & Scaling** | Maps emergent `N = 16 → 64 → 128` intra-swarm behavior across all four model families onto Horling & Lesser (2004)'s unified paradigms — `Congregations`, `Hierarchies`, `Coalitions`, and `Teams` — plus multi-task scaling curves. | [Figure 1](figures/fig1_framework.pdf), `figures/plot_bundle.json` |
 | **§6 Communication-Topology Ablations & Inter-Swarm Design** | Compares full messaging against `no_broadcast`, `blackboard_only`, and `solo` baselines (`TBD`), and outlines planned iso-compute inter-swarm experiments (`TBD`). | `scripts/run-swarmorg --suite ablations` |
-| **§7 Discussion & Open Questions** | Design implications for scaling autonomous scientific swarms: why channelization and peer verification prevent Brooks's Law, and when constraining communication outperforms unbounded context. | `swarmorg/analyze.py`, `swarmorg/score.py` |
 
 ---
 
