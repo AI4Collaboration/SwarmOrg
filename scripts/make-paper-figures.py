@@ -103,126 +103,195 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # FIGURE 1: Minimal 3-Block Overview of SwarmOrg
-# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Organizational Structure
+# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Structure
 # Canvas: 1350 x 520 px  (ICML 6.75 x 2.60 in)
 # ══════════════════════════════════════════════════════════════════════════════
-def build_fig1_html() -> tuple[int, int, str]:
+def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     W, H = 1350, 520
 
-    # Block 1 (Top-Left, 648 x 205 body): Concrete Frontier Open-Ended Research Problems
-    problems_svg = """
+    # --- Gorgeous bespoke SVG art for 4 concrete open-ended research problems ---
+    # 1) 3D Navier-Stokes: rich multi-streamline swirling 3D vortex field inside translucent T^3 cube
+    ns_art = """
+      <defs>
+        <radialGradient id="ns-glow" cx="50%" cy="50%" r="55%">
+          <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>
+          <stop offset="65%" stop-color="#3B71CA" stop-opacity="0.08"/>
+          <stop offset="100%" stop-color="#3B71CA" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="ns-s1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#1D4ED8"/>
+          <stop offset="50%" stop-color="#0284C7"/>
+          <stop offset="100%" stop-color="#2DD4BF"/>
+        </linearGradient>
+        <linearGradient id="ns-s2" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#6366F1"/>
+          <stop offset="100%" stop-color="#38BDF8"/>
+        </linearGradient>
+      </defs>
+      <!-- Soft isometric periodic torus/cube cage -->
+      <polygon points="86,18 128,36 128,84 86,102 44,84 44,36" fill="#F4F9FF" stroke="#BFDBFE" stroke-width="1.2"/>
+      <line x1="86" y1="18" x2="86" y2="60" stroke="#DBEAFE" stroke-width="1" stroke-dasharray="3 2"/>
+      <line x1="44" y1="84" x2="86" y2="60" stroke="#DBEAFE" stroke-width="1" stroke-dasharray="3 2"/>
+      <line x1="128" y1="84" x2="86" y2="60" stroke="#DBEAFE" stroke-width="1" stroke-dasharray="3 2"/>
+      <circle cx="86" cy="60" r="34" fill="url(#ns-glow)"/>
+      <!-- Outer swirling streamlines -->
+      <path d="M52 54 C52 28, 118 26, 120 58 C122 88, 60 94, 54 68 C49 47, 98 38, 104 60 C108 75, 74 81, 71 65 C69 55, 88 51, 90 60" fill="none" stroke="url(#ns-s1)" stroke-width="3.0" stroke-linecap="round"/>
+      <path d="M60 39 C78 24, 114 34, 112 63 C110 86, 68 91, 61 73" fill="none" stroke="url(#ns-s2)" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>
+      <path d="M116 44 C104 28, 68 30, 62 52 C57 70, 86 84, 102 72" fill="none" stroke="#38BDF8" stroke-width="1.3" stroke-linecap="round" opacity="0.65"/>
+      <!-- Tiny velocity arrowheads -->
+      <polygon points="118,52 123,60 114,58" fill="#0284C7"/>
+      <polygon points="56,69 51,61 60,63" fill="#2563EB"/>
+      <circle cx="86" cy="60" r="3.4" fill="#1D4ED8"/>
+      <!-- Front wireframe edges -->
+      <polyline points="44,36 86,54 128,36" fill="none" stroke="#93C5FD" stroke-width="1.1" opacity="0.7"/>
+      <line x1="86" y1="54" x2="86" y2="102" stroke="#93C5FD" stroke-width="1.1" opacity="0.6"/>
+    """
+
+    # 2) Circle Packing: genuine exact verified n=32 packing from plot_bundle.json!
+    cp_circles = bundle["fig2_n32_circles"]
+    cp_radii = [c[2] for c in cp_circles]
+    cp_rmin, cp_rmax = min(cp_radii), max(cp_radii)
+    cp_x0, cp_y0, cp_sz = 202.5, 20, 82
+    cp_elems = [f'<rect x="{cp_x0}" y="{cp_y0}" width="{cp_sz}" height="{cp_sz}" rx="4" fill="#F4F9FC" stroke="#1E3A5F" stroke-width="1.5"/>']
+    for cx, cy, r in cp_circles:
+        t = (r - cp_rmin) / max(1e-9, cp_rmax - cp_rmin)
+        if t < 0.35:
+            fill, stk = "#5EEAD4", "#0F766E"
+        elif t < 0.72:
+            fill, stk = "#38BDF8", "#0369A1"
+        else:
+            fill, stk = "#2563EB", "#1E3A8A"
+        px = cp_x0 + cx * cp_sz
+        py = cp_y0 + (1.0 - cy) * cp_sz
+        pr = max(1.2, r * cp_sz - 0.35)
+        cp_elems.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{pr:.1f}" fill="{fill}" fill-opacity="0.88" stroke="{stk}" stroke-width="0.7"/>')
+    cp_art = "\n      ".join(cp_elems)
+
+    # 3) Ramsey R(5,5): symmetric 13-vertex Paley(13) two-coloring (classic K5-free / self-complementary graph!)
+    r_cx, r_cy, r_rad, n_v = 400.5, 61.0, 39.0, 13
+    qr13 = {(x * x) % 13 for x in range(1, 13)}
+    v_pts = [
+        (r_cx + r_rad * math.cos(-math.pi / 2 + 2 * math.pi * i / n_v),
+         r_cy + r_rad * math.sin(-math.pi / 2 + 2 * math.pi * i / n_v))
+        for i in range(n_v)
+    ]
+    ram_lines = [f'<circle cx="{r_cx:.1f}" cy="{r_cy:.1f}" r="{r_rad + 2:.1f}" fill="#FDF8FA" stroke="#F1D5DA" stroke-width="1"/>']
+    for i in range(n_v):
+        for j in range(i + 1, n_v):
+            x1, y1 = v_pts[i]
+            x2, y2 = v_pts[j]
+            diff = (j - i) % n_v
+            if diff in qr13:
+                ram_lines.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#E11D48" stroke-width="1.05" opacity="0.58"/>')
+            else:
+                ram_lines.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#2563EB" stroke-width="1.05" opacity="0.58"/>')
+    for x, y in v_pts:
+        ram_lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="0.9"/>')
+    ram_art = "\n      ".join(ram_lines)
+
+    # 4) MatMul Tensor Rank: crisp 3D isometric 3x3x3 subdivided tensor cube with highlighted rank-1 slice!
+    # Isometric projection helpers around center (550, 62)
+    def iso(u: float, v: float, w: float) -> tuple[float, float]:
+        s = 13.5
+        px = 559.5 + (u - v) * s * 0.866
+        py = 62.0 + (u + v) * s * 0.5 - w * s
+        return px, py
+
+    def iso_poly(pts3d: list[tuple[float, float, float]]) -> str:
+        return " ".join(f"{iso(*p)[0]:.1f},{iso(*p)[1]:.1f}" for p in pts3d)
+
+    t_elems = []
+    # Draw subtle translucent outer tensor grid slices
+    for a in range(3):
+        for b in range(3):
+            # Top face (w = 1.5)
+            u0, u1 = -1.5 + a, -0.5 + a
+            v0, v1 = -1.5 + b, -0.5 + b
+            hi = (a == 0 and b == 0) or (a == 1 and b == 1) or (a == 2 and b == 2)
+            fill = "#8B5CF6" if hi else "#DDD6FE"
+            t_elems.append(f'<polygon points="{iso_poly([(u0,v0,1.5),(u1,v0,1.5),(u1,v1,1.5),(u0,v1,1.5)])}" fill="{fill}" fill-opacity="0.88" stroke="#FFFFFF" stroke-width="0.9"/>')
+            # Left-front face (v = 1.5, vary u and w)
+            w0, w1 = -1.5 + b, -0.5 + b
+            hi_l = (a == 1 and b == 1) or (a == 0 and b == 2)
+            fill_l = "#6366F1" if hi_l else "#C4B5FD"
+            t_elems.append(f'<polygon points="{iso_poly([(u0,1.5,w0),(u1,1.5,w0),(u1,1.5,w1),(u0,1.5,w1)])}" fill="{fill_l}" fill-opacity="0.90" stroke="#FFFFFF" stroke-width="0.9"/>')
+            # Right-front face (u = 1.5, vary v and w)
+            v0r, v1r = -1.5 + a, -0.5 + a
+            hi_r = (a == 2 and b == 2) or (a == 1 and b == 0)
+            fill_r = "#4F46E5" if hi_r else "#A78BFA"
+            t_elems.append(f'<polygon points="{iso_poly([(1.5,v0r,w0),(1.5,v1r,w0),(1.5,v1r,w1),(1.5,v0r,w1)])}" fill="{fill_r}" fill-opacity="0.90" stroke="#FFFFFF" stroke-width="0.9"/>')
+    # Clean crisp outer silhouette stroke
+    outer_hex = [(-1.5,-1.5,1.5), (1.5,-1.5,1.5), (1.5,-1.5,-1.5), (1.5,1.5,-1.5), (-1.5,1.5,-1.5), (-1.5,1.5,1.5)]
+    t_elems.append(f'<polygon points="{iso_poly(outer_hex)}" fill="none" stroke="#4C1D95" stroke-width="1.35" stroke-linejoin="round"/>')
+    tensor_art = "\n      ".join(t_elems)
+
+    # Block 1 (Top-Left, 648 x 205 body): 4-column visual gallery with crisp names only!
+    problems_svg = f"""
     <svg width="100%" height="205" viewBox="0 0 648 205">
-      <!-- Single clean white research sheet with 2x2 hairline quadrants -->
-      <rect x="14" y="10" width="620" height="154" rx="12" fill="#FFFFFF"/>
-      <line x1="324" y1="22" x2="324" y2="152" stroke="#E2E8F0" stroke-width="1.3"/>
-      <line x1="28" y1="87" x2="620" y2="87" stroke="#E2E8F0" stroke-width="1.3"/>
+      <!-- 4 spacious visual gallery frames (145px wide each, 12px gaps) -->
+      <rect x="14" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
+      {ns_art}
+      <text x="86.5" y="144" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">3D Navier–Stokes</text>
 
-      <!-- 1. 3D Navier-Stokes (Millennium Problem) -->
-      <circle cx="54" cy="49" r="21" fill="#EFF6FF"/>
-      <path d="M40 50 C40 34, 67 31, 71 45 C75 59, 51 67, 46 54 C42 45, 58 40, 61 48" fill="none" stroke="#3B71CA" stroke-width="2.8" stroke-linecap="round"/>
-      <text x="86" y="37" font-size="13.2" font-weight="800" fill="#1E293B">3D Navier–Stokes</text>
-      <rect x="216" y="24" width="94" height="16" rx="8" fill="#EFF6FF"/>
-      <text x="263" y="35.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#2B5AA8">Millennium PDE</text>
-      <text x="86" y="54" font-size="10.8" font-weight="600" fill="#475569">Do smooth periodic 3D flows</text>
-      <text x="86" y="69" font-size="10.8" font-weight="600" fill="#475569">stay smooth for all t ≥ 0?</text>
+      <rect x="171" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
+      {cp_art}
+      <text x="243.5" y="144" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">Circle Packing</text>
 
-      <!-- 2. Circle Packing (Geometry Record Frontier) -->
-      <rect x="342" y="28" width="42" height="42" rx="3" fill="#F4F8FD" stroke="#334155" stroke-width="1.4"/>
-      <circle cx="352" cy="38" r="8.6" fill="#4BA89E" fill-opacity="0.9" stroke="#1F5F5B" stroke-width="0.9"/>
-      <circle cx="372" cy="39" r="9.6" fill="#3B71CA" fill-opacity="0.88" stroke="#1E40AF" stroke-width="0.9"/>
-      <circle cx="353" cy="59" r="9.4" fill="#3B71CA" fill-opacity="0.65" stroke="#1E40AF" stroke-width="0.9"/>
-      <circle cx="373" cy="60" r="8.4" fill="#60A5FA" fill-opacity="0.88" stroke="#1E5AA8" stroke-width="0.9"/>
-      <text x="396" y="37" font-size="13.2" font-weight="800" fill="#1E293B">Circle Packing</text>
-      <rect x="506" y="24" width="114" height="16" rx="8" fill="#ECFDF5"/>
-      <text x="563" y="35.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#1F6E65">Geometry Frontier</text>
-      <text x="396" y="54" font-size="10.8" font-weight="600" fill="#475569">Push max Σrᵢ in [0,1]² for</text>
-      <text x="396" y="69" font-size="10.8" font-weight="600" fill="#475569">n = 26, 32 &amp; Heilbronn triangles</text>
+      <rect x="328" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
+      {ram_art}
+      <text x="400.5" y="144" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">Ramsey R(5, 5)</text>
 
-      <!-- 3. Ramsey R(5,5) (Extremal Graph Theory) -->
-      <circle cx="54" cy="124" r="21" fill="#FEF2F2"/>
-      <line x1="39" y1="120" x2="69" y2="120" stroke="#DC5A63" stroke-width="1.9"/>
-      <line x1="39" y1="120" x2="45" y2="139" stroke="#3B71CA" stroke-width="1.9"/>
-      <line x1="69" y1="120" x2="63" y2="139" stroke="#3B71CA" stroke-width="1.9"/>
-      <line x1="45" y1="139" x2="63" y2="139" stroke="#DC5A63" stroke-width="1.9"/>
-      <line x1="54" y1="108" x2="39" y2="120" stroke="#3B71CA" stroke-width="1.9"/>
-      <line x1="54" y1="108" x2="69" y2="120" stroke="#DC5A63" stroke-width="1.9"/>
-      <line x1="39" y1="120" x2="63" y2="139" stroke="#DC5A63" stroke-width="1.2" opacity="0.65"/>
-      <line x1="69" y1="120" x2="45" y2="139" stroke="#3B71CA" stroke-width="1.2" opacity="0.65"/>
-      <circle cx="54" cy="108" r="3.2" fill="#0F172A"/>
-      <circle cx="39" cy="120" r="3.2" fill="#0F172A"/>
-      <circle cx="69" cy="120" r="3.2" fill="#0F172A"/>
-      <circle cx="45" cy="139" r="3.2" fill="#0F172A"/>
-      <circle cx="63" cy="139" r="3.2" fill="#0F172A"/>
-      <text x="86" y="112" font-size="13.2" font-weight="800" fill="#1E293B">Ramsey R(5, 5)</text>
-      <rect x="200" y="99" width="110" height="16" rx="8" fill="#FEF2F2"/>
-      <text x="255" y="110.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#B91C1C">43 ≤ R(5,5) ≤ 46</text>
-      <text x="86" y="129" font-size="10.8" font-weight="600" fill="#475569">Does a K₅-free 2-coloring of</text>
-      <text x="86" y="144" font-size="10.8" font-weight="600" fill="#475569">K₄₃ exist, or tighter upper bound?</text>
+      <rect x="485" y="10" width="149" height="154" rx="12" fill="#FFFFFF"/>
+      {tensor_art}
+      <text x="559.5" y="144" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">MatMul Rank</text>
 
-      <!-- 4. MatMul Tensor Rank (Algebraic Complexity) -->
-      <circle cx="363" cy="124" r="21" fill="#F3E8FF"/>
-      <polygon points="348,118 363,109 378,118 363,127" fill="#DDD6FE" stroke="#6D28D9" stroke-width="1.4"/>
-      <polygon points="348,118 363,127 363,144 348,135" fill="#C4B5FD" stroke="#6D28D9" stroke-width="1.4"/>
-      <polygon points="378,118 363,127 363,144 378,135" fill="#A78BFA" stroke="#6D28D9" stroke-width="1.4"/>
-      <text x="396" y="112" font-size="13.2" font-weight="800" fill="#1E293B">MatMul Rank</text>
-      <rect x="498" y="99" width="122" height="16" rx="8" fill="#F3E8FF"/>
-      <text x="559" y="110.5" text-anchor="middle" font-size="9.2" font-weight="700" fill="#6D28D9">Algebraic Complexity</text>
-      <text x="396" y="129" font-size="10.8" font-weight="600" fill="#475569">Exact bilinear scheme ⟨4,4,4⟩</text>
-      <text x="396" y="144" font-size="10.8" font-weight="600" fill="#475569">with rank ≤ 48 over ℝ / ℤ</text>
-
-      <!-- Full 10-problem coverage footer -->
-      <text x="324" y="187" text-anchor="middle" font-size="11.2" font-weight="700" fill="#32558B">+ 6 more open problems: 3D Euler Blowup · Collatz · Erdős–Straus · Cap Set · Autoconvolution · Splay Trees</text>
+      <!-- Clean footer naming remaining 6 open problems -->
+      <text x="324" y="187" text-anchor="middle" font-size="11.2" font-weight="700" fill="#32558B">+ 6 more: 3D Euler · Collatz · Erdős–Straus · Cap Set · Autoconvolution · Splay Trees</text>
     </svg>
     """
 
-    # Block 2 (Bottom-Left, 648 x 199 body): Rich Multi-Row 128-Agent Autonomous Swarm
+    # Block 2 (Bottom-Left, 648 x 199 body): Exactly 16 crisp expressive SwarmHarm robots (2 rows x 8)!
+    row1_specs = [
+        ("a-curious", -5), ("b-focused", 4), ("c-speaking", -3), ("d-attentive", 5),
+        ("a-focused", -4), ("b-curious", 3), ("c-relieved", -5), ("d-curious", 4),
+    ]
+    row2_specs = [
+        ("b-attentive", 4), ("c-curious", -4), ("d-focused", 5), ("a-speaking", -3),
+        ("b-relieved", 4), ("c-focused", -5), ("d-curious", 3), ("a-attentive", -4),
+    ]
+    bots16 = []
+    # Soft organic peer-messaging links threading through the 16-agent swarm
+    link_pairs = [
+        (58, 66, 134, 120), (134, 71, 210, 66), (210, 66, 286, 120), (286, 71, 362, 66),
+        (362, 66, 438, 120), (438, 71, 514, 66), (514, 66, 590, 120), (134, 120, 210, 125),
+        (286, 120, 362, 125), (438, 120, 514, 125), (58, 125, 134, 71), (362, 125, 438, 71),
+    ]
+    links_svg = "\n      ".join(
+        f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.55"/>'
+        for x1, y1, x2, y2 in link_pairs
+    )
+    for idx, (var, rot) in enumerate(row1_specs):
+        cx = 58 + idx * 76
+        cy = 68 + (3 if idx % 2 else -2)
+        bots16.append(bot_svg(var, cx, cy, 58, rot))
+    for idx, (var, rot) in enumerate(row2_specs):
+        cx = 58 + idx * 76
+        cy = 122 + (-2 if idx % 2 else 3)
+        bots16.append(bot_svg(var, cx, cy, 58, rot))
+    bots16_svg = "\n      ".join(bots16)
+
     swarm_svg = f"""
     <svg width="100%" height="199" viewBox="0 0 648 199">
-      <!-- Two lively comic speech bubbles showing unscripted autonomy -->
-      <rect x="20" y="9" width="356" height="32" rx="14" fill="#FFFFFF"/>
-      <polygon points="168,41 180,41 174,50" fill="#FFFFFF"/>
-      <text x="198" y="29" text-anchor="middle" font-size="11.8" font-weight="700" fill="#134E4A">“128 identical agents, no boss — how do we split up?”</text>
+      <!-- Crisp single playful speech bubble -->
+      <rect x="86" y="7" width="476" height="30" rx="14" fill="#FFFFFF"/>
+      <polygon points="318,37 330,37 324,45" fill="#FFFFFF"/>
+      <text x="324" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="#134E4A">“No leader, no assigned roles — how do we organize at scale?”</text>
 
-      <rect x="392" y="9" width="236" height="32" rx="14" fill="#FFFFFF"/>
-      <polygon points="484,41 496,41 490,50" fill="#FFFFFF"/>
-      <text x="510" y="29" text-anchor="middle" font-size="11.8" font-weight="700" fill="#1E40AF">“Opening #verify &amp; coding!”</text>
+      <!-- 16 autonomous agents (2 x 8) with light peer messaging arcs -->
+      {links_svg}
+      {bots16_svg}
 
-      <!-- Back crowd layer (conveying true N=128 scale with soft depth!) -->
-      {bot_svg("a-curious", 54, 78, 44, -6, 0.36)}
-      {bot_svg("b-curious", 122, 74, 44, 5, 0.36)}
-      {bot_svg("c-curious", 190, 77, 44, -4, 0.36)}
-      {bot_svg("d-curious", 258, 74, 44, 6, 0.36)}
-      {bot_svg("a-curious", 326, 77, 44, -5, 0.36)}
-      {bot_svg("b-curious", 394, 74, 44, 4, 0.36)}
-      {bot_svg("c-curious", 462, 77, 44, -6, 0.36)}
-      {bot_svg("d-curious", 530, 74, 44, 5, 0.36)}
-      {bot_svg("a-curious", 594, 78, 44, -4, 0.36)}
-
-      <!-- Spontaneous peer messaging arcs -->
-      <path d="M90 112 Q180 82 270 112" fill="none" stroke="#4CA89A" stroke-width="2" stroke-dasharray="5 4"/>
-      <path d="M270 112 Q390 82 510 112" fill="none" stroke="#4CA89A" stroke-width="2" stroke-dasharray="5 4"/>
-      <path d="M180 120 Q324 148 468 120" fill="none" stroke="#2D8A7E" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.7"/>
-
-      <!-- Foreground expressive swarm members (R01..R128) -->
-      {bot_svg("a-focused", 86, 112, 82, -5)}
-      {bot_svg("b-curious", 198, 108, 82, 4)}
-      {bot_svg("c-speaking", 324, 112, 84, -2)}
-      {bot_svg("d-attentive", 450, 108, 82, 5)}
-      {bot_svg("a-relieved", 562, 112, 82, -4)}
-
-      <!-- Subtle agent ID pills -->
-      <rect x="64" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
-      <text x="86" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#1E40AF">R01</text>
-      <rect x="176" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
-      <text x="198" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#166534">R02</text>
-      <rect x="302" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
-      <text x="324" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#92400E">R03</text>
-      <rect x="428" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
-      <text x="450" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#475569">···</text>
-      <rect x="540" y="138" width="44" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.9"/>
-      <text x="562" y="149.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#5B21B6">R128</text>
-
-      <!-- Crisp bottom setting bar -->
+      <!-- Clean bottom setting bar -->
       <rect x="18" y="160" width="612" height="30" rx="15" fill="#FFFFFF"/>
       <text x="324" y="179" text-anchor="middle" font-size="11.8" font-weight="800" fill="#0F172A">N = 1 → 16 → 64 → 128  ·  <tspan fill="#1F6E65">40 turns · Open Chat &amp; Code</tspan>  ·  <tspan fill="#991B1B">⊘ No Roles / Leader</tspan></text>
     </svg>
@@ -308,7 +377,7 @@ def build_fig1_html() -> tuple[int, int, str]:
 
     body = f"""
     <div style="position:relative;display:flex;align-items:stretch;padding:12px 14px;height:100%;">
-      <!-- Left Column (648px): Concrete Open Problems -> Down Arrow -> 128-Agent Swarm -->
+      <!-- Left Column (648px): Visual Open Problems Gallery -> Down Arrow -> 16-Robot Swarm -->
       <div style="width:648px;flex-shrink:0;display:flex;flex-direction:column;">
         <div class="tile" style="background:#EAF1FB;height:238px;">
           <div class="tile-bar" style="background:#5483D6;font-size:14px;">Open-Ended Research Problems</div>
@@ -866,7 +935,7 @@ def main() -> None:
         raise FileNotFoundError(f"Missing agent sprite sheet at {out_dir / 'assets/finding-agents.svg'}")
 
     specs = [
-        ("fig1_framework", build_fig1_html()),
+        ("fig1_framework", build_fig1_html(bundle)),
         ("fig2_sample_datapoint", build_fig2_html(bundle)),
         ("fig3_emergent_modes", build_fig3_html()),
     ]
