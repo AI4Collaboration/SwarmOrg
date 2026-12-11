@@ -1,0 +1,38 @@
+{
+  "api_base": "https://openrouter.ai/api/v1",
+  "populations": [16, 64, 128],
+  "oss_only": true,
+  "models": {
+    "glm-flash": { "model_id": "z-ai/glm-5.3-flash", "free_oss": true, "tpm_limit": 9000000, "max_inflight": 128 },
+    "kimi":      { "model_id": "moonshotai/kimi-k3.1-pro", "free_oss": true, "tpm_limit": 9000000, "max_inflight": 128 },
+    "deepseek":  { "model_id": "deepseek/deepseek-v4.1-flash-1017", "free_oss": true, "tpm_limit": 7500000, "max_inflight": 80 },
+    "nemotron":  { "model_id": "nvidia/nemotron-3-ultra-550b-a55b", "free_oss": true, "tpm_limit": 0, "max_inflight": 128 }
+  },
+  "default_models": ["glm-flash", "kimi", "deepseek", "nemotron"],
+  "thinking_level": "medium",
+  "max_output_tokens": 32768,
+  "max_turns_per_agent": 40,
+  "cohort_seconds": 3600,
+  "command_timeout_seconds": 30,
+  "max_tool_output_chars": 24000,
+  "request_timeout_seconds": 300,
+  "max_retries": 20,
+  "max_attempts": 5,
+  "max_actor_recoveries": 3,
+  "max_run_cost_usd": 0,
+  "comms": { "mode": "native", "allow_broadcast": true, "allow_channels": true, "unread_badge": true, "max_read_chars": 24000 },
+  "sandbox": {
+    "image": "swarmorg-sci:latest",
+    "account_memory_default_mb": 512,
+    "account_memory_min_mb": 64,
+    "host_memory_fraction": 0.75,
+    "command_memory_limit_mb": 2048,
+    "command_nproc_limit": 128,
+    "pids_per_agent": 64,
+    "workspace_tmpfs_mb": 128,
+    "tmp_tmpfs_mb": 128,
+    "exports_tmpfs_mb": 1024
+  },
+  "scheduler": { "cohort_concurrency": 10, "max_agents_per_model": 128, "max_concurrent_agents": 512 },
+  "archiving": { "enabled": true, "remove_source": true, "hash_workers": 16, "scratch_dir": "${TMPDIR:-/tmp}/swarmorg-scratch" }
+}

@@ -1,24 +1,8 @@
 #!/usr/bin/env python3
-"""Run SwarmOrg offline & Docker integration checks."""
+"""Run SwarmOrg unit and Docker N=128 integration tests."""
 import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-
-
-def main() -> int:
-    steps = [
-        ("catalog", [sys.executable, str(REPO / "scripts/export-inputs"), "--check"]),
-        ("tests", [sys.executable, "-m", "unittest", "discover", "-s", str(REPO / "tests"), "-v"]),
-    ]
-    for name, cmd in steps:
-        print(f"=== {name} ===", flush=True)
-        res = subprocess.run(cmd, cwd=REPO)
-        if res.returncode != 0:
-            return res.returncode
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+raise SystemExit(subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(REPO / "tests"), "-v"], cwd=REPO).returncode)

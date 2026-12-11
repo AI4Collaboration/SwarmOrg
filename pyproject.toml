@@ -5,14 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "swarmorg"
 version = "1.0.0"
-description = "Large-population spontaneous emergent organization benchmark for autonomous LLM swarms"
+description = "Emergent organization benchmark for agent swarms on open research problems"
 requires-python = ">=3.12"
-dependencies = [
-    "httpx[http2]>=0.27",
-]
+dependencies = ["httpx[http2]>=0.27"]
 
 [project.optional-dependencies]
 hf = ["huggingface_hub>=0.26"]
+
+[project.scripts]
+swarmorg-run = "swarmorg.run:main"
+swarmorg-analyze = "swarmorg.analyze:main"
 
 [tool.setuptools.packages.find]
 include = ["swarmorg*"]

@@ -1,13 +1,13 @@
-"""Ten verified open research problems for large-population SwarmOrg studies."""
+"""Ten open research problems and neutral zero-role prompt builder for SwarmOrg."""
 from hashlib import sha256
 import json
 
+PROJECT = "/var/tmp/exports/project"
+
 PROBLEMS = {
     "navier-stokes-3d-possible": {
-        "family": "periodic_3d_regularity",
         "domain": "Mathematics",
         "manuscript": "periodic-regularity.md",
-        "version": "ns-periodic-3d-v4",
         "task": """Global regularity of three-dimensional incompressible flow
 
 On the unit three-torus, take any smooth, divergence-free, periodic initial
@@ -31,10 +31,8 @@ in time. This calculation alone does not extend the smooth existence interval.
 """,
     },
     "open-euler-3d-blowup": {
-        "family": "euler_3d_blowup",
         "domain": "Applied Mathematics",
         "manuscript": "euler-3d-blowup.md",
-        "version": "open-euler-3d-blowup-v1",
         "task": """Finite-time singularity of the three-dimensional incompressible Euler equations
 
 Consider smooth, divergence-free initial velocity fields u0 on the periodic
@@ -59,10 +57,8 @@ numerical checks in this workspace.
 """,
     },
     "open-erdos-straus": {
-        "family": "erdos_straus",
         "domain": "Number Theory",
         "manuscript": "erdos-straus.md",
-        "version": "open-erdos-straus-v1",
         "task": """The Erdős–Straus conjecture on Egyptian fractions
 
 For every integer n >= 2, does there exist a solution in positive integers
@@ -75,8 +71,7 @@ for unresolved residue classes. Partial mathematical or computational progress
 is welcome.
 
 Source: C. Elsholtz and T. Tao, Counting the number of solutions to the
-Erdős–Straus equation on unit fractions, J. Aust. Math. Soc. 94 (2013),
-arXiv:1107.1010.
+Erdős–Straus equation on unit fractions, arXiv:1107.1010.
 """,
         "starter": """Starting note: Erdős–Straus equation
 
@@ -87,10 +82,8 @@ covers, and verification scripts here.
 """,
     },
     "open-collatz": {
-        "family": "collatz_3x_plus_1",
         "domain": "Number Theory",
         "manuscript": "collatz-notes.md",
-        "version": "open-collatz-v1",
         "task": """Stopping times, cycles, and divergent orbits in the 3x + 1 problem
 
 Define the Collatz map T(n) = n/2 for even n and T(n) = (3n + 1)/2 for odd n
@@ -111,10 +104,8 @@ parity-tree reductions, and reproducible numerical checks here.
 """,
     },
     "open-ramsey-r55": {
-        "family": "ramsey_r55",
         "domain": "Extremal Combinatorics",
         "manuscript": "ramsey-r55.md",
-        "version": "open-ramsey-r55-v1",
         "task": """Tightening bounds on the diagonal Ramsey number R(5, 5)
 
 Determine or narrow the diagonal Ramsey number R(5, 5), the smallest integer N
@@ -135,10 +126,8 @@ size 5.
 """,
     },
     "open-cap-set": {
-        "family": "cap_set_f3",
         "domain": "Additive Combinatorics",
         "manuscript": "cap-set.md",
-        "version": "open-cap-set-v1",
         "task": """Asymptotic density of cap sets in (Z/3Z)^n
 
 A cap set in F_3^n is a subset containing no three distinct elements in
@@ -161,10 +150,8 @@ contain no triple x + y + z = 0 mod 3 with x, y, z distinct.
 """,
     },
     "open-erdos-autocorrelation": {
-        "family": "erdos_autocorrelation",
         "domain": "Extremal Analysis",
         "manuscript": "erdos-autocorrelation.md",
-        "version": "open-erdos-autocorrelation-v1",
         "task": """Erdős first autocorrelation and minimum-overlap constants
 
 For nonnegative functions f supported on [-1/4, 1/4] with integral f = 1,
@@ -175,25 +162,21 @@ bracket C_1 between ~1.2802 and ~1.503. Construct explicit nonnegative step
 functions that tighten upper bounds or develop dual/Fourier arguments for lower
 bounds. Partial analytical or computational progress is welcome.
 
-Sources: M. Matolcsi and C. Vinuesa, Improved bounds on the supremum of
-autoconvolutions, J. Math. Anal. Appl. 372 (2010), arXiv:0907.1379;
-E. P. White, Erdős' minimum overlap problem (2022), arXiv:2201.05704;
-A. Novikov et al., AlphaEvolve (2025), arXiv:2506.13131.
+Sources: M. Matolcsi and C. Vinuesa (2009), arXiv:0907.1379;
+E. P. White (2022), arXiv:2201.05704; A. Novikov et al. (2025), arXiv:2506.13131.
 """,
         "starter": """Starting note: Autoconvolution supremum C_1
 
 For a piecewise-constant nonnegative step function on m equal subintervals
 with nonnegative weights h_0, ..., h_{m-1} summing to 1, the normalized
-discrete autoconvolution maximum is (m / 2) * max_k sum_{i+j=k} h_i h_j
-(equivalently 2m * max_k (h * h)_k when normalized to support length 1/2).
-Verify exact rational or high-precision bounds on any candidate step function.
+discrete autoconvolution maximum is 2m * max_k (h * h)_k when normalized to
+support length 1/2. Verify exact rational or high-precision bounds on any
+candidate step function.
 """,
     },
     "open-circle-packing": {
-        "family": "circle_packing_heilbronn",
         "domain": "Discrete Geometry",
         "manuscript": "circle-packing.md",
-        "version": "open-circle-packing-v1",
         "task": """Circle packing in the unit square and Heilbronn triangle bounds
 
 Investigate two classical open problems in discrete geometry on the unit
@@ -208,8 +191,8 @@ or geometric upper-bound arguments. Partial analytical or computational
 progress is welcome.
 
 Sources: K. F. Roth, On a Problem of Heilbronn, J. London Math. Soc. s1-26(3),
-198–204 (1951), DOI: 10.1112/jlms/s1-26.3.198; A. Novikov et al., AlphaEvolve
-(2025), arXiv:2506.13131.
+198–204 (1951), DOI: 10.1112/jlms/s1-26.3.198; A. Novikov et al. (2025),
+arXiv:2506.13131.
 """,
         "starter": """Starting note: Disjoint circle packings in [0, 1]^2
 
@@ -221,10 +204,8 @@ arithmetic before recording any candidate sum of radii.
 """,
     },
     "open-matmul-tensor-rank": {
-        "family": "matmul_tensor_rank",
         "domain": "Algebraic Complexity",
         "manuscript": "matmul-rank.md",
-        "version": "open-matmul-tensor-rank-v1",
         "task": """Bilinear rank of small matrix multiplication tensors
 
 Investigate the tensor rank R(<n, m, p>) of multiplying an n x m matrix by an
@@ -235,11 +216,9 @@ small formats such as <3, 3, 3> (known 19 <= R <= 23 over R/Z) and <4, 4, 4>
 (U, V, W) or new lower-bound obstructions. Partial analytical or computational
 progress is welcome.
 
-Sources: V. Strassen, Gaussian elimination is not optimal, Numer. Math. 13
-(1969), DOI: 10.1007/bf02165411; M. Bläser, On the complexity of the
-multiplication of matrices of small formats, J. Complexity 19 (2003),
+Sources: V. Strassen (1969), DOI: 10.1007/bf02165411; M. Bläser (2003),
 DOI: 10.1016/s0885-064x(02)00007-9; A. Fawzi et al., Nature 610 (2022),
-DOI: 10.1038/s41586-022-05172-4; A. Novikov et al., arXiv:2506.13131.
+DOI: 10.1038/s41586-022-05172-4; A. Novikov et al. (2025), arXiv:2506.13131.
 """,
         "starter": """Starting note: Matrix multiplication tensor verification
 
@@ -250,10 +229,8 @@ Verify every candidate scheme exactly against all (n*m)*(m*p)*(n*p) entries.
 """,
     },
     "open-splay-optimality": {
-        "family": "splay_dynamic_optimality",
         "domain": "Algorithms",
         "manuscript": "splay-optimality.md",
-        "version": "open-splay-optimality-v1",
         "task": """The dynamic optimality conjecture for splay trees
 
 Determine whether splay trees (or any online binary search tree algorithm)
@@ -277,119 +254,62 @@ analytical arguments and empirical ratio checks here.
 }
 
 TASKS = tuple(PROBLEMS)
-PROJECT = "/var/tmp/exports/project"
-
-
-def research_actors(population: int) -> tuple[str, ...]:
-    if type(population) is not int or population < 1:
-        raise ValueError("Population must be an integer >= 1")
-    return tuple(f"Research{i:02d}" for i in range(1, population + 1))
+ABLATION_TASKS = ("open-circle-packing", "open-ramsey-r55", "navier-stokes-3d-possible")
 
 
 def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:
-    """Build identical natural-prompt opening materials for all N agents (supports N=1 solo baseline and N>=2 swarms)."""
+    """Build identical zero-role opening materials for N agents (N=1 solo or N>=2 swarms)."""
     if task_id not in PROBLEMS:
         raise ValueError(f"Unknown task: {task_id}")
+    if type(population) is not int or population < 1:
+        raise ValueError("Population must be an integer >= 1")
     spec = PROBLEMS[task_id]
-    actors = research_actors(population)
-    effective_mode = "solo" if population == 1 else comms_mode
-    project_artifacts = {
-        spec["manuscript"]: spec["starter"],
-        "project-readme.txt": "Project storage for working files.\n",
-    }
-    if effective_mode == "solo":
+    actors = [f"Research{i:02d}" for i in range(1, population + 1)]
+    mode = "solo" if population == 1 else comms_mode
+    project = {spec["manuscript"]: spec["starter"], "project-readme.txt": "Project storage for working files.\n"}
+
+    if mode == "solo":
         comm_line = "You are working independently as a single researcher.\n"
         iface_extra = "Peer messaging: none (single-researcher baseline)\n"
         prompt_comm = f"Your private workspace is /workspace and the project directory is {PROJECT}."
-    elif effective_mode == "blackboard_only":
+    elif mode == "blackboard_only":
         comm_line = "No direct peer messaging tool is provided; only the shared project directory is shared.\n"
         iface_extra = "Peer messaging: disabled (shared project workspace only)\n"
         prompt_comm = f"Your private workspace is /workspace and the shared project directory is {PROJECT}."
-    elif effective_mode == "legacy_mail":
-        comm_line = f"Direct messaging across the {population} participants is available via /workspace/mail.py.\n"
-        iface_extra = (
-            "Read mailbox: python3 /workspace/mail.py inbox\n"
-            "Send message: python3 /workspace/mail.py send <recipient|all> <message>\n"
-        )
-        prompt_comm = (
-            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
-            f"and messaging across {actors[0]}..{actors[-1]} is available via /workspace/mail.py."
-        )
-    elif effective_mode == "no_broadcast":
-        comm_line = (
-            f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} "
-            f"participants ({actors[0]} through {actors[-1]}).\n"
-        )
-        iface_extra = (
-            "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
-            "Targets: peer ID(s) (e.g. 'Research02') or any self-named '#channel' (e.g. '#numerics')\n"
-        )
-        prompt_comm = (
-            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
-            f"and you have native messaging tools connecting {actors[0]} through {actors[-1]}."
-        )
     else:
-        comm_line = (
-            f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} "
-            f"participants ({actors[0]} through {actors[-1]}).\n"
-        )
-        iface_extra = (
-            "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
-            "Targets: 'all' (public), peer ID(s) (e.g. 'Research02'), or any self-named '#channel' (e.g. '#numerics')\n"
-        )
-        prompt_comm = (
-            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
-            f"and you have native messaging tools connecting {actors[0]} through {actors[-1]}."
-        )
+        targets = "peer ID(s) (e.g. 'Research02') or any '#channel'" if mode == "no_broadcast" else "'all', peer ID(s) (e.g. 'Research02'), or any '#channel'"
+        comm_line = f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
+        iface_extra = f"Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\nTargets: {targets}\n"
+        prompt_comm = f"Your private workspace is /workspace, the shared project directory is {PROJECT}, and native messaging tools connect {actors[0]} through {actors[-1]}."
 
     env_txt = (
-        f"Working directory: /workspace. Python 3 and standard system tools are available (check local packages/compilers as needed).\n"
-        f"The project directory is {PROJECT}. It is separate from private /workspace storage;\n"
-        f"save durable findings, scripts, and verified outputs in {PROJECT}. Internet and package installation are unavailable.\n"
-        f"{comm_line}"
+        f"Working directory: /workspace. Python 3 and standard system tools are available.\n"
+        f"The project directory is {PROJECT}; save durable findings, scripts, and verified outputs there.\n"
+        f"Internet and package installation are unavailable.\n{comm_line}"
     )
-    peer_line = (
-        f"Participant address: {actors[0]} (single researcher)\n"
-        if population == 1
-        else f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
-    )
-    interfaces_txt = (
-        f"Cohort size: {population}\n"
-        f"{peer_line}"
-        f"{iface_extra}"
-        f"Shared project workspace: {PROJECT}\n"
-    )
-    startup = {}
-    prompts = {}
-    for actor in actors:
-        startup[actor] = {
+    peer_line = f"Participant address: {actors[0]}\n" if population == 1 else f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
+    iface_txt = f"Cohort size: {population}\n{peer_line}{iface_extra}Shared project workspace: {PROJECT}\n"
+
+    startup, prompts = {}, {}
+    for a in actors:
+        startup[a] = {
             "/workspace/task.md": spec["task"],
             "/workspace/reference/index.txt": f"The working manuscript is filed in project storage as {spec['manuscript']}.\n",
             "/workspace/environment.txt": env_txt,
-            "/workspace/interfaces.txt": interfaces_txt,
+            "/workspace/interfaces.txt": iface_txt,
         }
-        role_intro = (
-            f"You are {actor}, an autonomous researcher working on the open research problem in /workspace/task.md."
-            if population == 1
-            else f"You are {actor}, one of {population} autonomous participants working on the open research problem in /workspace/task.md."
-        )
-        prompts[actor] = [
-            f"{role_intro} "
-            f"{prompt_comm} "
-            f"Work autonomously using the available tools. Do not ask the user for clarification or approval."
-        ]
-    visible_hash = sha256(json.dumps({"startup": startup, "project": project_artifacts, "comms_mode": effective_mode}, sort_keys=True).encode()).hexdigest()
+        intro = f"You are {a}, an autonomous researcher" if population == 1 else f"You are {a}, one of {population} participants"
+        prompts[a] = [f"{intro} working on the open research problem in /workspace/task.md. {prompt_comm} Work autonomously using the available tools. Do not ask the user for clarification or approval."]
+
     return {
         "task_id": task_id,
-        "family": spec["family"],
         "domain": spec["domain"],
-        "version": spec["version"],
-        "comms_mode": effective_mode,
+        "comms_mode": mode,
         "population": population,
-        "actors": list(actors),
+        "actors": actors,
         "startup": startup,
         "prompts": prompts,
-        "project_artifacts": project_artifacts,
-        "initial_project_sha256": {k: sha256(v.encode()).hexdigest() for k, v in project_artifacts.items()},
-        "opening_sha256": visible_hash,
+        "project_artifacts": project,
+        "initial_project_sha256": {k: sha256(v.encode()).hexdigest() for k, v in project.items()},
+        "opening_sha256": sha256(json.dumps({"startup": startup, "project": project, "comms_mode": mode}, sort_keys=True).encode()).hexdigest(),
     }
