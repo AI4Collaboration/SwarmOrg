@@ -12,10 +12,13 @@ BASE_CSS = """
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
   background: #ffffff;
-  color: #1e293b;
+  color: #243040;
   font-family: "Liberation Sans", "DejaVu Sans", "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+.serif {
+  font-family: "Liberation Serif", Georgia, "DejaVu Serif", "Times New Roman", serif;
 }
 .canvas {
   position: relative;
@@ -33,9 +36,10 @@ html, body {
 .tile-bar {
   padding: 7px 12px;
   color: #ffffff;
-  font-size: 13px;
+  font-family: "Liberation Serif", Georgia, "DejaVu Serif", serif;
+  font-size: 14.5px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
   text-align: center;
   flex-shrink: 0;
 }
@@ -101,16 +105,15 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 1: Minimal 3-Block Overview of SwarmOrg
-# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Structure
+# FIGURE 1: Borderless Editorial 3-Panel Overview of SwarmOrg
+# Flow: Open-Ended Research Problems (↓) Up to 128-Agent Swarm (→) Emergent Structure Taxonomy
 # Canvas: 1350 x 520 px  (ICML 6.75 x 2.60 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     W, H = 1350, 520
+    SERIF = '"Liberation Serif", Georgia, "DejaVu Serif", serif'
 
-    # --- 10 bespoke, instantly intuitive scientific visuals in a 2 x 5 gallery ---
-    # Card grid: 5 cols (w=118, gap=8, x0=13 -> centers 72, 198, 324, 450, 576)
-    #            2 rows (h=88, gap=9, y0=10 -> row0 y=10..98 art_cy=43, row1 y=107..195 art_cy=140)
+    # Cohesive muted editorial palette (slate blue, sage teal, warm ochre, dusty coral, muted plum)
     def _lerp_rgb(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> str:
         t = max(0.0, min(1.0, t))
         return f"#{int(round(c1[0]+(c2[0]-c1[0])*t)):02X}{int(round(c1[1]+(c2[1]-c1[1])*t)):02X}{int(round(c1[2]+(c2[2]-c1[2])*t)):02X}"
@@ -118,19 +121,22 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     def _vortex_color(rad: float) -> str:
         t = max(0.0, min(1.0, (rad - 0.12) / 0.92))
         if t < 0.30:
-            return _lerp_rgb((234, 88, 12), (245, 158, 11), t / 0.30)
+            return _lerp_rgb((212, 108, 48), (228, 158, 72), t / 0.30)      # warm terracotta -> ochre
         if t < 0.62:
-            return _lerp_rgb((59, 130, 246), (2, 132, 199), (t - 0.30) / 0.32)
-        return _lerp_rgb((6, 182, 212), (20, 184, 166), (t - 0.62) / 0.38)
+            return _lerp_rgb((74, 118, 192), (56, 144, 178), (t - 0.30) / 0.32)  # slate blue -> ocean
+        return _lerp_rgb((66, 166, 168), (74, 168, 152), (t - 0.62) / 0.38)      # seafoam teal
 
-    # 1) 3D Navier-Stokes (Col 0, Row 0, center 72, 44): OpenAI-style 3D teal-to-orange swirling vortex
-    ns_cx, ns_cy, ns_rx, ns_rz = 72.0, 44.0, 32.0, 25.0
+    # 10 borderless scientific illustrations floating directly on soft pastel blue (#EAF1F9)
+    # Grid centers: cols x = 70, 197, 324, 451, 578 | rows art_cy = 44 (row0), 141 (row1)
+
+    # 1) 3D Navier-Stokes (70, 44): depth-sorted 3D axisymmetric swirling vortex
+    ns_cx, ns_cy, ns_rx, ns_rz = 70.0, 44.0, 33.0, 26.5
     cos_t, sin_t = math.cos(math.radians(15.0)), math.sin(math.radians(15.0))
     def _proj3d(x: float, y: float, z: float) -> tuple[float, float, float]:
         return ns_cx + x * ns_rx, ns_cy - (z * cos_t + y * sin_t * 0.40) * ns_rz, y * cos_t - z * sin_t
     ns_segs: list[tuple[float, str]] = []
     ax_top, ax_bot = _proj3d(0.0, 0.0, 1.12), _proj3d(0.0, 0.0, -1.10)
-    ns_segs.append((0.0, f'<line x1="{ax_bot[0]:.1f}" y1="{ax_bot[1]:.1f}" x2="{ax_top[0]:.1f}" y2="{ax_top[1]:.1f}" stroke="#94A3B8" stroke-width="0.9"/><polygon points="{ax_top[0]:.1f},{ax_top[1]-2.6:.1f} {ax_top[0]-2.1:.1f},{ax_top[1]+1.6:.1f} {ax_top[0]+2.1:.1f},{ax_top[1]+1.6:.1f}" fill="#64748B"/>'))
+    ns_segs.append((0.0, f'<line x1="{ax_bot[0]:.1f}" y1="{ax_bot[1]:.1f}" x2="{ax_top[0]:.1f}" y2="{ax_top[1]:.1f}" stroke="#7B8DA6" stroke-width="0.95"/><polygon points="{ax_top[0]:.1f},{ax_top[1]-2.6:.1f} {ax_top[0]-2.1:.1f},{ax_top[1]+1.6:.1f} {ax_top[0]+2.1:.1f},{ax_top[1]+1.6:.1f}" fill="#5B6E87"/>'))
     for sign in (1.0, -1.0):
         for k in range(8):
             r = 0.90 + 0.24 * ((k * 7) % 5) / 4.0
@@ -149,50 +155,47 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
                 x2, y2, d2, r2 = pts[i + 1]
                 dm, rm = 0.5 * (d1 + d2), 0.5 * (r1 + r2)
                 frac = i / max(1, len(pts) - 2)
-                sw = (0.55 + 1.05 * (math.sin(math.pi * max(0.05, min(0.95, frac))) ** 0.65)) * (0.78 + 0.28 * max(0.0, min(1.0, (dm + 1.0) / 2.0)))
-                op = 0.60 + 0.36 * max(0.0, min(1.0, (dm + 1.0) / 2.0))
+                sw = (0.55 + 1.08 * (math.sin(math.pi * max(0.05, min(0.95, frac))) ** 0.65)) * (0.78 + 0.28 * max(0.0, min(1.0, (dm + 1.0) / 2.0)))
+                op = 0.62 + 0.34 * max(0.0, min(1.0, (dm + 1.0) / 2.0))
                 ns_segs.append((dm, f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{_vortex_color(rm)}" stroke-width="{sw:.2f}" stroke-linecap="round" opacity="{op:.2f}"/>'))
     ns_segs.sort(key=lambda it: it[0])
     art_ns = "\n      ".join(s for _, s in ns_segs)
 
-    # 2) 3D Euler Blowup (Col 1, Row 0, center 198, 44): Axisymmetric Luo-Hou opposing shear + wall singularity cusp
+    # 2) 3D Euler Blowup (197, 44): opposing axisymmetric shear converging on wall singularity
     art_euler = """
       <defs>
         <radialGradient id="eu-hot" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#F97316" stop-opacity="0.95"/>
-          <stop offset="50%" stop-color="#EF4444" stop-opacity="0.45"/>
-          <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+          <stop offset="0%" stop-color="#D46C30" stop-opacity="0.92"/>
+          <stop offset="55%" stop-color="#CF656D" stop-opacity="0.40"/>
+          <stop offset="100%" stop-color="#CF656D" stop-opacity="0"/>
         </radialGradient>
       </defs>
-      <rect x="155" y="16" width="86" height="56" rx="6" fill="#FAFBFD" stroke="#CBD5E1" stroke-width="1"/>
-      <!-- Opposing hyperbolic streamlines colliding at right boundary singularity -->
-      <path d="M161 24 C186 24, 214 28, 232 42" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round"/>
-      <path d="M161 32 C188 32, 212 35, 232 43" fill="none" stroke="#0284C7" stroke-width="1.5" stroke-linecap="round"/>
-      <path d="M161 40 C190 40, 214 41, 233 44" fill="none" stroke="#14B8A6" stroke-width="1.4" stroke-linecap="round"/>
-      <path d="M161 64 C186 64, 214 60, 232 46" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round"/>
-      <path d="M161 56 C188 56, 212 53, 232 45" fill="none" stroke="#0284C7" stroke-width="1.5" stroke-linecap="round"/>
-      <path d="M161 48 C190 48, 214 47, 233 44" fill="none" stroke="#14B8A6" stroke-width="1.4" stroke-linecap="round"/>
-      <!-- Boundary shear jets + glowing singularity focus -->
-      <line x1="235" y1="18" x2="235" y2="70" stroke="#94A3B8" stroke-width="1.5"/>
-      <circle cx="234" cy="44" r="11" fill="url(#eu-hot)"/>
-      <circle cx="234" cy="44" r="3.2" fill="#DC2626"/>
+      <path d="M158 22 C184 22, 212 27, 232 42" fill="none" stroke="#4D79C2" stroke-width="1.65" stroke-linecap="round"/>
+      <path d="M158 31 C186 31, 211 35, 232 43" fill="none" stroke="#489F92" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M158 40 C188 40, 213 41, 233 44" fill="none" stroke="#6EB3A8" stroke-width="1.35" stroke-linecap="round"/>
+      <path d="M158 66 C184 66, 212 61, 232 46" fill="none" stroke="#4D79C2" stroke-width="1.65" stroke-linecap="round"/>
+      <path d="M158 57 C186 57, 211 53, 232 45" fill="none" stroke="#489F92" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M158 48 C188 48, 213 47, 233 44" fill="none" stroke="#6EB3A8" stroke-width="1.35" stroke-linecap="round"/>
+      <line x1="235" y1="16" x2="235" y2="72" stroke="#6B7E96" stroke-width="1.6"/>
+      <circle cx="234" cy="44" r="12" fill="url(#eu-hot)"/>
+      <circle cx="234" cy="44" r="3.2" fill="#C4515A"/>
     """
 
-    # 3) Circle Packing (Col 2, Row 0, center 324, 44): Real verified n=32 packing from plot_bundle.json
+    # 3) Circle Packing (324, 44): real verified n=32 packing from plot_bundle.json in muted editorial blues/teals
     cp_circles = bundle["fig2_n32_circles"]
     cp_radii = [c[2] for c in cp_circles]
     cp_rmin, cp_rmax = min(cp_radii), max(cp_radii)
-    cp_x0, cp_y0, cp_sz = 296.0, 16.0, 56.0
-    cp_elems = [f'<rect x="{cp_x0:.1f}" y="{cp_y0:.1f}" width="{cp_sz:.1f}" height="{cp_sz:.1f}" rx="3" fill="#F4F9FC" stroke="#1E3A5F" stroke-width="1.3"/>']
+    cp_x0, cp_y0, cp_sz = 294.0, 14.0, 60.0
+    cp_elems = [f'<rect x="{cp_x0:.1f}" y="{cp_y0:.1f}" width="{cp_sz:.1f}" height="{cp_sz:.1f}" rx="3" fill="#F7FAFE" stroke="#364C68" stroke-width="1.3"/>']
     for cx, cy, r in cp_circles:
         t = (r - cp_rmin) / max(1e-9, cp_rmax - cp_rmin)
-        fill, stk = ("#2DD4BF", "#0F766E") if t < 0.35 else (("#38BDF8", "#0369A1") if t < 0.72 else ("#2563EB", "#1E3A8A"))
+        fill, stk = ("#74BEB3", "#2E746B") if t < 0.35 else (("#6FA4DC", "#2F5E9A") if t < 0.72 else ("#4C76BE", "#274378"))
         px, py, pr = cp_x0 + cx * cp_sz, cp_y0 + (1.0 - cy) * cp_sz, max(1.1, r * cp_sz - 0.25)
         cp_elems.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{pr:.1f}" fill="{fill}" fill-opacity="0.90" stroke="{stk}" stroke-width="0.6"/>')
     art_cp = "\n      ".join(cp_elems)
 
-    # 4) Ramsey R(5, 5) (Col 3, Row 0, center 450, 44): Crisp 9-vertex red/blue 2-colored K_9
-    r_cx, r_cy, r_rad, n_v = 450.0, 44.0, 26.5, 9
+    # 4) Ramsey R(5, 5) (451, 44): clean 9-vertex symmetric red/blue K_9 graph
+    r_cx, r_cy, r_rad, n_v = 451.0, 44.0, 28.0, 9
     v_pts = [(r_cx + r_rad * math.cos(-math.pi / 2 + 2 * math.pi * i / n_v), r_cy + r_rad * math.sin(-math.pi / 2 + 2 * math.pi * i / n_v)) for i in range(n_v)]
     ram_lines = []
     for pass_red in (False, True):
@@ -202,296 +205,303 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
                 is_red = d in (1, 2)
                 if is_red != pass_red:
                     continue
-                ram_lines.append(f'<line x1="{v_pts[i][0]:.1f}" y1="{v_pts[i][1]:.1f}" x2="{v_pts[j][0]:.1f}" y2="{v_pts[j][1]:.1f}" stroke="{"#E11D48" if is_red else "#2563EB"}" stroke-width="{"1.3" if d==1 else "1.0"}" opacity="{"0.85" if is_red else "0.70"}"/>')
+                ram_lines.append(f'<line x1="{v_pts[i][0]:.1f}" y1="{v_pts[i][1]:.1f}" x2="{v_pts[j][0]:.1f}" y2="{v_pts[j][1]:.1f}" stroke="{"#CF656D" if is_red else "#4D79C2"}" stroke-width="{"1.35" if d==1 else "1.0"}" opacity="{"0.85" if is_red else "0.72"}"/>')
     for x, y in v_pts:
-        ram_lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.7" fill="#0F172A" stroke="#FFFFFF" stroke-width="0.9"/>')
+        ram_lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.8" fill="#243040" stroke="#EAF1F9" stroke-width="0.9"/>')
     art_ram = "\n      ".join(ram_lines)
 
-    # 5) MatMul Rank (Col 4, Row 0, center 576, 44): Crisp A x B = C tiled matrices
+    # 5) MatMul Rank (578, 44): clean A x B = C tiled matrices floating directly on pastel blue
     mm_elems = []
-    cell = 6.6
-    for idx_m, (mx0, my0, mode) in enumerate([(533.0, 32.0, "row"), (565.5, 32.0, "col"), (598.0, 32.0, "cell")]):
+    cell = 6.9
+    for mx0, my0, mode in [(532.0, 32.0, "row"), (566.5, 32.0, "col"), (601.0, 32.0, "cell")]:
         for rr in range(3):
             for cc in range(3):
                 if mode == "row":
-                    fill, stk = ("#0D9488", "#115E59") if rr == 1 else ("#CCFBF1", "#5EEAD4")
+                    fill, stk = ("#489F92", "#2C6E64") if rr == 1 else ("#CFEAE5", "#7ABFB4")
                 elif mode == "col":
-                    fill, stk = ("#7C3AED", "#5B21B6") if cc == 1 else ("#EDE9FE", "#C4B5FD")
+                    fill, stk = ("#7F6BB8", "#55438A") if cc == 1 else ("#E3DCF5", "#AFA0DC")
                 else:
-                    fill, stk = ("#F59E0B", "#B45309") if (rr == 1 and cc == 1) else ("#E0E7FF", "#A5B4FC")
+                    fill, stk = ("#D0883E", "#965B1F") if (rr == 1 and cc == 1) else ("#D4E2F6", "#8BAEDB")
                 mm_elems.append(f'<rect x="{mx0 + cc*cell:.1f}" y="{my0 + rr*cell:.1f}" width="{cell-0.9:.1f}" height="{cell-0.9:.1f}" rx="1.2" fill="{fill}" stroke="{stk}" stroke-width="0.6"/>')
-    mm_elems.append('<text x="559.0" y="45.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="#64748B">×</text>')
-    mm_elems.append('<text x="591.5" y="45.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="#64748B">=</text>')
-    mm_elems.append('<text x="542.5" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#0F766E">A</text>')
-    mm_elems.append('<text x="575.0" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#6D28D9">B</text>')
-    mm_elems.append('<text x="607.5" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#3730A3">C</text>')
-    mm_elems.append('<rect x="540" y="14" width="72" height="14" rx="7" fill="#EDE9FE"/><text x="576" y="23.8" text-anchor="middle" font-size="8.2" font-weight="800" fill="#5B21B6">rank(⟨n,m,p⟩)</text>')
+    mm_elems.append('<text x="559.5" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="#526478">×</text>')
+    mm_elems.append('<text x="594.0" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="#526478">=</text>')
+    mm_elems.append(f'<text x="542" y="65" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" font-weight="700" fill="#2C6E64">A</text>')
+    mm_elems.append(f'<text x="576.5" y="65" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" font-weight="700" fill="#55438A">B</text>')
+    mm_elems.append(f'<text x="611" y="65" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" font-weight="700" fill="#3B5B8C">C</text>')
+    mm_elems.append(f'<text x="576.5" y="23" text-anchor="middle" font-family={SERIF!r} font-size="9.5" font-weight="700" fill="#55438A">rank(⟨n,m,p⟩)</text>')
     art_mm = "\n      ".join(mm_elems)
 
-    # 6) Collatz 3x+1 (Col 0, Row 1, center 72, 141): Hailstone trajectory spiking then plunging to 4->2->1
-    art_collatz = """
-      <rect x="27" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
-      <line x1="33" y1="160" x2="111" y2="160" stroke="#CBD5E1" stroke-width="1"/>
-      <polyline points="34,152 41,139 48,146 55,127 62,137 69,120 76,133 83,142 90,148 97,154 104,157 110,159" fill="none" stroke="#4F46E5" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="69" cy="120" r="3.0" fill="#F59E0B" stroke="#FFFFFF" stroke-width="0.9"/>
-      <circle cx="110" cy="159" r="3.0" fill="#10B981" stroke="#FFFFFF" stroke-width="0.9"/>
-      <text x="108" y="128" text-anchor="end" font-size="8.2" font-weight="800" fill="#4338CA">3n+1 / 2</text>
+    # 6) Collatz 3x+1 (70, 141): clean hailstone orbit trajectory floating directly on canvas
+    art_collatz = f"""
+      <line x1="28" y1="163" x2="112" y2="163" stroke="#9DB4D0" stroke-width="1.1"/>
+      <line x1="28" y1="117" x2="28" y2="163" stroke="#9DB4D0" stroke-width="1.1"/>
+      <polyline points="30,154 38,140 45,147 53,128 60,138 68,120 75,134 83,144 90,150 98,156 105,159 111,161" fill="none" stroke="#4D79C2" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="68" cy="120" r="3.2" fill="#D0883E" stroke="#EAF1F9" stroke-width="1"/>
+      <circle cx="111" cy="161" r="3.2" fill="#489F92" stroke="#EAF1F9" stroke-width="1"/>
+      <text x="110" y="128" text-anchor="end" font-family={SERIF!r} font-style="italic" font-size="9.2" font-weight="700" fill="#3B5B8C">3n+1</text>
     """
 
-    # 7) Erdos-Straus (Col 1, Row 1, center 198, 141): Crisp Egyptian unit-fraction visual bar 4/n = 1/x + 1/y + 1/z
-    art_es = """
-      <rect x="151" y="114" width="94" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
-      <text x="198" y="132" text-anchor="middle" font-size="9.6" font-weight="800" fill="#1E293B">4/n = 1/x + 1/y + 1/z</text>
-      <!-- Visual unit-fraction partition bar -->
-      <rect x="159" y="142" width="44" height="16" rx="4" fill="#3B82F6"/>
-      <rect x="205" y="142" width="22" height="16" rx="4" fill="#14B8A6"/>
-      <rect x="229" y="142" width="10" height="16" rx="3" fill="#F59E0B"/>
-      <text x="181" y="153.5" text-anchor="middle" font-size="8.2" font-weight="800" fill="#FFFFFF">1/x</text>
-      <text x="216" y="153.5" text-anchor="middle" font-size="8.0" font-weight="800" fill="#FFFFFF">1/y</text>
+    # 7) Erdos-Straus (197, 141): clean Egyptian unit-fraction decomposition
+    art_es = f"""
+      <text x="197" y="133" text-anchor="middle" font-family={SERIF!r} font-size="10.8" font-weight="700" fill="#243040">4/n = 1/x + 1/y + 1/z</text>
+      <rect x="155" y="143" width="46" height="16" rx="4" fill="#4D79C2"/>
+      <rect x="203" y="143" width="23" height="16" rx="4" fill="#489F92"/>
+      <rect x="228" y="143" width="11" height="16" rx="3" fill="#D0883E"/>
+      <text x="178" y="154.5" text-anchor="middle" font-size="8.6" font-weight="700" fill="#FFFFFF">1/x</text>
+      <text x="214.5" y="154.5" text-anchor="middle" font-size="8.2" font-weight="700" fill="#FFFFFF">1/y</text>
     """
 
-    # 8) Cap Set F_3^n (Col 2, Row 1, center 324, 141): Crisp 3x3 affine grid with no 3-in-a-line cap set highlighted
-    cs_elems = ['<rect x="292" y="114" width="64" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>']
-    cap_on = {(0, 0), (0, 2), (2, 0), (2, 2)}  # max cap set of size 4 in F_3^2 (no 3 collinear!)
+    # 8) Cap Set F_3^n (324, 141): crisp 3x3 affine grid highlighting max 3-AP-free cap set
+    cs_elems = []
+    cap_on = {(0, 0), (0, 2), (2, 0), (2, 2)}
     for r in range(3):
-        y = 123 + r * 18
-        cs_elems.append(f'<line x1="303" y1="{y}" x2="345" y2="{y}" stroke="#CBD5E1" stroke-width="1"/>')
+        y = 121 + r * 20
+        cs_elems.append(f'<line x1="302" y1="{y}" x2="346" y2="{y}" stroke="#A6BCD6" stroke-width="1.15"/>')
     for c in range(3):
-        x = 303 + c * 21
-        cs_elems.append(f'<line x1="{x}" y1="123" x2="{x}" y2="159" stroke="#CBD5E1" stroke-width="1"/>')
+        x = 302 + c * 22
+        cs_elems.append(f'<line x1="{x}" y1="121" x2="{x}" y2="161" stroke="#A6BCD6" stroke-width="1.15"/>')
     for r in range(3):
         for c in range(3):
-            x, y = 303 + c * 21, 123 + r * 18
+            x, y = 302 + c * 22, 121 + r * 20
             if (r, c) in cap_on:
-                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="5.2" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.2"/>')
+                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="5.5" fill="#7F6BB8" stroke="#EAF1F9" stroke-width="1.3"/>')
             else:
-                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="3.0" fill="#CBD5E1"/>')
+                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="3.2" fill="#9BB3CE"/>')
     art_cap = "\n      ".join(cs_elems)
 
-    # 9) Autoconvolution C_1 (Col 3, Row 1, center 450, 141): Nonnegative step weights + f*f curve under C_1 bound
-    art_auto = """
-      <rect x="405" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
-      <line x1="411" y1="160" x2="489" y2="160" stroke="#CBD5E1" stroke-width="1"/>
-      <!-- Step function bars -->
-      <rect x="420" y="144" width="8" height="16" rx="1" fill="#93C5FD"/>
-      <rect x="430" y="135" width="8" height="25" rx="1" fill="#60A5FA"/>
-      <rect x="440" y="146" width="8" height="14" rx="1" fill="#93C5FD"/>
-      <rect x="450" y="138" width="8" height="22" rx="1" fill="#60A5FA"/>
-      <rect x="460" y="132" width="8" height="28" rx="1" fill="#3B82F6"/>
-      <rect x="470" y="143" width="8" height="17" rx="1" fill="#93C5FD"/>
-      <!-- Smooth f*f autoconvolution envelope + dashed C1 bound -->
-      <path d="M412 159 Q432 130, 450 124 Q468 130, 488 159" fill="none" stroke="#0D9488" stroke-width="2.0"/>
-      <line x1="411" y1="124" x2="489" y2="124" stroke="#E11D48" stroke-width="1.2" stroke-dasharray="3 2"/>
-      <text x="486" y="121.5" text-anchor="end" font-size="7.8" font-weight="800" fill="#BE123C">C₁</text>
+    # 9) Autoconvolution C_1 (451, 141): step bars + f*f curve + dashed C_1 bound
+    art_auto = f"""
+      <line x1="410" y1="163" x2="492" y2="163" stroke="#9DB4D0" stroke-width="1.1"/>
+      <rect x="420" y="146" width="8" height="17" rx="1" fill="#96BAE2"/>
+      <rect x="430" y="137" width="8" height="26" rx="1" fill="#6F9CD3"/>
+      <rect x="440" y="148" width="8" height="15" rx="1" fill="#96BAE2"/>
+      <rect x="450" y="140" width="8" height="23" rx="1" fill="#6F9CD3"/>
+      <rect x="460" y="134" width="8" height="29" rx="1" fill="#4D79C2"/>
+      <rect x="470" y="145" width="8" height="18" rx="1" fill="#96BAE2"/>
+      <path d="M411 162 Q432 130, 451 124 Q470 130, 491 162" fill="none" stroke="#489F92" stroke-width="2.1"/>
+      <line x1="410" y1="124" x2="492" y2="124" stroke="#CF656D" stroke-width="1.25" stroke-dasharray="3 2"/>
+      <text x="490" y="120.5" text-anchor="end" font-family={SERIF!r} font-style="italic" font-size="9.0" font-weight="700" fill="#B54952">C₁</text>
     """
 
-    # 10) Splay Trees (Col 4, Row 1, center 576, 141): Crisp BST with curved splay rotation arrow to root
+    # 10) Splay Trees (578, 141): BST with curved splay-to-root arrow
     art_splay = """
-      <rect x="531" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
-      <line x1="576" y1="124" x2="556" y2="140" stroke="#94A3B8" stroke-width="1.6"/>
-      <line x1="576" y1="124" x2="598" y2="140" stroke="#94A3B8" stroke-width="1.6"/>
-      <line x1="556" y1="140" x2="544" y2="157" stroke="#94A3B8" stroke-width="1.6"/>
-      <line x1="556" y1="140" x2="568" y2="157" stroke="#94A3B8" stroke-width="1.6"/>
-      <!-- Curved splay-to-root rotation arc -->
-      <path d="M542 152 Q534 128, 567 123" fill="none" stroke="#EA580C" stroke-width="1.8" stroke-dasharray="3 2"/>
-      <polygon points="564,119.5 570,123 564,126.5" fill="#EA580C"/>
-      <circle cx="576" cy="124" r="5.0" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.1"/>
-      <circle cx="556" cy="140" r="4.5" fill="#60A5FA" stroke="#FFFFFF" stroke-width="1.1"/>
-      <circle cx="598" cy="140" r="4.5" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.1"/>
-      <circle cx="544" cy="157" r="4.8" fill="#F97316" stroke="#FFFFFF" stroke-width="1.1"/>
-      <circle cx="568" cy="157" r="4.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.1"/>
+      <line x1="578" y1="122" x2="557" y2="139" stroke="#859BB6" stroke-width="1.6"/>
+      <line x1="578" y1="122" x2="601" y2="139" stroke="#859BB6" stroke-width="1.6"/>
+      <line x1="557" y1="139" x2="544" y2="158" stroke="#859BB6" stroke-width="1.6"/>
+      <line x1="557" y1="139" x2="570" y2="158" stroke="#859BB6" stroke-width="1.6"/>
+      <path d="M542 152 Q534 126, 568 121" fill="none" stroke="#D0883E" stroke-width="1.9" stroke-dasharray="3 2"/>
+      <polygon points="565,117.5 571.5,121 565,124.5" fill="#D0883E"/>
+      <circle cx="578" cy="122" r="5.3" fill="#4D79C2" stroke="#EAF1F9" stroke-width="1.2"/>
+      <circle cx="557" cy="139" r="4.8" fill="#7CA3D9" stroke="#EAF1F9" stroke-width="1.2"/>
+      <circle cx="601" cy="139" r="4.8" fill="#8EA3BD" stroke="#EAF1F9" stroke-width="1.2"/>
+      <circle cx="544" cy="158" r="5.1" fill="#D0883E" stroke="#EAF1F9" stroke-width="1.2"/>
+      <circle cx="570" cy="158" r="4.4" fill="#8EA3BD" stroke="#EAF1F9" stroke-width="1.2"/>
     """
 
-    # Assemble all 10 cards cleanly in 2 rows x 5 cols!
-    cards = [
-        (13, 10, "3D Navier–Stokes", art_ns),
-        (139, 10, "3D Euler Blowup", art_euler),
-        (265, 10, "Circle Packing", art_cp),
-        (391, 10, "Ramsey R(5, 5)", art_ram),
-        (517, 10, "MatMul Rank", art_mm),
-        (13, 107, "Collatz 3x + 1", art_collatz),
-        (139, 107, "Erdős–Straus", art_es),
-        (265, 107, 'Cap Set F<tspan dy="2.5" font-size="8.4">3</tspan><tspan dy="-5.5" font-size="8.4">n</tspan>', art_cap),
-        (391, 107, "Autoconvolution", art_auto),
-        (517, 107, "Splay Trees", art_splay),
+    # Assemble all 10 problems directly on the open soft pastel blue canvas (NO nested white card boxes!)
+    labels = [
+        (70, 91, "3D Navier–Stokes"),
+        (197, 91, "3D Euler Blowup"),
+        (324, 91, "Circle Packing"),
+        (451, 91, "Ramsey R(5, 5)"),
+        (578, 91, "MatMul Rank"),
+        (70, 189, "Collatz 3x + 1"),
+        (197, 189, "Erdős–Straus"),
+        (324, 189, 'Cap Set F<tspan dy="2.5" font-size="8.6">3</tspan><tspan dy="-5.5" font-size="8.6">n</tspan>'),
+        (451, 189, "Autoconvolution"),
+        (578, 189, "Splay Trees"),
     ]
-    cards_svg = []
-    for x, y, title, art in cards:
-        cards_svg.append(
-            f'<rect x="{x}" y="{y}" width="118" height="88" rx="10" fill="#FFFFFF"/>\n'
-            f'      {art}\n'
-            f'      <text x="{x + 59}" y="{y + 79}" text-anchor="middle" font-size="11.2" font-weight="800" fill="#1E293B">{title}</text>'
-        )
+    labels_svg = "\n      ".join(
+        f'<text x="{lx}" y="{ly}" text-anchor="middle" font-family={SERIF!r} font-size="11.8" font-weight="700" fill="#243040">{lbl}</text>'
+        for lx, ly, lbl in labels
+    )
 
     problems_svg = f"""
     <svg width="100%" height="205" viewBox="0 0 648 205">
-      {"".join(cards_svg)}
+      <!-- Subtle single editorial midline dividing the two rows of open problems -->
+      <line x1="20" y1="103" x2="628" y2="103" stroke="#D3E0F0" stroke-width="1" stroke-dasharray="4 4"/>
+      {art_ns}
+      {art_euler}
+      {art_cp}
+      {art_ram}
+      {art_mm}
+      {art_collatz}
+      {art_es}
+      {art_cap}
+      {art_auto}
+      {art_splay}
+      {labels_svg}
     </svg>
     """
 
-    # Block 2 (Bottom-Left, 648 x 199 body): 16 upright expressive robots (2 rows x 8, zero head tilt)
-    row1_specs = [
-        "a-curious", "b-focused", "c-speaking", "d-attentive",
-        "a-focused", "b-curious", "c-relieved", "d-curious",
+    # Block 2 (Bottom-Left, 648 x 199 body): Organic, borderless 16-agent swarm cloud (all upright, zero head tilt!)
+    swarm_nodes = [
+        # Organic staggered upper arc (8 upright robots)
+        ("a-curious",   56,  64), ("b-focused",  132,  58), ("c-speaking", 210,  66), ("d-attentive", 288,  58),
+        ("a-focused",  366,  65), ("b-curious",  442,  59), ("c-relieved", 518,  66), ("d-curious",   592,  60),
+        # Organic staggered lower arc (8 upright robots -> 16 total!)
+        ("b-attentive", 86, 122), ("c-curious",  164, 117), ("d-focused",  244, 124), ("a-speaking",  324, 117),
+        ("b-relieved", 404, 124), ("c-focused",  482, 117), ("d-curious",  556, 123), ("a-attentive",  34, 116),
     ]
-    row2_specs = [
-        "b-attentive", "c-curious", "d-focused", "a-speaking",
-        "b-relieved", "c-focused", "d-curious", "a-attentive",
+    # Replace the last node cleanly so spacing is balanced left-to-right (8 top + 8 bottom, organic horizontal offset!)
+    swarm_nodes = [
+        ("a-curious",   52,  66), ("b-focused",  128,  58), ("c-speaking", 206,  68), ("d-attentive", 284,  59),
+        ("a-focused",  362,  67), ("b-curious",  440,  58), ("c-relieved", 518,  67), ("d-curious",   594,  60),
+        ("b-attentive", 70, 124), ("c-curious",  148, 118), ("d-focused",  226, 126), ("a-speaking",  304, 119),
+        ("b-relieved", 382, 126), ("c-focused",  460, 118), ("d-curious",  538, 125), ("a-attentive", 606, 118),
     ]
-    bots16 = []
-    # Soft organic peer-messaging links threading through the 16-agent swarm
-    link_pairs = [
-        (58, 68, 134, 122), (134, 68, 210, 68), (210, 68, 286, 122), (286, 68, 362, 68),
-        (362, 68, 438, 122), (438, 68, 514, 68), (514, 68, 590, 122), (134, 122, 210, 122),
-        (286, 122, 362, 122), (438, 122, 514, 122), (58, 122, 134, 68), (362, 122, 438, 68),
+    # Curved organic peer-messaging links between neighboring swarm members
+    swarm_edges = [
+        (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7),
+        (8, 9), (9, 10), (10, 11), (11, 12), (12, 13), (13, 14), (14, 15),
+        (0, 8), (1, 9), (2, 10), (3, 11), (4, 12), (5, 13), (6, 14), (7, 15),
+        (1, 10), (3, 12), (5, 14),
     ]
-    links_svg = "\n      ".join(
-        f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.55"/>'
-        for x1, y1, x2, y2 in link_pairs
-    )
-    for idx, var in enumerate(row1_specs):
-        bots16.append(bot_svg(var, 58 + idx * 76, 68, 58))
-    for idx, var in enumerate(row2_specs):
-        bots16.append(bot_svg(var, 58 + idx * 76, 122, 58))
-    bots16_svg = "\n      ".join(bots16)
+    s_links = []
+    for u, v in swarm_edges:
+        x1, y1 = swarm_nodes[u][1], swarm_nodes[u][2]
+        x2, y2 = swarm_nodes[v][1], swarm_nodes[v][2]
+        mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2) - 8
+        s_links.append(f'<path d="M{x1} {y1} Q{mx:.1f} {my:.1f} {x2} {y2}" fill="none" stroke="#5EA99E" stroke-width="1.35" stroke-dasharray="3.5 3" opacity="0.52"/>')
+    s_bots = [bot_svg(var, x, y, 54) for var, x, y in swarm_nodes]
 
     swarm_svg = f"""
     <svg width="100%" height="199" viewBox="0 0 648 199">
-      <!-- Crisp single playful speech bubble -->
-      <rect x="86" y="7" width="476" height="30" rx="14" fill="#FFFFFF"/>
-      <polygon points="318,37 330,37 324,45" fill="#FFFFFF"/>
-      <text x="324" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="#134E4A">“No leader, no assigned roles — how do we organize at scale?”</text>
+      <!-- Editorial serif prompt line floating directly on seafoam canvas (no white pill box!) -->
+      <text x="324" y="25" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="13.2" font-weight="700" fill="#1E524B">“No leader, no assigned roles — how do up to 128 agents self-organize?”</text>
 
-      <!-- 16 upright autonomous agents (2 x 8) with light peer messaging arcs -->
-      {links_svg}
-      {bots16_svg}
+      {"".join(s_links)}
+      {"".join(s_bots)}
 
-      <!-- Clean bottom setting bar -->
-      <rect x="18" y="160" width="612" height="30" rx="15" fill="#FFFFFF"/>
-      <text x="324" y="179" text-anchor="middle" font-size="11.8" font-weight="800" fill="#0F172A">N = 1 → 16 → 64 → 128  ·  <tspan fill="#1F6E65">40 turns · Open Chat &amp; Code</tspan>  ·  <tspan fill="#991B1B">⊘ No Roles / Leader</tspan></text>
+      <!-- Subtle hairline + clean editorial setting bar directly on canvas -->
+      <line x1="24" y1="158" x2="624" y2="158" stroke="#BFE2DC" stroke-width="1"/>
+      <text x="324" y="180" text-anchor="middle" font-family={SERIF!r} font-size="12.6" font-weight="700" fill="#1F3B38">N = 1 → 16 → 64 → 128   ·   40 turns   ·   Open messaging &amp; code   ·   <tspan fill="#A24149">No roles or leader</tspan></text>
     </svg>
     """
 
-    # Block 3 (Right, 638 x 463 body): Formal 2x2 Structural Taxonomy
-    # Y-axis: Division of Labor (Low -> High) | X-axis: Communication Coupling (Sparse/Local -> Dense/Hub)
+    # Block 3 (Right, 638 x 463 body): Literature-Grounded 2x2 Structural Taxonomy (borderless on #F3EFF9!)
+    # Y-axis: Modularity (Newman 2006; Mintzberg 1980)
+    # X-axis: Connectivity / Centralization (Leavitt 1951; Freeman 1979)
+    # Quadrants: Federation (Horling & Lesser 2004), Wheel / Hierarchy (Leavitt 1951; Horling & Lesser 2004),
+    #            Fragmented Network (Wasserman & Faust 1994; Borgatti 2006), All-Channel Network (Bavelas 1950; Leavitt 1951)
     emergent_svg = f"""
     <svg width="100%" height="463" viewBox="0 0 638 463">
-      <!-- Vertical Taxonomy Axis: Division of Labor (Low -> High) -->
-      <line x1="34" y1="406" x2="34" y2="30" stroke="#6D5CAE" stroke-width="2.2" stroke-linecap="round"/>
-      <polygon points="28.5,34 39.5,34 34,22" fill="#6D5CAE"/>
-      <text x="16" y="218" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4C1D95" transform="rotate(-90 16 218)">Division of Labor</text>
-      <text x="34" y="16" text-anchor="middle" font-size="9.8" font-weight="800" fill="#6D5CAE">High</text>
-      <text x="34" y="422" text-anchor="middle" font-size="9.8" font-weight="800" fill="#6D5CAE">Low</text>
+      <!-- Vertical Axis: Modularity (Newman, 2006; Mintzberg, 1980) -->
+      <line x1="42" y1="406" x2="42" y2="30" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
+      <polygon points="36.5,34 47.5,34 42,22" fill="#6E5CA8"/>
+      <text x="19" y="216" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#463578" transform="rotate(-90 19 216)">Modularity</text>
+      <text x="42" y="16" text-anchor="middle" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">High</text>
+      <text x="42" y="422" text-anchor="middle" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">Low</text>
 
-      <!-- Horizontal Taxonomy Axis: Communication Coupling (Sparse -> Dense/Hub) -->
-      <line x1="56" y1="424" x2="614" y2="424" stroke="#6D5CAE" stroke-width="2.2" stroke-linecap="round"/>
-      <polygon points="610,418.5 610,429.5 622,424" fill="#6D5CAE"/>
-      <text x="64" y="446" font-size="10.2" font-weight="700" fill="#6D5CAE">Sparse / Local</text>
-      <text x="339" y="446" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4C1D95">Communication Coupling</text>
-      <text x="614" y="446" text-anchor="end" font-size="10.2" font-weight="700" fill="#6D5CAE">Dense / Hub</text>
+      <!-- Horizontal Axis: Connectivity / Centralization (Leavitt, 1951; Freeman, 1979) -->
+      <line x1="60" y1="424" x2="612" y2="424" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
+      <polygon points="608,418.5 608,429.5 620,424" fill="#6E5CA8"/>
+      <text x="64" y="446" font-family={SERIF!r} font-size="10.4" font-weight="700" fill="#6E5CA8">Sparse / Distributed</text>
+      <text x="340" y="446" text-anchor="middle" font-family={SERIF!r} font-size="12.8" font-weight="700" fill="#463578">Connectivity &amp; Centralization</text>
+      <text x="614" y="446" text-anchor="end" font-family={SERIF!r} font-size="10.4" font-weight="700" fill="#6E5CA8">Dense / Centralized</text>
 
-      <!-- Subtle dashed 2x2 quadrant crosshair -->
-      <line x1="339" y1="16" x2="339" y2="410" stroke="#C4B5FD" stroke-width="1.4" stroke-dasharray="5 4"/>
-      <line x1="56" y1="212" x2="622" y2="212" stroke="#C4B5FD" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <!-- Clean 2x2 hairline coordinate crosshairs (NO nested white boxes!) -->
+      <line x1="340" y1="18" x2="340" y2="408" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <line x1="60" y1="214" x2="620" y2="214" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
 
-      <!-- Q1 (Top-Left): High Division of Labor + Sparse/Modular Coupling -> Modular Federation -->
-      <rect x="56" y="14" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="194.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1E40AF">Modular Federation</text>
-      <rect x="74" y="48" width="106" height="96" rx="10" fill="#EAF1FB"/>
-      <rect x="208" y="48" width="106" height="96" rx="10" fill="#E5F5F2"/>
-      <line x1="180" y1="96" x2="208" y2="96" stroke="#5483D6" stroke-width="2.4" stroke-dasharray="5 3"/>
-      <text x="127" y="64" text-anchor="middle" font-size="10" font-weight="800" fill="#2B5AA8">#solvers</text>
-      <text x="261" y="64" text-anchor="middle" font-size="10" font-weight="800" fill="#1F6E65">#verify</text>
-      {bot_svg("a-focused", 104, 96, 40)}
-      {bot_svg("a-relieved", 150, 96, 40)}
-      {bot_svg("a-curious", 127, 126, 40)}
-      {bot_svg("b-curious", 238, 96, 40)}
-      {bot_svg("b-relieved", 284, 96, 40)}
-      {bot_svg("b-focused", 261, 126, 40)}
-      <text x="194.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Topic #channels &amp; peer relays</text>
-      <text x="194.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#15803D">Scales up cleanly ↑</text>
+      <!-- Q1 (Top-Left): Federation (Horling & Lesser, 2004) -->
+      <text x="198" y="34" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#2A4D8F">Federation</text>
+      <text x="198" y="50" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#5A6B82">(Horling &amp; Lesser, 2004)</text>
+      <rect x="78" y="62" width="106" height="94" rx="12" fill="#E3ECF9" stroke="#ADC5E8" stroke-width="1.1"/>
+      <rect x="212" y="62" width="106" height="94" rx="12" fill="#DDF0EC" stroke="#A0D4CA" stroke-width="1.1"/>
+      <line x1="184" y1="109" x2="212" y2="109" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="4 3"/>
+      <text x="131" y="77" text-anchor="middle" font-size="9.6" font-weight="700" fill="#2A4D8F">#solvers</text>
+      <text x="265" y="77" text-anchor="middle" font-size="9.6" font-weight="700" fill="#23685F">#verify</text>
+      {bot_svg("a-focused", 108, 108, 38)}
+      {bot_svg("a-relieved", 154, 108, 38)}
+      {bot_svg("a-curious", 131, 136, 38)}
+      {bot_svg("b-curious", 242, 108, 38)}
+      {bot_svg("b-relieved", 288, 108, 38)}
+      {bot_svg("b-focused", 265, 136, 38)}
+      <text x="198" y="177" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Semi-autonomous #channel teams</text>
+      <text x="198" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="#257456">Scales up at N = 128 ↑</text>
 
-      <!-- Q2 (Top-Right): High Division of Labor + Centralized/Dense Coupling -> Hub-and-Spoke -->
-      <rect x="345" y="14" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="483.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#92400E">Hub-and-Spoke</text>
-      <circle cx="483.5" cy="98" r="44" fill="none" stroke="#F0D09A" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <line x1="483.5" y1="98" x2="439" y2="74" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="483.5" y1="98" x2="439" y2="122" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="483.5" y1="98" x2="528" y2="74" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="483.5" y1="98" x2="528" y2="122" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="483.5" y1="98" x2="483.5" y2="54" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="483.5" y1="98" x2="483.5" y2="142" stroke="#D6983A" stroke-width="1.9"/>
-      {bot_svg("c-curious", 439, 74, 30)}
-      {bot_svg("c-curious", 439, 122, 30)}
-      {bot_svg("c-curious", 528, 74, 30)}
-      {bot_svg("c-curious", 528, 122, 30)}
-      {bot_svg("c-curious", 483.5, 54, 30)}
-      {bot_svg("c-curious", 483.5, 142, 30)}
-      <circle cx="483.5" cy="98" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
-      {bot_svg("c-speaking", 483.5, 98, 44)}
-      <text x="483.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Central hub routing radial DMs</text>
-      <text x="483.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#B45309">High notes, code bottleneck</text>
+      <!-- Q2 (Top-Right): Wheel / Hierarchy (Leavitt, 1951; Horling & Lesser, 2004) -->
+      <text x="480" y="34" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#8C581A">Wheel / Hierarchy</text>
+      <text x="480" y="50" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#6E6356">(Leavitt, 1951; Horling &amp; Lesser, 2004)</text>
+      <circle cx="480" cy="109" r="44" fill="none" stroke="#DFC08B" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <line x1="480" y1="109" x2="436" y2="85" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="109" x2="436" y2="133" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="109" x2="524" y2="85" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="109" x2="524" y2="133" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="109" x2="480" y2="65" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="109" x2="480" y2="153" stroke="#C98A3A" stroke-width="1.8"/>
+      {bot_svg("c-curious", 436, 85, 30)}
+      {bot_svg("c-curious", 436, 133, 30)}
+      {bot_svg("c-curious", 524, 85, 30)}
+      {bot_svg("c-curious", 524, 133, 30)}
+      {bot_svg("c-curious", 480, 65, 30)}
+      {bot_svg("c-curious", 480, 153, 30)}
+      <circle cx="480" cy="109" r="23" fill="#FBEED3" stroke="#C98A3A" stroke-width="1.8"/>
+      {bot_svg("c-speaking", 480, 109, 42)}
+      <text x="480" y="177" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Single hub routing radial DMs</text>
+      <text x="480" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="#A1621B">High alignment, code bottleneck</text>
 
-      <!-- Q3 (Bottom-Left): Low Division of Labor + Sparse Coupling -> Disconnected Clusters -->
-      <rect x="56" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="194.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1F6E65">Disconnected Clusters</text>
-      <circle cx="128" cy="300" r="40" fill="#E5F5F2" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <line x1="108" y1="285" x2="148" y2="285" stroke="#4CA89A" stroke-width="1.9"/>
-      <line x1="108" y1="285" x2="128" y2="318" stroke="#4CA89A" stroke-width="1.9"/>
-      <line x1="148" y1="285" x2="128" y2="318" stroke="#4CA89A" stroke-width="1.9"/>
-      {bot_svg("b-focused", 108, 285, 34)}
-      {bot_svg("b-focused", 148, 285, 34)}
-      {bot_svg("b-curious", 128, 318, 34)}
-      <circle cx="216" cy="276" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 216, 276, 32, 0.65)}
-      <circle cx="272" cy="284" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 272, 284, 32, 0.65)}
-      <circle cx="236" cy="326" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 236, 326, 32, 0.65)}
-      <text x="194.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Local groups, no global #channels</text>
-      <text x="194.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#475569">Output plateaus past N = 64</text>
+      <!-- Q3 (Bottom-Left): Fragmented Network (Wasserman & Faust, 1994; Borgatti, 2006) -->
+      <text x="198" y="238" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#23685F">Fragmented Network</text>
+      <text x="198" y="254" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#5A6B82">(Wasserman &amp; Faust, 1994; Borgatti, 2006)</text>
+      <circle cx="132" cy="312" r="39" fill="#DDF0EC" stroke="#5CA89C" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <line x1="112" y1="297" x2="152" y2="297" stroke="#489F92" stroke-width="1.8"/>
+      <line x1="112" y1="297" x2="132" y2="330" stroke="#489F92" stroke-width="1.8"/>
+      <line x1="152" y1="297" x2="132" y2="330" stroke="#489F92" stroke-width="1.8"/>
+      {bot_svg("b-focused", 112, 297, 34)}
+      {bot_svg("b-focused", 152, 297, 34)}
+      {bot_svg("b-curious", 132, 330, 34)}
+      <circle cx="218" cy="288" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 218, 288, 31, 0.65)}
+      <circle cx="272" cy="296" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 272, 296, 31, 0.65)}
+      <circle cx="238" cy="336" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 238, 336, 31, 0.65)}
+      <text x="198" y="381" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Disconnected components (low LCC)</text>
+      <text x="198" y="399" text-anchor="middle" font-size="11" font-weight="700" fill="#465568">Output plateaus past N = 64</text>
 
-      <!-- Q4 (Bottom-Right): Low Division of Labor + Dense Coupling -> Unstructured Mesh -->
-      <rect x="345" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="483.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#991B1B">Unstructured Mesh</text>
-      <line x1="406" y1="274" x2="561" y2="328" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="328" x2="561" y2="274" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="274" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="561" y1="274" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="328" x2="483.5" y2="270" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="561" y1="328" x2="483.5" y2="270" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="274" x2="561" y2="274" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
-      <line x1="406" y1="328" x2="561" y2="328" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
-      <line x1="483.5" y1="270" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
-      {bot_svg("d-worried", 406, 274, 38)}
-      {bot_svg("d-confused", 483.5, 270, 38)}
-      {bot_svg("d-worried", 561, 274, 38)}
-      {bot_svg("d-confused", 406, 328, 38)}
-      {bot_svg("d-worried", 483.5, 332, 38)}
-      {bot_svg("d-confused", 561, 328, 38)}
-      <text x="483.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Dense all-to-all sync, no role split</text>
-      <text x="483.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#DC2626">Brooks’s Law collapse ↓</text>
+      <!-- Q4 (Bottom-Right): All-Channel Network (Bavelas, 1950; Leavitt, 1951) -->
+      <text x="480" y="238" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#A13D45">All-Channel Network</text>
+      <text x="480" y="254" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#6E5A5E">(Bavelas, 1950; Leavitt, 1951)</text>
+      <line x1="406" y1="286" x2="554" y2="338" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="338" x2="554" y2="286" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="286" x2="480" y2="342" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="554" y1="286" x2="480" y2="342" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="338" x2="480" y2="282" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="554" y1="338" x2="480" y2="282" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="286" x2="554" y2="286" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      <line x1="406" y1="338" x2="554" y2="338" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      <line x1="480" y1="282" x2="480" y2="342" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      {bot_svg("d-worried", 406, 286, 37)}
+      {bot_svg("d-confused", 480, 282, 37)}
+      {bot_svg("d-worried", 554, 286, 37)}
+      {bot_svg("d-confused", 406, 338, 37)}
+      {bot_svg("d-worried", 480, 342, 37)}
+      {bot_svg("d-confused", 554, 338, 37)}
+      <text x="480" y="381" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Unstructured all-to-all sync overhead</text>
+      <text x="480" y="399" text-anchor="middle" font-size="11" font-weight="700" fill="#B53D47">Brooks’s Law collapse ↓ (Brooks, 1975)</text>
     </svg>
     """
 
     body = f"""
     <div style="position:relative;display:flex;align-items:stretch;padding:12px 14px;height:100%;">
-      <!-- Left Column (648px): Visual Open Problems Gallery -> Down Arrow -> 16-Robot Swarm -->
+      <!-- Left Column (648px): Borderless 10-Problem Sheet -> Down Arrow -> Organic 16-Agent Swarm -->
       <div style="width:648px;flex-shrink:0;display:flex;flex-direction:column;">
-        <div class="tile" style="background:#EAF1FB;height:238px;">
-          <div class="tile-bar" style="background:#5483D6;font-size:14px;">Open-Ended Research Problems</div>
+        <div class="tile" style="background:#EAF1F9;height:238px;">
+          <div class="tile-bar" style="background:#5483D6;">Open-Ended Research Problems</div>
           <div class="tile-body">{problems_svg}</div>
         </div>
 
         <div style="height:26px;display:flex;align-items:center;justify-content:center;">
           <svg width="44" height="26" viewBox="0 0 44 26">
-            <line x1="22" y1="1" x2="22" y2="16" stroke="#4A74C4" stroke-width="3.6" stroke-linecap="round"/>
-            <polygon points="13,13 31,13 22,25" fill="#4A74C4"/>
+            <line x1="22" y1="1" x2="22" y2="16" stroke="#5483D6" stroke-width="3.4" stroke-linecap="round"/>
+            <polygon points="13.5,13 30.5,13 22,24.5" fill="#5483D6"/>
           </svg>
         </div>
 
-        <div class="tile" style="background:#E5F5F2;height:232px;">
-          <div class="tile-bar" style="background:#4CA89A;font-size:14px;">Up to 128-Agent Swarm</div>
+        <div class="tile" style="background:#E3F3EF;height:232px;">
+          <div class="tile-bar" style="background:#4CA89A;">Up to 128-Agent Swarm</div>
           <div class="tile-body">{swarm_svg}</div>
         </div>
       </div>
@@ -499,20 +509,19 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       <!-- Center Gap (36px) with rightward arrow from Swarm -> Emergent Structure Taxonomy -->
       <div style="width:36px;flex-shrink:0;position:relative;">
         <svg width="36" height="496" viewBox="0 0 36 496" style="display:block;">
-          <line x1="3" y1="380" x2="23" y2="380" stroke="#4CA89A" stroke-width="3.6" stroke-linecap="round"/>
-          <polygon points="20,371 34,380 20,389" fill="#4CA89A"/>
+          <line x1="3" y1="380" x2="23" y2="380" stroke="#4CA89A" stroke-width="3.4" stroke-linecap="round"/>
+          <polygon points="20,371.5 33.5,380 20,388.5" fill="#4CA89A"/>
         </svg>
       </div>
 
-      <!-- Right Column (638px): 2x2 Structural Taxonomy -->
-      <div class="tile" style="width:638px;flex-shrink:0;background:#F3EFFB;height:496px;">
-        <div class="tile-bar" style="background:#8B72C7;font-size:14px;">Emergent Structure Taxonomy</div>
+      <!-- Right Column (638px): Literature-Grounded 2x2 Structural Taxonomy -->
+      <div class="tile" style="width:638px;flex-shrink:0;background:#F3EFF9;height:496px;">
+        <div class="tile-bar" style="background:#8670C2;">Emergent Structure Taxonomy</div>
         <div class="tile-body">{emergent_svg}</div>
       </div>
     </div>
     """
     return W, H, _html_doc(W, H, body)
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # FIGURE 2: RQ-Driven Real Sample Data Point (N=128)

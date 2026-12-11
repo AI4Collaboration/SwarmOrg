@@ -5,7 +5,7 @@
 SwarmOrg is a high-throughput benchmark, execution sandbox, and zero-trust analysis suite studying what happens when up to **128 identical, unassigned autonomous LLM agents** are placed together in one shared open-research laboratory — with **no assigned roles, no designated leader, no org chart, and no coordination script** — and tasked with making genuine mathematical and computational progress on ten open research problems.
 
 ![Figure 1: SwarmOrg Overview](figures/fig1_framework.png)
-*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — all ten open-ended research problems feed into an unassigned swarm of up to `N = 128` identical agents (`No Roles · No Leader`), organized on the right into a 2×2 Emergent Structure Taxonomy (`Division of Labor` × `Communication Coupling`): Modular Federation, Hub-and-Spoke, Disconnected Clusters, and Unstructured Mesh.*
+*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — all ten open-ended research problems feed into an unassigned swarm of up to `N = 128` identical agents (`No Roles · No Leader`), taxonomized on the right along two established dimensions — `Modularity` (Newman, 2006; Mintzberg, 1980) × `Connectivity & Centralization` (Leavitt, 1951; Freeman, 1979) — into four canonical network/organizational paradigms: `Federation` (Horling & Lesser, 2004), `Wheel / Hierarchy` (Leavitt, 1951; Horling & Lesser, 2004), `Fragmented Network` (Wasserman & Faust, 1994; Borgatti, 2006), and `All-Channel Network` (Bavelas, 1950; Leavitt, 1951; subject to Brooks's Law, Brooks, 1975).*
 
 ---
 
@@ -97,6 +97,16 @@ Matched `navier-stokes-3d-possible` scaling trajectories (`40` turns/agent, `1M`
 | **`Nemotron-3-Ultra`** | **Bureaucratic Collapse** | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent, `proj_gini = 0.934`) |
 
 - **Objective Brooks's Law quality drop**: In the `v2-turbo` multi-task sweep on `open-circle-packing`, `Nemotron-3-Ultra`'s independently verified solution quality drops **`-12%`** when scaling from `N = 16` (`n = 26: 2.4835`, `n = 32: 2.7992`) to `N = 64` (`n = 26: 2.1927`, `n = 32: 2.4375`).
+
+#### Theoretical Grounding of the 2×2 Organizational Taxonomy
+
+Every axis and topology in Figure 1 is grounded in established multi-agent systems, social network analysis, and organization design literature:
+
+- **Axes**: *Modularity* — Newman (2006), PNAS `10.1073/pnas.0601602103`; Mintzberg (1980), *Management Science* `10.1287/mnsc.26.3.322`; *Connectivity & Centralization* — Freeman (1979), *Social Networks* `10.1016/0378-8733(78)90021-7`; Wasserman & Faust (1994), *Social Network Analysis* `10.1017/cbo9780511815478`.
+- **Federation**: Horling & Lesser (2004), *A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review* 19(4):281–316 (`10.1017/S0269888905000317`).
+- **Wheel / Hierarchy**: Bavelas (1950), *J. Acoust. Soc. Am.* `10.1121/1.1906679`; Leavitt (1951), *J. Abnorm. Soc. Psychol.* `10.1037/h0057189`; Horling & Lesser (2004).
+- **Fragmented Network**: Wasserman & Faust (1994); Borgatti (2006), *Comput. Math. Organ. Theory* 12(1):21–34 (`10.1007/s10588-006-7084-x`).
+- **All-Channel Network & Brooks's Law**: Bavelas (1950); Leavitt (1951); Brooks (1975), *The Mythical Man-Month*, Addison-Wesley.
 
 ### Finding 3 — Non-Monotonic Context Window Effects (`32k` vs. `64k` vs. `1M`, `N = 32`)
 
