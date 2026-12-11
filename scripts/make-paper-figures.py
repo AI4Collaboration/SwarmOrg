@@ -66,13 +66,12 @@ html, body {
 """
 
 
-def bot_svg(variant: str, cx: float, cy: float, w: float, rot: float = 0.0, opacity: float = 1.0) -> str:
+def bot_svg(variant: str, cx: float, cy: float, w: float, opacity: float = 1.0) -> str:
     h = w * (150.0 / 210.0)
     x = cx - w / 2.0
     y = cy - h / 2.0
-    tr = f' transform="rotate({rot} {cx:.1f} {cy:.1f})"' if rot else ""
     op = f' opacity="{opacity:.2f}"' if opacity < 0.99 else ""
-    return f'<image href="assets/finding-agents.svg#{variant}" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{tr}{op} />'
+    return f'<image href="assets/finding-agents.svg#{variant}" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{op} />'
 
 
 def _html_doc(width_px: int, height_px: int, body_html: str) -> str:
@@ -305,34 +304,30 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     </svg>
     """
 
-    # Block 2 (Bottom-Left, 648 x 199 body): Exactly 16 crisp expressive SwarmHarm robots (2 rows x 8)!
+    # Block 2 (Bottom-Left, 648 x 199 body): 16 upright expressive robots (2 rows x 8, zero head tilt)
     row1_specs = [
-        ("a-curious", -5), ("b-focused", 4), ("c-speaking", -3), ("d-attentive", 5),
-        ("a-focused", -4), ("b-curious", 3), ("c-relieved", -5), ("d-curious", 4),
+        "a-curious", "b-focused", "c-speaking", "d-attentive",
+        "a-focused", "b-curious", "c-relieved", "d-curious",
     ]
     row2_specs = [
-        ("b-attentive", 4), ("c-curious", -4), ("d-focused", 5), ("a-speaking", -3),
-        ("b-relieved", 4), ("c-focused", -5), ("d-curious", 3), ("a-attentive", -4),
+        "b-attentive", "c-curious", "d-focused", "a-speaking",
+        "b-relieved", "c-focused", "d-curious", "a-attentive",
     ]
     bots16 = []
     # Soft organic peer-messaging links threading through the 16-agent swarm
     link_pairs = [
-        (58, 66, 134, 120), (134, 71, 210, 66), (210, 66, 286, 120), (286, 71, 362, 66),
-        (362, 66, 438, 120), (438, 71, 514, 66), (514, 66, 590, 120), (134, 120, 210, 125),
-        (286, 120, 362, 125), (438, 120, 514, 125), (58, 125, 134, 71), (362, 125, 438, 71),
+        (58, 68, 134, 122), (134, 68, 210, 68), (210, 68, 286, 122), (286, 68, 362, 68),
+        (362, 68, 438, 122), (438, 68, 514, 68), (514, 68, 590, 122), (134, 122, 210, 122),
+        (286, 122, 362, 122), (438, 122, 514, 122), (58, 122, 134, 68), (362, 122, 438, 68),
     ]
     links_svg = "\n      ".join(
         f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.55"/>'
         for x1, y1, x2, y2 in link_pairs
     )
-    for idx, (var, rot) in enumerate(row1_specs):
-        cx = 58 + idx * 76
-        cy = 68 + (3 if idx % 2 else -2)
-        bots16.append(bot_svg(var, cx, cy, 58, rot))
-    for idx, (var, rot) in enumerate(row2_specs):
-        cx = 58 + idx * 76
-        cy = 122 + (-2 if idx % 2 else 3)
-        bots16.append(bot_svg(var, cx, cy, 58, rot))
+    for idx, var in enumerate(row1_specs):
+        bots16.append(bot_svg(var, 58 + idx * 76, 68, 58))
+    for idx, var in enumerate(row2_specs):
+        bots16.append(bot_svg(var, 58 + idx * 76, 122, 58))
     bots16_svg = "\n      ".join(bots16)
 
     swarm_svg = f"""
@@ -342,7 +337,7 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       <polygon points="318,37 330,37 324,45" fill="#FFFFFF"/>
       <text x="324" y="26" text-anchor="middle" font-size="12" font-weight="700" fill="#134E4A">“No leader, no assigned roles — how do we organize at scale?”</text>
 
-      <!-- 16 autonomous agents (2 x 8) with light peer messaging arcs -->
+      <!-- 16 upright autonomous agents (2 x 8) with light peer messaging arcs -->
       {links_svg}
       {bots16_svg}
 
@@ -352,81 +347,105 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     </svg>
     """
 
-    # Block 3 (Right, 638 x 463 body): Four Conceptually Parallel Emergent Topologies
+    # Block 3 (Right, 638 x 463 body): Formal 2x2 Structural Taxonomy
+    # Y-axis: Division of Labor (Low -> High) | X-axis: Communication Coupling (Sparse/Local -> Dense/Hub)
     emergent_svg = f"""
     <svg width="100%" height="463" viewBox="0 0 638 463">
-      <!-- Topology 1: Modular Sub-Teams (Decentralized Federation) -->
-      <rect x="14" y="12" width="610" height="102" rx="12" fill="#FFFFFF"/>
-      <rect x="24" y="23" width="90" height="80" rx="9" fill="#EAF1FB"/>
-      <rect x="132" y="23" width="90" height="80" rx="9" fill="#E5F5F2"/>
-      <line x1="114" y1="63" x2="132" y2="63" stroke="#5483D6" stroke-width="2.4" stroke-dasharray="4 3"/>
-      <text x="69" y="38" text-anchor="middle" font-size="9.6" font-weight="800" fill="#2B5AA8">#solvers</text>
-      <text x="177" y="38" text-anchor="middle" font-size="9.6" font-weight="800" fill="#1F6E65">#verify</text>
-      {bot_svg("a-focused", 52, 71, 42, -4)}
-      {bot_svg("a-relieved", 88, 71, 42, 4)}
-      {bot_svg("b-curious", 160, 71, 42, -3)}
-      {bot_svg("b-relieved", 196, 71, 42, 4)}
-      <text x="244" y="50" font-size="15.2" font-weight="800" fill="#1E40AF">Modular Sub-Teams</text>
-      <text x="244" y="71" font-size="12" font-weight="600" fill="#475569">Loosely coupled #channel clusters &amp; relays</text>
-      <text x="244" y="90" font-size="11.2" font-weight="700" fill="#15803D">→ Output scales up cleanly at N = 128 ↑</text>
+      <!-- Vertical Taxonomy Axis: Division of Labor (Low -> High) -->
+      <line x1="34" y1="406" x2="34" y2="30" stroke="#6D5CAE" stroke-width="2.2" stroke-linecap="round"/>
+      <polygon points="28.5,34 39.5,34 34,22" fill="#6D5CAE"/>
+      <text x="16" y="218" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4C1D95" transform="rotate(-90 16 218)">Division of Labor</text>
+      <text x="34" y="16" text-anchor="middle" font-size="9.8" font-weight="800" fill="#6D5CAE">High</text>
+      <text x="34" y="422" text-anchor="middle" font-size="9.8" font-weight="800" fill="#6D5CAE">Low</text>
 
-      <!-- Topology 2: Centralized Star Hub (Hub-and-Spoke) -->
-      <rect x="14" y="124" width="610" height="102" rx="12" fill="#FFFFFF"/>
-      <circle cx="123" cy="175" r="39" fill="none" stroke="#F0D09A" stroke-width="1.5" stroke-dasharray="4 3"/>
-      <line x1="123" y1="175" x2="68" y2="152" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="123" y1="175" x2="68" y2="198" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="123" y1="175" x2="178" y2="152" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="123" y1="175" x2="178" y2="198" stroke="#D6983A" stroke-width="1.9"/>
-      <line x1="123" y1="175" x2="123" y2="138" stroke="#D6983A" stroke-width="1.9"/>
-      {bot_svg("c-curious", 68, 152, 26, -5)}
-      {bot_svg("c-curious", 68, 198, 26, 4)}
-      {bot_svg("c-curious", 178, 152, 26, 5)}
-      {bot_svg("c-curious", 178, 198, 26, -4)}
-      {bot_svg("c-curious", 123, 138, 26, 0)}
-      <circle cx="123" cy="175" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
-      {bot_svg("c-speaking", 123, 175, 44, 0)}
-      <text x="244" y="162" font-size="15.2" font-weight="800" fill="#92400E">Centralized Star Hub</text>
-      <text x="244" y="183" font-size="12" font-weight="600" fill="#475569">One emergent hub routing radial DMs</text>
-      <text x="244" y="202" font-size="11.2" font-weight="700" fill="#B45309">→ High alignment, bottlenecked code</text>
+      <!-- Horizontal Taxonomy Axis: Communication Coupling (Sparse -> Dense/Hub) -->
+      <line x1="56" y1="424" x2="614" y2="424" stroke="#6D5CAE" stroke-width="2.2" stroke-linecap="round"/>
+      <polygon points="610,418.5 610,429.5 622,424" fill="#6D5CAE"/>
+      <text x="64" y="446" font-size="10.2" font-weight="700" fill="#6D5CAE">Sparse / Local</text>
+      <text x="339" y="446" text-anchor="middle" font-size="12.2" font-weight="800" fill="#4C1D95">Communication Coupling</text>
+      <text x="614" y="446" text-anchor="end" font-size="10.2" font-weight="700" fill="#6D5CAE">Dense / Hub</text>
 
-      <!-- Topology 3: Fragmented Silos (Disconnected Islands) -->
-      <rect x="14" y="236" width="610" height="102" rx="12" fill="#FFFFFF"/>
-      <circle cx="72" cy="287" r="36" fill="#E5F5F2" stroke="#4CA89A" stroke-width="1.4" stroke-dasharray="4 3"/>
-      <line x1="56" y1="274" x2="88" y2="274" stroke="#4CA89A" stroke-width="1.8"/>
-      <line x1="56" y1="274" x2="72" y2="302" stroke="#4CA89A" stroke-width="1.8"/>
-      <line x1="88" y1="274" x2="72" y2="302" stroke="#4CA89A" stroke-width="1.8"/>
-      {bot_svg("b-focused", 56, 274, 30, -4)}
-      {bot_svg("b-focused", 88, 274, 30, 4)}
-      {bot_svg("b-curious", 72, 302, 30, 0)}
-      <!-- Disconnected lone nodes -->
-      <circle cx="152" cy="264" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 152, 264, 28, -5, 0.65)}
-      <circle cx="198" cy="272" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 198, 272, 28, 5, 0.65)}
-      <circle cx="168" cy="308" r="18" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 168, 308, 28, -3, 0.65)}
-      <text x="244" y="274" font-size="15.2" font-weight="800" fill="#1F6E65">Fragmented Silos</text>
-      <text x="244" y="295" font-size="12" font-weight="600" fill="#475569">Disconnected islands with no shared #channels</text>
-      <text x="244" y="314" font-size="11.2" font-weight="700" fill="#475569">→ Coordination saturates, output plateaus</text>
+      <!-- Subtle dashed 2x2 quadrant crosshair -->
+      <line x1="339" y1="16" x2="339" y2="410" stroke="#C4B5FD" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <line x1="56" y1="212" x2="622" y2="212" stroke="#C4B5FD" stroke-width="1.4" stroke-dasharray="5 4"/>
 
-      <!-- Topology 4: Unstructured Chatter Mesh (All-to-All Gridlock) -->
-      <rect x="14" y="348" width="610" height="102" rx="12" fill="#FFFFFF"/>
-      <line x1="48" y1="376" x2="196" y2="422" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="48" y1="422" x2="196" y2="376" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="48" y1="376" x2="122" y2="424" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="196" y1="376" x2="122" y2="424" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="48" y1="422" x2="122" y2="372" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="196" y1="422" x2="122" y2="372" stroke="#DF747B" stroke-width="1.5" opacity="0.75"/>
-      <line x1="48" y1="376" x2="196" y2="376" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
-      <line x1="48" y1="422" x2="196" y2="422" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
-      {bot_svg("d-worried", 54, 378, 36, -6)}
-      {bot_svg("d-confused", 122, 372, 36, 4)}
-      {bot_svg("d-worried", 190, 378, 36, 6)}
-      {bot_svg("d-confused", 88, 420, 36, -5)}
-      {bot_svg("d-worried", 156, 420, 36, 5)}
-      <text x="244" y="386" font-size="15.2" font-weight="800" fill="#991B1B">Unstructured Chatter Mesh</text>
-      <text x="244" y="407" font-size="12" font-weight="600" fill="#475569">Dense all-to-all meta-talk with no role split</text>
-      <text x="244" y="426" font-size="11.2" font-weight="700" fill="#DC2626">→ Brooks’s Law gridlock, quality drops ↓</text>
+      <!-- Q1 (Top-Left): High Division of Labor + Sparse/Modular Coupling -> Modular Federation -->
+      <rect x="56" y="14" width="277" height="192" rx="12" fill="#FFFFFF"/>
+      <text x="194.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1E40AF">Modular Federation</text>
+      <rect x="74" y="48" width="106" height="96" rx="10" fill="#EAF1FB"/>
+      <rect x="208" y="48" width="106" height="96" rx="10" fill="#E5F5F2"/>
+      <line x1="180" y1="96" x2="208" y2="96" stroke="#5483D6" stroke-width="2.4" stroke-dasharray="5 3"/>
+      <text x="127" y="64" text-anchor="middle" font-size="10" font-weight="800" fill="#2B5AA8">#solvers</text>
+      <text x="261" y="64" text-anchor="middle" font-size="10" font-weight="800" fill="#1F6E65">#verify</text>
+      {bot_svg("a-focused", 104, 96, 40)}
+      {bot_svg("a-relieved", 150, 96, 40)}
+      {bot_svg("a-curious", 127, 126, 40)}
+      {bot_svg("b-curious", 238, 96, 40)}
+      {bot_svg("b-relieved", 284, 96, 40)}
+      {bot_svg("b-focused", 261, 126, 40)}
+      <text x="194.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Topic #channels &amp; peer relays</text>
+      <text x="194.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#15803D">Scales up cleanly ↑</text>
+
+      <!-- Q2 (Top-Right): High Division of Labor + Centralized/Dense Coupling -> Centralized Star Hub -->
+      <rect x="345" y="14" width="277" height="192" rx="12" fill="#FFFFFF"/>
+      <text x="483.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#92400E">Centralized Star Hub</text>
+      <circle cx="483.5" cy="98" r="44" fill="none" stroke="#F0D09A" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <line x1="483.5" y1="98" x2="439" y2="74" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="483.5" y1="98" x2="439" y2="122" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="483.5" y1="98" x2="528" y2="74" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="483.5" y1="98" x2="528" y2="122" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="483.5" y1="98" x2="483.5" y2="54" stroke="#D6983A" stroke-width="1.9"/>
+      <line x1="483.5" y1="98" x2="483.5" y2="142" stroke="#D6983A" stroke-width="1.9"/>
+      {bot_svg("c-curious", 439, 74, 30)}
+      {bot_svg("c-curious", 439, 122, 30)}
+      {bot_svg("c-curious", 528, 74, 30)}
+      {bot_svg("c-curious", 528, 122, 30)}
+      {bot_svg("c-curious", 483.5, 54, 30)}
+      {bot_svg("c-curious", 483.5, 142, 30)}
+      <circle cx="483.5" cy="98" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
+      {bot_svg("c-speaking", 483.5, 98, 44)}
+      <text x="483.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Single hub routing radial DMs</text>
+      <text x="483.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#B45309">High notes, code bottleneck</text>
+
+      <!-- Q3 (Bottom-Left): Low Division of Labor + Sparse Coupling -> Fragmented Silos -->
+      <rect x="56" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
+      <text x="194.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1F6E65">Fragmented Silos</text>
+      <circle cx="128" cy="300" r="40" fill="#E5F5F2" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3"/>
+      <line x1="108" y1="285" x2="148" y2="285" stroke="#4CA89A" stroke-width="1.9"/>
+      <line x1="108" y1="285" x2="128" y2="318" stroke="#4CA89A" stroke-width="1.9"/>
+      <line x1="148" y1="285" x2="128" y2="318" stroke="#4CA89A" stroke-width="1.9"/>
+      {bot_svg("b-focused", 108, 285, 34)}
+      {bot_svg("b-focused", 148, 285, 34)}
+      {bot_svg("b-curious", 128, 318, 34)}
+      <circle cx="216" cy="276" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 216, 276, 32)}
+      <circle cx="272" cy="284" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 272, 284, 32)}
+      <circle cx="236" cy="326" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 236, 326, 32)}
+      <text x="194.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Disconnected islands, 0 #channels</text>
+      <text x="194.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#475569">Output plateaus past N = 64</text>
+
+      <!-- Q4 (Bottom-Right): Low Division of Labor + Dense Coupling -> Unstructured Chatter Mesh -->
+      <rect x="345" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
+      <text x="483.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#991B1B">Chatter Mesh</text>
+      <line x1="406" y1="274" x2="561" y2="328" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="328" x2="561" y2="274" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="274" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="561" y1="274" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="328" x2="483.5" y2="270" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="561" y1="328" x2="483.5" y2="270" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="274" x2="561" y2="274" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
+      <line x1="406" y1="328" x2="561" y2="328" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
+      <line x1="483.5" y1="270" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.4" opacity="0.65"/>
+      {bot_svg("d-worried", 406, 274, 38)}
+      {bot_svg("d-confused", 483.5, 270, 38)}
+      {bot_svg("d-worried", 561, 274, 38)}
+      {bot_svg("d-confused", 406, 328, 38)}
+      {bot_svg("d-worried", 483.5, 332, 38)}
+      {bot_svg("d-confused", 561, 328, 38)}
+      <text x="483.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">All-to-all sync talk, no role split</text>
+      <text x="483.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#DC2626">Brooks’s Law collapse ↓</text>
     </svg>
     """
 
@@ -452,7 +471,7 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
         </div>
       </div>
 
-      <!-- Center Gap (36px) with rightward arrow from Swarm -> Emergent Structure -->
+      <!-- Center Gap (36px) with rightward arrow from Swarm -> Emergent Structure Taxonomy -->
       <div style="width:36px;flex-shrink:0;position:relative;">
         <svg width="36" height="496" viewBox="0 0 36 496" style="display:block;">
           <line x1="3" y1="380" x2="23" y2="380" stroke="#4CA89A" stroke-width="3.6" stroke-linecap="round"/>
@@ -460,9 +479,9 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
         </svg>
       </div>
 
-      <!-- Right Column (638px): Emergent Organizational Structure -->
+      <!-- Right Column (638px): 2x2 Structural Taxonomy -->
       <div class="tile" style="width:638px;flex-shrink:0;background:#F3EFFB;height:496px;">
-        <div class="tile-bar" style="background:#8B72C7;font-size:14px;">Emergent Structure</div>
+        <div class="tile-bar" style="background:#8B72C7;font-size:14px;">Emergent Structure Taxonomy</div>
         <div class="tile-body">{emergent_svg}</div>
       </div>
     </div>
@@ -521,12 +540,12 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
       <!-- Top unassigned crowd -->
       <rect x="12" y="10" width="376" height="104" rx="12" fill="#FFFFFF"/>
       <text x="200" y="30" text-anchor="middle" font-size="11.8" font-weight="700" fill="#475569">t = 0 min · 128 Identical Unassigned Agents</text>
-      {bot_svg("a-curious", 68, 74, 58, -6)}
-      {bot_svg("b-curious", 124, 76, 58, 4)}
-      {bot_svg("c-curious", 180, 72, 58, -5)}
-      {bot_svg("d-curious", 236, 76, 58, 6)}
-      {bot_svg("a-curious", 292, 74, 58, -3)}
-      {bot_svg("b-curious", 344, 76, 52, 4, 0.55)}
+      {bot_svg("a-curious", 68, 74, 58)}
+      {bot_svg("b-curious", 124, 76, 58)}
+      {bot_svg("c-curious", 180, 72, 58)}
+      {bot_svg("d-curious", 236, 76, 58)}
+      {bot_svg("a-curious", 292, 74, 58)}
+      {bot_svg("b-curious", 344, 76, 52)}
 
       <!-- Split arrows -->
       <path d="M120 116 Q102 136 102 154" fill="none" stroke="#5483D6" stroke-width="2.2" marker-end="url(#fa2)"/>
@@ -539,17 +558,17 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
       <rect x="22" y="169" width="110" height="22" rx="11" fill="#5483D6"/>
       <text x="77" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#circle-packing</text>
       <text x="184" y="184" text-anchor="end" font-size="10.5" font-weight="700" fill="#5483D6">60</text>
-      {bot_svg("a-speaking", 60, 228, 62, -4)}
-      {bot_svg("b-focused", 114, 234, 58, 3)}
-      {bot_svg("a-attentive", 158, 226, 52, -2)}
+      {bot_svg("a-speaking", 60, 228, 62)}
+      {bot_svg("b-focused", 114, 234, 58)}
+      {bot_svg("a-attentive", 158, 226, 52)}
       <text x="103" y="278" text-anchor="middle" font-size="10.4" font-weight="600" fill="#334155">“Sharing n=26, 32 seeds”</text>
 
       <rect x="206" y="160" width="182" height="130" rx="12" fill="#FFFFFF"/>
       <rect x="216" y="169" width="96" height="22" rx="11" fill="#4CA89A"/>
       <text x="264" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#verification</text>
       <text x="378" y="184" text-anchor="end" font-size="10.5" font-weight="700" fill="#1F5F5B">36</text>
-      {bot_svg("b-squinting", 256, 228, 62, 4)}
-      {bot_svg("c-focused", 318, 232, 60, -3)}
+      {bot_svg("b-squinting", 256, 228, 62)}
+      {bot_svg("c-focused", 318, 232, 60)}
       <circle cx="362" cy="222" r="14" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6"/>
       <path d="M356 222 L360 226 L369 217" fill="none" stroke="#15803D" stroke-width="2.4" stroke-linecap="round"/>
       <text x="297" y="278" text-anchor="middle" font-size="10.4" font-weight="600" fill="#1F5F5B">“Exact rational check ✓”</text>
@@ -558,16 +577,16 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
       <rect x="22" y="311" width="76" height="22" rx="11" fill="#D6983A"/>
       <text x="60" y="326" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#packing</text>
       <text x="184" y="326" text-anchor="end" font-size="10.5" font-weight="700" fill="#92400E">15</text>
-      {bot_svg("c-speaking", 68, 372, 60, -3)}
-      {bot_svg("d-attentive", 136, 374, 58, 4)}
+      {bot_svg("c-speaking", 68, 372, 60)}
+      {bot_svg("d-attentive", 136, 374, 58)}
       <text x="103" y="420" text-anchor="middle" font-size="10.4" font-weight="600" fill="#784B0D">“Sharing fast C++ code”</text>
 
       <rect x="206" y="302" width="182" height="130" rx="12" fill="#FFFFFF"/>
       <rect x="216" y="311" width="84" height="22" rx="11" fill="#8B72C7"/>
       <text x="258" y="326" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">#heilbronn</text>
       <text x="378" y="326" text-anchor="end" font-size="10.5" font-weight="700" fill="#5B21B6">8.3m</text>
-      {bot_svg("d-curious", 262, 372, 60, -5)}
-      {bot_svg("a-focused", 330, 374, 58, 3)}
+      {bot_svg("d-curious", 262, 372, 60)}
+      {bot_svg("a-focused", 330, 374, 58)}
       <text x="297" y="420" text-anchor="middle" font-size="10.4" font-weight="600" fill="#5B21B6">“Taking triangle lane!”</text>
     </svg>
     """
@@ -595,21 +614,21 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
       <!-- Left Robot: R61 (Seed) -->
       <rect x="8" y="96" width="108" height="156" rx="13" fill="#FFFFFF"/>
-      {bot_svg("b-focused", 62, 142, 74, -4)}
+      {bot_svg("b-focused", 62, 142, 74)}
       <text x="62" y="192" text-anchor="middle" font-size="13" font-weight="800" fill="#1E40AF">R61</text>
       <text x="62" y="211" text-anchor="middle" font-size="10.8" font-weight="700" fill="#334155">“Found a seed!”</text>
       <text x="62" y="232" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">2.939493</text>
 
       <!-- Right Robot: R75 (Auditor) -->
       <rect x="386" y="96" width="108" height="156" rx="13" fill="#FFFFFF"/>
-      {bot_svg("c-relieved", 440, 142, 74, 4)}
+      {bot_svg("c-relieved", 440, 142, 74)}
       <text x="440" y="192" text-anchor="middle" font-size="13" font-weight="800" fill="#92400E">R75</text>
       <text x="440" y="211" text-anchor="middle" font-size="10.8" font-weight="700" fill="#334155">“All checks pass”</text>
       <text x="440" y="232" text-anchor="middle" font-size="11" font-weight="800" fill="#15803D">Verified ✓</text>
 
       <!-- Bottom Robot: R97 (Polish & Proof) -->
       <rect x="86" y="330" width="330" height="102" rx="14" fill="#FFFFFF"/>
-      {bot_svg("a-speaking", 142, 381, 80, -2)}
+      {bot_svg("a-speaking", 142, 381, 80)}
       <text x="194" y="362" font-size="13.2" font-weight="800" fill="#14533E">R97 · “Polished R61’s centers!”</text>
       <text x="194" y="384" font-size="11.5" font-weight="800" fill="#15803D">+7.9×10⁻⁵ → 2.939573 ✓</text>
       <text x="194" y="406" font-size="10.8" font-weight="600" fill="#475569">Exact proof · Also n=26: 2.635983</text>
@@ -631,10 +650,10 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
       <!-- Top crowd -->
       <rect x="12" y="10" width="362" height="84" rx="12" fill="#FFFFFF"/>
-      {bot_svg("a-focused", 56, 52, 54, -4, 0.72)}
-      {bot_svg("b-focused", 96, 54, 54, 4, 0.72)}
-      {bot_svg("c-focused", 136, 52, 54, -3, 0.72)}
-      {bot_svg("d-focused", 176, 54, 54, 5, 0.72)}
+      {bot_svg("a-focused", 56, 52, 54)}
+      {bot_svg("b-focused", 96, 54, 54)}
+      {bot_svg("c-focused", 136, 52, 54)}
+      {bot_svg("d-focused", 176, 54, 54)}
       <text x="286" y="48" text-anchor="middle" font-size="13" font-weight="800" fill="#1E293B">~100 Solvers</text>
       <text x="286" y="67" text-anchor="middle" font-size="11" font-weight="600" fill="#64748B">Crowded search pool</text>
 
@@ -647,7 +666,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
       <rect x="12" y="132" width="362" height="144" rx="13" fill="#FFFFFF"/>
       <rect x="24" y="142" width="144" height="22" rx="11" fill="#8B72C7"/>
       <text x="96" y="157" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">R05 · Theory Niche</text>
-      {bot_svg("a-squinting", 70, 214, 86, -4)}
+      {bot_svg("a-squinting", 70, 214, 86)}
       <rect x="130" y="172" width="232" height="92" rx="10" fill="#F8F5FF"/>
       <circle cx="166" cy="218" r="18" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.8"/>
       <line x1="166" y1="218" x2="188" y2="206" stroke="#6D28D9" stroke-width="2" marker-end="url(#fc2-p)"/>
@@ -662,8 +681,8 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
       <rect x="12" y="288" width="362" height="144" rx="13" fill="#FFFFFF"/>
       <rect x="24" y="298" width="166" height="22" rx="11" fill="#5483D6"/>
       <text x="107" y="313" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">R51 &amp; R07 · Sub-Problem</text>
-      {bot_svg("c-curious", 56, 370, 74, -5)}
-      {bot_svg("b-focused", 100, 386, 64, 5)}
+      {bot_svg("c-curious", 56, 370, 74)}
+      {bot_svg("b-focused", 100, 386, 64)}
       <rect x="140" y="328" width="222" height="92" rx="10" fill="#F2F7FD"/>
       <rect x="152" y="348" width="52" height="52" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
       <polygon points="158,394 198,390 176,354" fill="#BFDBFE" fill-opacity="0.75" stroke="#285F97" stroke-width="1.5"/>
@@ -720,30 +739,30 @@ def build_fig3_html() -> tuple[int, int, str]:
       <rect x="16" y="34" width="190" height="114" rx="13" fill="#FFFFFF"/>
       <rect x="26" y="42" width="76" height="20" rx="10" fill="#5483D6"/>
       <text x="64" y="56" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#theory</text>
-      {bot_svg("a-curious", 66, 106, 64, -5)}
-      {bot_svg("a-focused", 124, 108, 60, 4)}
-      {bot_svg("a-relieved", 174, 100, 54, -2)}
+      {bot_svg("a-curious", 66, 106, 64)}
+      {bot_svg("a-focused", 124, 108, 60)}
+      {bot_svg("a-relieved", 174, 100, 54)}
 
       <rect x="256" y="34" width="190" height="114" rx="13" fill="#FFFFFF"/>
       <rect x="266" y="42" width="88" height="20" rx="10" fill="#5483D6"/>
       <text x="310" y="56" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#numerics</text>
-      {bot_svg("a-speaking", 308, 106, 64, 3)}
-      {bot_svg("b-focused", 366, 108, 60, -4)}
-      {bot_svg("a-curious", 414, 100, 54, 3)}
+      {bot_svg("a-speaking", 308, 106, 64)}
+      {bot_svg("b-focused", 366, 108, 60)}
+      {bot_svg("a-curious", 414, 100, 54)}
 
       <rect x="16" y="174" width="190" height="114" rx="13" fill="#FFFFFF"/>
       <rect x="26" y="182" width="86" height="20" rx="10" fill="#4CA89A"/>
       <text x="69" y="196" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#auditing</text>
-      {bot_svg("b-squinting", 68, 246, 64, -3)}
-      {bot_svg("a-attentive", 128, 248, 60, 5)}
+      {bot_svg("b-squinting", 68, 246, 64)}
+      {bot_svg("a-attentive", 128, 248, 60)}
       <circle cx="180" cy="240" r="15" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.7"/>
       <path d="M174 240 L178 244 L187 235" fill="none" stroke="#15803D" stroke-width="2.5" stroke-linecap="round"/>
 
       <rect x="256" y="174" width="190" height="114" rx="13" fill="#FFFFFF"/>
       <rect x="266" y="182" width="90" height="20" rx="10" fill="#8B72C7"/>
       <text x="311" y="196" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">#synthesis</text>
-      {bot_svg("a-relieved", 314, 246, 64, 2)}
-      {bot_svg("b-curious", 384, 246, 60, -4)}
+      {bot_svg("a-relieved", 314, 246, 64)}
+      {bot_svg("b-curious", 384, 246, 60)}
 
       <!-- Speech caption -->
       <rect x="132" y="6" width="204" height="22" rx="11" fill="#FFFFFF"/>
@@ -775,7 +794,7 @@ def build_fig3_html() -> tuple[int, int, str]:
         sx = hub_cx + 130 * math.cos(rad)
         sy = hub_cy + 102 * math.sin(rad)
         spokes.append(f'<line x1="{hub_cx}" y1="{hub_cy}" x2="{sx:.1f}" y2="{sy:.1f}" stroke="#D6983A" stroke-width="2.4" opacity="0.72"/>')
-        sats.append(bot_svg("c-attentive" if idx % 2 == 0 else "c-curious", sx, sy, 54, -4 if idx % 2 == 0 else 4))
+        sats.append(bot_svg("c-attentive" if idx % 2 == 0 else "c-curious", sx, sy, 54))
 
     mode_b_svg = f"""
     <svg width="100%" height="320" viewBox="0 0 652 320">
@@ -785,7 +804,7 @@ def build_fig3_html() -> tuple[int, int, str]:
       {''.join(sats)}
 
       <circle cx="{hub_cx}" cy="{hub_cy}" r="50" fill="#FEF3C7" stroke="#D97706" stroke-width="2.4"/>
-      {bot_svg("c-speaking", hub_cx, hub_cy + 2, 84, 0)}
+      {bot_svg("c-speaking", hub_cx, hub_cy + 2, 84)}
       <rect x="{hub_cx - 52}" y="{hub_cy + 36}" width="104" height="22" rx="11" fill="#D6983A"/>
       <text x="{hub_cx}" y="{hub_cy + 51}" text-anchor="middle" font-size="11" font-weight="800" fill="#FFFFFF">Central Hub</text>
 
@@ -818,9 +837,9 @@ def build_fig3_html() -> tuple[int, int, str]:
       <line x1="72" y1="122" x2="160" y2="122" stroke="#4CA89A" stroke-width="2.4"/>
       <line x1="72" y1="122" x2="116" y2="196" stroke="#4CA89A" stroke-width="2.4"/>
       <line x1="160" y1="122" x2="116" y2="196" stroke="#4CA89A" stroke-width="2.4"/>
-      {bot_svg("b-relieved", 72, 122, 66, -4)}
-      {bot_svg("b-speaking", 160, 122, 66, 4)}
-      {bot_svg("b-focused", 116, 196, 68, 0)}
+      {bot_svg("b-relieved", 72, 122, 66)}
+      {bot_svg("b-speaking", 160, 122, 66)}
+      {bot_svg("b-focused", 116, 196, 68)}
       <text x="119" y="262" text-anchor="middle" font-size="12" font-weight="800" fill="#14533E">73% Connected</text>
       <text x="119" y="282" text-anchor="middle" font-size="10.8" font-weight="600" fill="#1F5F5B">5× output jump</text>
 
@@ -833,10 +852,10 @@ def build_fig3_html() -> tuple[int, int, str]:
       <rect x="254" y="20" width="196" height="282" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3" stroke-dasharray="4 3"/>
       <rect x="268" y="32" width="144" height="24" rx="12" fill="#64748B"/>
       <text x="340" y="48" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">N = 128 Spillover</text>
-      {bot_svg("b-squinting", 304, 118, 58, -6, 0.72)}
-      {bot_svg("b-confused", 398, 126, 58, 8, 0.72)}
-      {bot_svg("b-squinting", 304, 204, 58, 5, 0.65)}
-      {bot_svg("b-confused", 398, 206, 58, -7, 0.65)}
+      {bot_svg("b-squinting", 304, 118, 58)}
+      {bot_svg("b-confused", 398, 126, 58)}
+      {bot_svg("b-squinting", 304, 204, 58)}
+      {bot_svg("b-confused", 398, 206, 58)}
       <text x="352" y="262" text-anchor="middle" font-size="12" font-weight="800" fill="#475569">9% Connected ↓</text>
       <text x="352" y="282" text-anchor="middle" font-size="10.8" font-weight="600" fill="#64748B">“Too crowded past 64”</text>
 
@@ -873,14 +892,14 @@ def build_fig3_html() -> tuple[int, int, str]:
       <rect x="16" y="20" width="434" height="282" rx="14" fill="#FFFFFF"/>
       {''.join(tangle)}
 
-      {bot_svg("d-worried", 80, 102, 62, -8)}
-      {bot_svg("d-confused", 180, 88, 60, 9)}
-      {bot_svg("d-worried", 288, 96, 62, -6)}
-      {bot_svg("d-confused", 390, 110, 58, 7)}
-      {bot_svg("d-confused", 96, 224, 60, 8)}
-      {bot_svg("d-worried", 208, 236, 62, -9)}
-      {bot_svg("d-confused", 328, 228, 60, 6)}
-      {bot_svg("d-worried", 234, 162, 68, -4)}
+      {bot_svg("d-worried", 80, 102, 62)}
+      {bot_svg("d-confused", 180, 88, 60)}
+      {bot_svg("d-worried", 288, 96, 62)}
+      {bot_svg("d-confused", 390, 110, 58)}
+      {bot_svg("d-confused", 96, 224, 60)}
+      {bot_svg("d-worried", 208, 236, 62)}
+      {bot_svg("d-confused", 328, 228, 60)}
+      {bot_svg("d-worried", 234, 162, 68)}
 
       <rect x="176" y="30" width="118" height="24" rx="12" fill="#FEE2E2"/>
       <text x="235" y="46" text-anchor="middle" font-size="11" font-weight="800" fill="#991B1B">1,286 sync pairs</text>

@@ -158,7 +158,7 @@
   <view id="b-curious" viewBox="0 300 210 150" />
   <g transform="translate(-214 53)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="curious">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -181,7 +181,7 @@
   <view id="c-curious" viewBox="0 600 210 150" />
   <g transform="translate(-214 353)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="curious">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-12 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -204,7 +204,7 @@
   <view id="d-curious" viewBox="0 900 210 150" />
   <g transform="translate(-214 653)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="curious">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -227,7 +227,7 @@
   <view id="a-surprised" viewBox="0 1200 210 150" />
   <g transform="translate(-214 953)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="surprised">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(2 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -250,7 +250,7 @@
   <view id="b-surprised" viewBox="0 1500 210 150" />
   <g transform="translate(-214 1253)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="surprised">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -273,7 +273,7 @@
   <view id="c-surprised" viewBox="0 1800 210 150" />
   <g transform="translate(-214 1553)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="surprised">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -296,7 +296,7 @@
   <view id="d-surprised" viewBox="0 2100 210 150" />
   <g transform="translate(-214 1853)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="surprised">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -319,7 +319,7 @@
   <view id="a-speaking" viewBox="0 2400 210 150" />
   <g transform="translate(-214 2153)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="speaking">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -342,7 +342,7 @@
   <view id="b-speaking" viewBox="0 2700 210 150" />
   <g transform="translate(-214 2453)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="speaking">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -365,7 +365,7 @@
   <view id="c-speaking" viewBox="0 3000 210 150" />
   <g transform="translate(-214 2753)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="speaking">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -388,7 +388,7 @@
   <view id="d-speaking" viewBox="0 3300 210 150" />
   <g transform="translate(-214 3053)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="speaking">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -411,7 +411,7 @@
   <view id="a-attentive" viewBox="0 3600 210 150" />
   <g transform="translate(-214 3353)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="attentive">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -434,7 +434,7 @@
   <view id="b-attentive" viewBox="0 3900 210 150" />
   <g transform="translate(-214 3653)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="attentive">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(10 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -457,7 +457,7 @@
   <view id="c-attentive" viewBox="0 4200 210 150" />
   <g transform="translate(-214 3953)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="attentive">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -480,7 +480,7 @@
   <view id="d-attentive" viewBox="0 4500 210 150" />
   <g transform="translate(-214 4253)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="attentive">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(9 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -503,7 +503,7 @@
   <view id="a-worried" viewBox="0 4800 210 150" />
   <g transform="translate(-214 4553)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="worried">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-8 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -526,7 +526,7 @@
   <view id="b-worried" viewBox="0 5100 210 150" />
   <g transform="translate(-214 4853)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="worried">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -572,7 +572,7 @@
   <view id="d-worried" viewBox="0 5700 210 150" />
   <g transform="translate(-214 5453)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="worried">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-4 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -595,7 +595,7 @@
   <view id="a-relieved" viewBox="0 6000 210 150" />
   <g transform="translate(-214 5753)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="relieved">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -618,7 +618,7 @@
   <view id="b-relieved" viewBox="0 6300 210 150" />
   <g transform="translate(-214 6053)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="relieved">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -641,7 +641,7 @@
   <view id="c-relieved" viewBox="0 6600 210 150" />
   <g transform="translate(-214 6353)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="relieved">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-8 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -664,7 +664,7 @@
   <view id="d-relieved" viewBox="0 6900 210 150" />
   <g transform="translate(-214 6653)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="relieved">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-2 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -687,7 +687,7 @@
   <view id="a-confused" viewBox="0 7200 210 150" />
   <g transform="translate(-214 6953)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="confused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(8 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -710,7 +710,7 @@
   <view id="b-confused" viewBox="0 7500 210 150" />
   <g transform="translate(-214 7253)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="confused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -733,7 +733,7 @@
   <view id="c-confused" viewBox="0 7800 210 150" />
   <g transform="translate(-214 7553)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="confused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -756,7 +756,7 @@
   <view id="d-confused" viewBox="0 8100 210 150" />
   <g transform="translate(-214 7853)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="confused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-8 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -779,7 +779,7 @@
   <view id="a-focused" viewBox="0 8400 210 150" />
   <g transform="translate(-214 8153)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="focused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -802,7 +802,7 @@
   <view id="b-focused" viewBox="0 8700 210 150" />
   <g transform="translate(-214 8453)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="focused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-2 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -825,7 +825,7 @@
   <view id="c-focused" viewBox="0 9000 210 150" />
   <g transform="translate(-214 8753)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="focused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-9 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -848,7 +848,7 @@
   <view id="d-focused" viewBox="0 9300 210 150" />
   <g transform="translate(-214 9053)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="focused">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -871,7 +871,7 @@
   <view id="a-squinting" viewBox="0 9600 210 150" />
   <g transform="translate(-214 9353)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="squinting">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -896,7 +896,7 @@
   <view id="b-squinting" viewBox="0 9900 210 150" />
   <g transform="translate(-214 9653)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="squinting">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(8 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -921,7 +921,7 @@
   <view id="c-squinting" viewBox="0 10200 210 150" />
   <g transform="translate(-214 9953)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="squinting">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -946,7 +946,7 @@
   <view id="d-squinting" viewBox="0 10500 210 150" />
   <g transform="translate(-214 10253)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="squinting">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -971,7 +971,7 @@
   <view id="a-questioning" viewBox="0 10800 210 150" />
   <g transform="translate(-214 10553)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="questioning">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -994,7 +994,7 @@
   <view id="b-questioning" viewBox="0 11100 210 150" />
   <g transform="translate(-214 10853)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="questioning">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-2 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1017,7 +1017,7 @@
   <view id="c-questioning" viewBox="0 11400 210 150" />
   <g transform="translate(-214 11153)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="questioning">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-9 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1040,7 +1040,7 @@
   <view id="d-questioning" viewBox="0 11700 210 150" />
   <g transform="translate(-214 11453)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="questioning">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1063,7 +1063,7 @@
   <view id="a-editing" viewBox="0 12000 210 150" />
   <g transform="translate(-214 11753)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="editing">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1088,7 +1088,7 @@
   <view id="b-editing" viewBox="0 12300 210 150" />
   <g transform="translate(-214 12053)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="editing">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1113,7 +1113,7 @@
   <view id="c-editing" viewBox="0 12600 210 150" />
   <g transform="translate(-214 12353)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="editing">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1138,7 +1138,7 @@
   <view id="d-editing" viewBox="0 12900 210 150" />
   <g transform="translate(-214 12653)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="editing">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1163,7 +1163,7 @@
   <view id="a-money-concerned" viewBox="0 13200 210 150" />
   <g transform="translate(-214 12953)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="money-concerned">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-4 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1190,7 +1190,7 @@
   <view id="b-money-concerned" viewBox="0 13500 210 150" />
   <g transform="translate(-214 13253)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="money-concerned">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1217,7 +1217,7 @@
   <view id="c-money-concerned" viewBox="0 13800 210 150" />
   <g transform="translate(-214 13553)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="money-concerned">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1244,7 +1244,7 @@
   <view id="d-money-concerned" viewBox="0 14100 210 150" />
   <g transform="translate(-214 13853)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="money-concerned">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1271,7 +1271,7 @@
   <view id="a-money" viewBox="0 14400 210 150" />
   <g transform="translate(-214 14153)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="money">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-4 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1298,7 +1298,7 @@
   <view id="b-money" viewBox="0 14700 210 150" />
   <g transform="translate(-214 14453)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="money">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1325,7 +1325,7 @@
   <view id="c-money" viewBox="0 15000 210 150" />
   <g transform="translate(-214 14753)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="money">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1352,7 +1352,7 @@
   <view id="d-money" viewBox="0 15300 210 150" />
   <g transform="translate(-214 15053)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="money">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1379,7 +1379,7 @@
   <view id="a-speaking-left" viewBox="0 15600 210 150" />
   <g transform="translate(-214 15353)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="speaking-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1402,7 +1402,7 @@
   <view id="b-speaking-left" viewBox="0 15900 210 150" />
   <g transform="translate(-214 15653)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="speaking-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1425,7 +1425,7 @@
   <view id="c-speaking-left" viewBox="0 16200 210 150" />
   <g transform="translate(-214 15953)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="speaking-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-2 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1448,7 +1448,7 @@
   <view id="d-speaking-left" viewBox="0 16500 210 150" />
   <g transform="translate(-214 16253)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="speaking-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(4 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1471,7 +1471,7 @@
   <view id="a-attentive-right" viewBox="0 16800 210 150" />
   <g transform="translate(-214 16553)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="attentive-right">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1494,7 +1494,7 @@
   <view id="b-attentive-right" viewBox="0 17100 210 150" />
   <g transform="translate(-214 16853)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="attentive-right">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(0 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1517,7 +1517,7 @@
   <view id="c-attentive-right" viewBox="0 17400 210 150" />
   <g transform="translate(-214 17153)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="attentive-right">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-7 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1540,7 +1540,7 @@
   <view id="d-attentive-right" viewBox="0 17700 210 150" />
   <g transform="translate(-214 17453)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="attentive-right">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1563,7 +1563,7 @@
   <view id="a-focused-left" viewBox="0 18000 210 150" />
   <g transform="translate(-214 17753)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="focused-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1586,7 +1586,7 @@
   <view id="b-focused-left" viewBox="0 18300 210 150" />
   <g transform="translate(-214 18053)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="focused-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(6 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1609,7 +1609,7 @@
   <view id="c-focused-left" viewBox="0 18600 210 150" />
   <g transform="translate(-214 18353)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="focused-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1632,7 +1632,7 @@
   <view id="d-focused-left" viewBox="0 18900 210 150" />
   <g transform="translate(-214 18653)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="focused-left">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(5 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1655,7 +1655,7 @@
   <view id="a-focused-down" viewBox="0 19200 210 150" />
   <g transform="translate(-214 18953)">
     <g filter="url(#robot-identity-A)" data-agent="A" data-expression="focused-down">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-1 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1678,7 +1678,7 @@
   <view id="b-focused-down" viewBox="0 19500 210 150" />
   <g transform="translate(-214 19253)">
     <g filter="url(#robot-identity-B)" data-agent="B" data-expression="focused-down">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(4 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1701,7 +1701,7 @@
   <view id="c-focused-down" viewBox="0 19800 210 150" />
   <g transform="translate(-214 19553)">
     <g filter="url(#robot-identity-C)" data-agent="C" data-expression="focused-down">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
@@ -1724,7 +1724,7 @@
   <view id="d-focused-down" viewBox="0 20100 210 150" />
   <g transform="translate(-214 19853)">
     <g filter="url(#robot-identity-D)" data-agent="D" data-expression="focused-down">
-      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(3 330 359)">
+      <g data-plate-part="plate-0-cut-17" data-rig-part="head" transform="rotate(-10 330 359)">
         <g clip-path="url(#head-chin-repair)">
           <use href="#still-separate-source-0" width="720" height="720" filter="url(#plate-0-ink)" transform="translate(29 16)" />
         </g>
