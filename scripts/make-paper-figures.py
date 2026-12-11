@@ -179,8 +179,8 @@ def bot_svg(variant: str, cx: float, cy: float, w: float, opacity: float = 1.0) 
 
 
 def _html_doc(width_px: int, height_px: int, body_html: str) -> str:
-    w_in = 6.75
-    h_in = round(6.75 * (height_px / width_px), 4)
+    w_in = round(width_px / 96.0, 4)
+    h_in = round(height_px / 96.0, 4)
     return f"""<!doctype html>
 <html>
 <head>
@@ -190,9 +190,6 @@ def _html_doc(width_px: int, height_px: int, body_html: str) -> str:
 {BASE_CSS}
 html, body {{ width: {width_px}px; height: {height_px}px; }}
 .canvas {{ width: {width_px}px; height: {height_px}px; }}
-@media print {{
-  html, body {{ zoom: {6.75 * 96 / width_px:.6f}; }}
-}}
 </style>
 </head>
 <body>
