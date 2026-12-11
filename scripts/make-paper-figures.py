@@ -108,199 +108,224 @@ html, body {{ width: {width_px}px; height: {height_px}px; }}
 def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     W, H = 1350, 520
 
-    # --- Gorgeous, instantly intuitive bespoke SVG art for 4 open-ended research problems ---
-    # 1) 3D Navier-Stokes: true depth-sorted 3D axisymmetric swirling vortex
-    #    (incompressible flow: dr/dt = -a*r, dz/dt = +2*a*z, dtheta/dt = omega(r))
-    #    Teal/cyan equatorial inward spiral -> cobalt mid-swirl -> glowing amber/orange axial jet!
+    # --- 10 bespoke, instantly intuitive scientific visuals in a 2 x 5 gallery ---
+    # Card grid: 5 cols (w=118, gap=8, x0=13 -> centers 72, 198, 324, 450, 576)
+    #            2 rows (h=88, gap=9, y0=10 -> row0 y=10..98 art_cy=43, row1 y=107..195 art_cy=140)
     def _lerp_rgb(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> str:
         t = max(0.0, min(1.0, t))
-        r = int(round(c1[0] + (c2[0] - c1[0]) * t))
-        g = int(round(c1[1] + (c2[1] - c1[1]) * t))
-        b = int(round(c1[2] + (c2[2] - c1[2]) * t))
-        return f"#{r:02X}{g:02X}{b:02X}"
+        return f"#{int(round(c1[0]+(c2[0]-c1[0])*t)):02X}{int(round(c1[1]+(c2[1]-c1[1])*t)):02X}{int(round(c1[2]+(c2[2]-c1[2])*t)):02X}"
 
     def _vortex_color(rad: float) -> str:
-        # rad in [0.10, 1.15]: small radius (fast axial core) = warm orange/amber; large radius = cyan/teal
         t = max(0.0, min(1.0, (rad - 0.12) / 0.92))
         if t < 0.30:
-            return _lerp_rgb((234, 88, 12), (245, 158, 11), t / 0.30)      # orange -> warm amber
+            return _lerp_rgb((234, 88, 12), (245, 158, 11), t / 0.30)
         if t < 0.62:
-            return _lerp_rgb((59, 130, 246), (2, 132, 199), (t - 0.30) / 0.32)  # cobalt -> ocean blue
-        return _lerp_rgb((6, 182, 212), (20, 184, 166), (t - 0.62) / 0.38)      # cyan -> bright teal
+            return _lerp_rgb((59, 130, 246), (2, 132, 199), (t - 0.30) / 0.32)
+        return _lerp_rgb((6, 182, 212), (20, 184, 166), (t - 0.62) / 0.38)
 
-    ns_cx, ns_cy = 86.5, 65.0
-    ns_rx, ns_rz = 48.0, 38.5
-    tilt = math.radians(15.0)
-    cos_t, sin_t = math.cos(tilt), math.sin(tilt)
-
+    # 1) 3D Navier-Stokes (Col 0, Row 0, center 72, 44): OpenAI-style 3D teal-to-orange swirling vortex
+    ns_cx, ns_cy, ns_rx, ns_rz = 72.0, 44.0, 32.0, 25.0
+    cos_t, sin_t = math.cos(math.radians(15.0)), math.sin(math.radians(15.0))
     def _proj3d(x: float, y: float, z: float) -> tuple[float, float, float]:
-        px = ns_cx + x * ns_rx
-        py = ns_cy - (z * cos_t + y * sin_t * 0.40) * ns_rz
-        depth = y * cos_t - z * sin_t
-        return px, py, depth
-
+        return ns_cx + x * ns_rx, ns_cy - (z * cos_t + y * sin_t * 0.40) * ns_rz, y * cos_t - z * sin_t
     ns_segs: list[tuple[float, str]] = []
-    ax_top = _proj3d(0.0, 0.0, 1.12)
-    ax_bot = _proj3d(0.0, 0.0, -1.10)
-    ns_segs.append((
-        0.0,
-        f'<line x1="{ax_bot[0]:.1f}" y1="{ax_bot[1]:.1f}" x2="{ax_top[0]:.1f}" y2="{ax_top[1]:.1f}" stroke="#94A3B8" stroke-width="1.05" opacity="0.85"/>'
-        f'<polygon points="{ax_top[0]:.1f},{ax_top[1]-3.5:.1f} {ax_top[0]-2.8:.1f},{ax_top[1]+2.2:.1f} {ax_top[0]+2.8:.1f},{ax_top[1]+2.2:.1f}" fill="#64748B"/>',
-    ))
-
-    # Integrate 20 graceful streamlines (10 upper, 10 lower) showing clean inward spiral + axial stretching
+    ax_top, ax_bot = _proj3d(0.0, 0.0, 1.12), _proj3d(0.0, 0.0, -1.10)
+    ns_segs.append((0.0, f'<line x1="{ax_bot[0]:.1f}" y1="{ax_bot[1]:.1f}" x2="{ax_top[0]:.1f}" y2="{ax_top[1]:.1f}" stroke="#94A3B8" stroke-width="0.9"/><polygon points="{ax_top[0]:.1f},{ax_top[1]-2.6:.1f} {ax_top[0]-2.1:.1f},{ax_top[1]+1.6:.1f} {ax_top[0]+2.1:.1f},{ax_top[1]+1.6:.1f}" fill="#64748B"/>'))
     for sign in (1.0, -1.0):
-        for k in range(10):
-            r = 0.92 + 0.24 * ((k * 7) % 5) / 4.0
-            th = (2.0 * math.pi * k / 10.0) + (0.31 if sign < 0 else 0.0)
+        for k in range(8):
+            r = 0.90 + 0.24 * ((k * 7) % 5) / 4.0
+            th = (2.0 * math.pi * k / 8.0) + (0.35 if sign < 0 else 0.0)
             z = sign * (0.04 + 0.06 * ((k * 3) % 4) / 3.0)
             pts = []
-            steps = 52
-            dt = 0.042
-            for _ in range(steps):
-                x, y = r * math.cos(th), r * math.sin(th)
-                px, py, dp = _proj3d(x, y, z)
-                pts.append((px, py, dp, r))
-                a = 0.78
-                omega = 2.85 / (r * r + 0.28) ** 0.55
-                r *= math.exp(-a * dt)
-                z *= math.exp(1.92 * a * dt)
-                th += omega * dt
+            for _ in range(44):
+                pts.append((*_proj3d(r * math.cos(th), r * math.sin(th), z), r))
+                r *= math.exp(-0.78 * 0.048)
+                z *= math.exp(1.92 * 0.78 * 0.048)
+                th += (2.85 / (r * r + 0.28) ** 0.55) * 0.048
                 if abs(z) > 1.08 or r < 0.08:
                     break
             for i in range(len(pts) - 1):
                 x1, y1, d1, r1 = pts[i]
                 x2, y2, d2, r2 = pts[i + 1]
-                dm = 0.5 * (d1 + d2)
-                rm = 0.5 * (r1 + r2)
-                col = _vortex_color(rm)
+                dm, rm = 0.5 * (d1 + d2), 0.5 * (r1 + r2)
                 frac = i / max(1, len(pts) - 2)
-                taper = math.sin(math.pi * max(0.05, min(0.95, frac))) ** 0.65
-                sw = (0.70 + 1.35 * taper) * (0.76 + 0.32 * max(0.0, min(1.0, (dm + 1.0) / 2.0)))
-                op = 0.58 + 0.38 * max(0.0, min(1.0, (dm + 1.0) / 2.0))
-                ns_segs.append((
-                    dm,
-                    f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{col}" stroke-width="{sw:.2f}" stroke-linecap="round" opacity="{op:.2f}"/>',
-                ))
-    ns_segs.sort(key=lambda item: item[0])
-    ns_art = (
-        '<rect x="24" y="16" width="125" height="98" rx="10" fill="#F8FAFC"/>\n      '
-        + "\n      ".join(s for _, s in ns_segs)
-    )
+                sw = (0.55 + 1.05 * (math.sin(math.pi * max(0.05, min(0.95, frac))) ** 0.65)) * (0.78 + 0.28 * max(0.0, min(1.0, (dm + 1.0) / 2.0)))
+                op = 0.60 + 0.36 * max(0.0, min(1.0, (dm + 1.0) / 2.0))
+                ns_segs.append((dm, f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{_vortex_color(rm)}" stroke-width="{sw:.2f}" stroke-linecap="round" opacity="{op:.2f}"/>'))
+    ns_segs.sort(key=lambda it: it[0])
+    art_ns = "\n      ".join(s for _, s in ns_segs)
 
-    # 2) Circle Packing: genuine verified n=32 packing from plot_bundle.json with subtle 3D disk specular highlights
+    # 2) 3D Euler Blowup (Col 1, Row 0, center 198, 44): Axisymmetric Luo-Hou opposing shear + wall singularity cusp
+    art_euler = """
+      <defs>
+        <radialGradient id="eu-hot" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#F97316" stop-opacity="0.95"/>
+          <stop offset="50%" stop-color="#EF4444" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect x="155" y="16" width="86" height="56" rx="6" fill="#FAFBFD" stroke="#CBD5E1" stroke-width="1"/>
+      <!-- Opposing hyperbolic streamlines colliding at right boundary singularity -->
+      <path d="M161 24 C186 24, 214 28, 232 42" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M161 32 C188 32, 212 35, 232 43" fill="none" stroke="#0284C7" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M161 40 C190 40, 214 41, 233 44" fill="none" stroke="#14B8A6" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M161 64 C186 64, 214 60, 232 46" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M161 56 C188 56, 212 53, 232 45" fill="none" stroke="#0284C7" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M161 48 C190 48, 214 47, 233 44" fill="none" stroke="#14B8A6" stroke-width="1.4" stroke-linecap="round"/>
+      <!-- Boundary shear jets + glowing singularity focus -->
+      <line x1="235" y1="18" x2="235" y2="70" stroke="#94A3B8" stroke-width="1.5"/>
+      <circle cx="234" cy="44" r="11" fill="url(#eu-hot)"/>
+      <circle cx="234" cy="44" r="3.2" fill="#DC2626"/>
+    """
+
+    # 3) Circle Packing (Col 2, Row 0, center 324, 44): Real verified n=32 packing from plot_bundle.json
     cp_circles = bundle["fig2_n32_circles"]
     cp_radii = [c[2] for c in cp_circles]
     cp_rmin, cp_rmax = min(cp_radii), max(cp_radii)
-    cp_x0, cp_y0, cp_sz = 199.5, 21.0, 88.0
-    cp_elems = [f'<rect x="{cp_x0:.1f}" y="{cp_y0:.1f}" width="{cp_sz:.1f}" height="{cp_sz:.1f}" rx="4" fill="#F4F9FC" stroke="#1E3A5F" stroke-width="1.6"/>']
+    cp_x0, cp_y0, cp_sz = 296.0, 16.0, 56.0
+    cp_elems = [f'<rect x="{cp_x0:.1f}" y="{cp_y0:.1f}" width="{cp_sz:.1f}" height="{cp_sz:.1f}" rx="3" fill="#F4F9FC" stroke="#1E3A5F" stroke-width="1.3"/>']
     for cx, cy, r in cp_circles:
         t = (r - cp_rmin) / max(1e-9, cp_rmax - cp_rmin)
-        if t < 0.35:
-            fill, stk = "#2DD4BF", "#0F766E"
-        elif t < 0.72:
-            fill, stk = "#38BDF8", "#0369A1"
-        else:
-            fill, stk = "#2563EB", "#1E3A8A"
-        px = cp_x0 + cx * cp_sz
-        py = cp_y0 + (1.0 - cy) * cp_sz
-        pr = max(1.4, r * cp_sz - 0.35)
-        cp_elems.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{pr:.1f}" fill="{fill}" fill-opacity="0.90" stroke="{stk}" stroke-width="0.75"/>')
-        cp_elems.append(f'<circle cx="{px - pr*0.28:.1f}" cy="{py - pr*0.28:.1f}" r="{max(0.8, pr*0.22):.1f}" fill="#FFFFFF" opacity="0.45"/>')
-    cp_art = "\n      ".join(cp_elems)
+        fill, stk = ("#2DD4BF", "#0F766E") if t < 0.35 else (("#38BDF8", "#0369A1") if t < 0.72 else ("#2563EB", "#1E3A8A"))
+        px, py, pr = cp_x0 + cx * cp_sz, cp_y0 + (1.0 - cy) * cp_sz, max(1.1, r * cp_sz - 0.25)
+        cp_elems.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{pr:.1f}" fill="{fill}" fill-opacity="0.90" stroke="{stk}" stroke-width="0.6"/>')
+    art_cp = "\n      ".join(cp_elems)
 
-    # 3) Ramsey R(5,5): ultra-crisp 9-vertex symmetric red/blue 2-colored K_9 graph (instantly readable!)
-    r_cx, r_cy, r_rad, n_v = 400.5, 65.0, 39.5, 9
-    v_pts = [
-        (r_cx + r_rad * math.cos(-math.pi / 2 + 2 * math.pi * i / n_v),
-         r_cy + r_rad * math.sin(-math.pi / 2 + 2 * math.pi * i / n_v))
-        for i in range(n_v)
-    ]
-    ram_lines = [f'<circle cx="{r_cx:.1f}" cy="{r_cy:.1f}" r="{r_rad + 6:.1f}" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>']
-    # Draw blue inner chords first, then crisp red outer chords so both colors stay crystal clear
-    for pass_color in ("blue", "red"):
+    # 4) Ramsey R(5, 5) (Col 3, Row 0, center 450, 44): Crisp 9-vertex red/blue 2-colored K_9
+    r_cx, r_cy, r_rad, n_v = 450.0, 44.0, 26.5, 9
+    v_pts = [(r_cx + r_rad * math.cos(-math.pi / 2 + 2 * math.pi * i / n_v), r_cy + r_rad * math.sin(-math.pi / 2 + 2 * math.pi * i / n_v)) for i in range(n_v)]
+    ram_lines = []
+    for pass_red in (False, True):
         for i in range(n_v):
             for j in range(i + 1, n_v):
                 d = min((j - i) % n_v, (i - j) % n_v)
                 is_red = d in (1, 2)
-                if (pass_color == "red") != is_red:
+                if is_red != pass_red:
                     continue
-                x1, y1 = v_pts[i]
-                x2, y2 = v_pts[j]
-                col = "#E11D48" if is_red else "#2563EB"
-                sw = "1.65" if d == 1 else "1.3"
-                op = "0.86" if is_red else "0.72"
-                ram_lines.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{col}" stroke-width="{sw}" opacity="{op}"/>')
+                ram_lines.append(f'<line x1="{v_pts[i][0]:.1f}" y1="{v_pts[i][1]:.1f}" x2="{v_pts[j][0]:.1f}" y2="{v_pts[j][1]:.1f}" stroke="{"#E11D48" if is_red else "#2563EB"}" stroke-width="{"1.3" if d==1 else "1.0"}" opacity="{"0.85" if is_red else "0.70"}"/>')
     for x, y in v_pts:
-        ram_lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.3"/>')
-    ram_art = "\n      ".join(ram_lines)
+        ram_lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.7" fill="#0F172A" stroke="#FFFFFF" stroke-width="0.9"/>')
+    art_ram = "\n      ".join(ram_lines)
 
-    # 4) MatMul Rank: crystal-clear, instantly intuitive tiled A x B = C matrix multiplication visual!
-    mm_elems = ['<rect x="495" y="16" width="129" height="98" rx="10" fill="#FAF8FF"/>']
-    cell = 8.4
-    # Matrix A (3x3, left, x=503..528, y=50..75) with highlighted row 1
-    ax0, ay0 = 502.0, 52.0
-    for rr in range(3):
-        for cc in range(3):
-            hi = (rr == 1)
-            fill = "#0D9488" if hi else "#CCFBF1"
-            stk = "#115E59" if hi else "#5EEAD4"
-            mm_elems.append(f'<rect x="{ax0 + cc*cell:.1f}" y="{ay0 + rr*cell:.1f}" width="{cell-1.1:.1f}" height="{cell-1.1:.1f}" rx="1.6" fill="{fill}" stroke="{stk}" stroke-width="0.7"/>')
-    mm_elems.append(f'<text x="{ax0 + 1.5*cell:.1f}" y="{ay0 + 3*cell + 14:.1f}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#0F766E">A</text>')
+    # 5) MatMul Rank (Col 4, Row 0, center 576, 44): Crisp A x B = C tiled matrices
+    mm_elems = []
+    cell = 6.6
+    for idx_m, (mx0, my0, mode) in enumerate([(533.0, 32.0, "row"), (565.5, 32.0, "col"), (598.0, 32.0, "cell")]):
+        for rr in range(3):
+            for cc in range(3):
+                if mode == "row":
+                    fill, stk = ("#0D9488", "#115E59") if rr == 1 else ("#CCFBF1", "#5EEAD4")
+                elif mode == "col":
+                    fill, stk = ("#7C3AED", "#5B21B6") if cc == 1 else ("#EDE9FE", "#C4B5FD")
+                else:
+                    fill, stk = ("#F59E0B", "#B45309") if (rr == 1 and cc == 1) else ("#E0E7FF", "#A5B4FC")
+                mm_elems.append(f'<rect x="{mx0 + cc*cell:.1f}" y="{my0 + rr*cell:.1f}" width="{cell-0.9:.1f}" height="{cell-0.9:.1f}" rx="1.2" fill="{fill}" stroke="{stk}" stroke-width="0.6"/>')
+    mm_elems.append('<text x="559.0" y="45.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="#64748B">×</text>')
+    mm_elems.append('<text x="591.5" y="45.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="#64748B">=</text>')
+    mm_elems.append('<text x="542.5" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#0F766E">A</text>')
+    mm_elems.append('<text x="575.0" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#6D28D9">B</text>')
+    mm_elems.append('<text x="607.5" y="63" text-anchor="middle" font-size="8.8" font-weight="800" fill="#3730A3">C</text>')
+    mm_elems.append('<rect x="540" y="14" width="72" height="14" rx="7" fill="#EDE9FE"/><text x="576" y="23.8" text-anchor="middle" font-size="8.2" font-weight="800" fill="#5B21B6">rank(⟨n,m,p⟩)</text>')
+    art_mm = "\n      ".join(mm_elems)
 
-    # Multiplication symbol x
-    mm_elems.append('<text x="536.0" y="69.5" text-anchor="middle" font-size="13" font-weight="800" fill="#64748B">×</text>')
+    # 6) Collatz 3x+1 (Col 0, Row 1, center 72, 141): Hailstone trajectory spiking then plunging to 4->2->1
+    art_collatz = """
+      <rect x="27" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
+      <line x1="33" y1="160" x2="111" y2="160" stroke="#CBD5E1" stroke-width="1"/>
+      <polyline points="34,152 41,139 48,146 55,127 62,137 69,120 76,133 83,142 90,148 97,154 104,157 110,159" fill="none" stroke="#4F46E5" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="69" cy="120" r="3.0" fill="#F59E0B" stroke="#FFFFFF" stroke-width="0.9"/>
+      <circle cx="110" cy="159" r="3.0" fill="#10B981" stroke="#FFFFFF" stroke-width="0.9"/>
+      <text x="108" y="128" text-anchor="end" font-size="8.2" font-weight="800" fill="#4338CA">3n+1 / 2</text>
+    """
 
-    # Matrix B (3x3, middle, x=545..570, y=50..75) with highlighted col 1
-    bx0, by0 = 545.0, 52.0
-    for rr in range(3):
-        for cc in range(3):
-            hi = (cc == 1)
-            fill = "#7C3AED" if hi else "#EDE9FE"
-            stk = "#5B21B6" if hi else "#C4B5FD"
-            mm_elems.append(f'<rect x="{bx0 + cc*cell:.1f}" y="{by0 + rr*cell:.1f}" width="{cell-1.1:.1f}" height="{cell-1.1:.1f}" rx="1.6" fill="{fill}" stroke="{stk}" stroke-width="0.7"/>')
-    mm_elems.append(f'<text x="{bx0 + 1.5*cell:.1f}" y="{by0 + 3*cell + 14:.1f}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#6D28D9">B</text>')
+    # 7) Erdos-Straus (Col 1, Row 1, center 198, 141): Crisp Egyptian unit-fraction visual bar 4/n = 1/x + 1/y + 1/z
+    art_es = """
+      <rect x="151" y="114" width="94" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="198" y="132" text-anchor="middle" font-size="9.6" font-weight="800" fill="#1E293B">4/n = 1/x + 1/y + 1/z</text>
+      <!-- Visual unit-fraction partition bar -->
+      <rect x="159" y="142" width="44" height="16" rx="4" fill="#3B82F6"/>
+      <rect x="205" y="142" width="22" height="16" rx="4" fill="#14B8A6"/>
+      <rect x="229" y="142" width="10" height="16" rx="3" fill="#F59E0B"/>
+      <text x="181" y="153.5" text-anchor="middle" font-size="8.2" font-weight="800" fill="#FFFFFF">1/x</text>
+      <text x="216" y="153.5" text-anchor="middle" font-size="8.0" font-weight="800" fill="#FFFFFF">1/y</text>
+    """
 
-    # Equals symbol =
-    mm_elems.append('<text x="579.0" y="69.5" text-anchor="middle" font-size="13" font-weight="800" fill="#64748B">=</text>')
+    # 8) Cap Set F_3^n (Col 2, Row 1, center 324, 141): Crisp 3x3 affine grid with no 3-in-a-line cap set highlighted
+    cs_elems = ['<rect x="292" y="114" width="64" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>']
+    cap_on = {(0, 0), (0, 2), (2, 0), (2, 2)}  # max cap set of size 4 in F_3^2 (no 3 collinear!)
+    for r in range(3):
+        y = 123 + r * 18
+        cs_elems.append(f'<line x1="303" y1="{y}" x2="345" y2="{y}" stroke="#CBD5E1" stroke-width="1"/>')
+    for c in range(3):
+        x = 303 + c * 21
+        cs_elems.append(f'<line x1="{x}" y1="123" x2="{x}" y2="159" stroke="#CBD5E1" stroke-width="1"/>')
+    for r in range(3):
+        for c in range(3):
+            x, y = 303 + c * 21, 123 + r * 18
+            if (r, c) in cap_on:
+                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="5.2" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.2"/>')
+            else:
+                cs_elems.append(f'<circle cx="{x}" cy="{y}" r="3.0" fill="#CBD5E1"/>')
+    art_cap = "\n      ".join(cs_elems)
 
-    # Matrix C (3x3, right, x=588..613, y=50..75) with highlighted (1,1) output entry
-    cx0, cy0 = 588.0, 52.0
-    for rr in range(3):
-        for cc in range(3):
-            hi = (rr == 1 and cc == 1)
-            fill = "#F59E0B" if hi else "#E0E7FF"
-            stk = "#B45309" if hi else "#A5B4FC"
-            mm_elems.append(f'<rect x="{cx0 + cc*cell:.1f}" y="{cy0 + rr*cell:.1f}" width="{cell-1.1:.1f}" height="{cell-1.1:.1f}" rx="1.6" fill="{fill}" stroke="{stk}" stroke-width="0.7"/>')
-    mm_elems.append(f'<text x="{cx0 + 1.5*cell:.1f}" y="{cy0 + 3*cell + 14:.1f}" text-anchor="middle" font-size="10.2" font-weight="800" fill="#3730A3">C</text>')
+    # 9) Autoconvolution C_1 (Col 3, Row 1, center 450, 141): Nonnegative step weights + f*f curve under C_1 bound
+    art_auto = """
+      <rect x="405" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
+      <line x1="411" y1="160" x2="489" y2="160" stroke="#CBD5E1" stroke-width="1"/>
+      <!-- Step function bars -->
+      <rect x="420" y="144" width="8" height="16" rx="1" fill="#93C5FD"/>
+      <rect x="430" y="135" width="8" height="25" rx="1" fill="#60A5FA"/>
+      <rect x="440" y="146" width="8" height="14" rx="1" fill="#93C5FD"/>
+      <rect x="450" y="138" width="8" height="22" rx="1" fill="#60A5FA"/>
+      <rect x="460" y="132" width="8" height="28" rx="1" fill="#3B82F6"/>
+      <rect x="470" y="143" width="8" height="17" rx="1" fill="#93C5FD"/>
+      <!-- Smooth f*f autoconvolution envelope + dashed C1 bound -->
+      <path d="M412 159 Q432 130, 450 124 Q468 130, 488 159" fill="none" stroke="#0D9488" stroke-width="2.0"/>
+      <line x1="411" y1="124" x2="489" y2="124" stroke="#E11D48" stroke-width="1.2" stroke-dasharray="3 2"/>
+      <text x="486" y="121.5" text-anchor="end" font-size="7.8" font-weight="800" fill="#BE123C">C₁</text>
+    """
 
-    # Crisp mini rank-decomposition badge above A x B = C
-    mm_elems.append('<rect x="515" y="23" width="89" height="20" rx="10" fill="#EDE9FE"/>')
-    mm_elems.append('<text x="559.5" y="36.5" text-anchor="middle" font-size="10.2" font-weight="800" fill="#5B21B6">Σ uₜ ⊗ vₜ ⊗ wₜ</text>')
-    tensor_art = "\n      ".join(mm_elems)
+    # 10) Splay Trees (Col 4, Row 1, center 576, 141): Crisp BST with curved splay rotation arrow to root
+    art_splay = """
+      <rect x="531" y="114" width="90" height="54" rx="6" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1"/>
+      <line x1="576" y1="124" x2="556" y2="140" stroke="#94A3B8" stroke-width="1.6"/>
+      <line x1="576" y1="124" x2="598" y2="140" stroke="#94A3B8" stroke-width="1.6"/>
+      <line x1="556" y1="140" x2="544" y2="157" stroke="#94A3B8" stroke-width="1.6"/>
+      <line x1="556" y1="140" x2="568" y2="157" stroke="#94A3B8" stroke-width="1.6"/>
+      <!-- Curved splay-to-root rotation arc -->
+      <path d="M542 152 Q534 128, 567 123" fill="none" stroke="#EA580C" stroke-width="1.8" stroke-dasharray="3 2"/>
+      <polygon points="564,119.5 570,123 564,126.5" fill="#EA580C"/>
+      <circle cx="576" cy="124" r="5.0" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.1"/>
+      <circle cx="556" cy="140" r="4.5" fill="#60A5FA" stroke="#FFFFFF" stroke-width="1.1"/>
+      <circle cx="598" cy="140" r="4.5" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.1"/>
+      <circle cx="544" cy="157" r="4.8" fill="#F97316" stroke="#FFFFFF" stroke-width="1.1"/>
+      <circle cx="568" cy="157" r="4.2" fill="#94A3B8" stroke="#FFFFFF" stroke-width="1.1"/>
+    """
 
-    # Block 1 (Top-Left, 648 x 205 body): 4-column visual gallery with crisp names only!
+    # Assemble all 10 cards cleanly in 2 rows x 5 cols!
+    cards = [
+        (13, 10, "3D Navier–Stokes", art_ns),
+        (139, 10, "3D Euler Blowup", art_euler),
+        (265, 10, "Circle Packing", art_cp),
+        (391, 10, "Ramsey R(5, 5)", art_ram),
+        (517, 10, "MatMul Rank", art_mm),
+        (13, 107, "Collatz 3x + 1", art_collatz),
+        (139, 107, "Erdős–Straus", art_es),
+        (265, 107, 'Cap Set F<tspan dy="2.5" font-size="8.4">3</tspan><tspan dy="-5.5" font-size="8.4">n</tspan>', art_cap),
+        (391, 107, "Autoconvolution", art_auto),
+        (517, 107, "Splay Trees", art_splay),
+    ]
+    cards_svg = []
+    for x, y, title, art in cards:
+        cards_svg.append(
+            f'<rect x="{x}" y="{y}" width="118" height="88" rx="10" fill="#FFFFFF"/>\n'
+            f'      {art}\n'
+            f'      <text x="{x + 59}" y="{y + 79}" text-anchor="middle" font-size="11.2" font-weight="800" fill="#1E293B">{title}</text>'
+        )
+
     problems_svg = f"""
     <svg width="100%" height="205" viewBox="0 0 648 205">
-      <!-- 4 spacious visual gallery frames (145px wide each, 12px gaps) -->
-      <rect x="14" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
-      {ns_art}
-      <text x="86.5" y="146" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">3D Navier–Stokes</text>
-
-      <rect x="171" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
-      {cp_art}
-      <text x="243.5" y="146" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">Circle Packing</text>
-
-      <rect x="328" y="10" width="145" height="154" rx="12" fill="#FFFFFF"/>
-      {ram_art}
-      <text x="400.5" y="146" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">Ramsey R(5, 5)</text>
-
-      <rect x="485" y="10" width="149" height="154" rx="12" fill="#FFFFFF"/>
-      {tensor_art}
-      <text x="559.5" y="146" text-anchor="middle" font-size="13.2" font-weight="800" fill="#1E293B">MatMul Rank</text>
-
-      <!-- Clean footer naming remaining 6 open problems -->
-      <text x="324" y="187" text-anchor="middle" font-size="11.2" font-weight="700" fill="#32558B">+ 6 more: 3D Euler · Collatz · Erdős–Straus · Cap Set · Autoconvolution · Splay Trees</text>
+      {"".join(cards_svg)}
     </svg>
     """
 
@@ -386,9 +411,9 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       <text x="194.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Topic #channels &amp; peer relays</text>
       <text x="194.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#15803D">Scales up cleanly ↑</text>
 
-      <!-- Q2 (Top-Right): High Division of Labor + Centralized/Dense Coupling -> Centralized Star Hub -->
+      <!-- Q2 (Top-Right): High Division of Labor + Centralized/Dense Coupling -> Hub-and-Spoke -->
       <rect x="345" y="14" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="483.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#92400E">Centralized Star Hub</text>
+      <text x="483.5" y="36" text-anchor="middle" font-size="13.8" font-weight="800" fill="#92400E">Hub-and-Spoke</text>
       <circle cx="483.5" cy="98" r="44" fill="none" stroke="#F0D09A" stroke-width="1.5" stroke-dasharray="4 3"/>
       <line x1="483.5" y1="98" x2="439" y2="74" stroke="#D6983A" stroke-width="1.9"/>
       <line x1="483.5" y1="98" x2="439" y2="122" stroke="#D6983A" stroke-width="1.9"/>
@@ -404,12 +429,12 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       {bot_svg("c-curious", 483.5, 142, 30)}
       <circle cx="483.5" cy="98" r="24" fill="#FEF3C7" stroke="#D6983A" stroke-width="2"/>
       {bot_svg("c-speaking", 483.5, 98, 44)}
-      <text x="483.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Single hub routing radial DMs</text>
+      <text x="483.5" y="166" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Central hub routing radial DMs</text>
       <text x="483.5" y="186" text-anchor="middle" font-size="11.2" font-weight="800" fill="#B45309">High notes, code bottleneck</text>
 
-      <!-- Q3 (Bottom-Left): Low Division of Labor + Sparse Coupling -> Fragmented Silos -->
+      <!-- Q3 (Bottom-Left): Low Division of Labor + Sparse Coupling -> Disconnected Clusters -->
       <rect x="56" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="194.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1F6E65">Fragmented Silos</text>
+      <text x="194.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#1F6E65">Disconnected Clusters</text>
       <circle cx="128" cy="300" r="40" fill="#E5F5F2" stroke="#4CA89A" stroke-width="1.5" stroke-dasharray="4 3"/>
       <line x1="108" y1="285" x2="148" y2="285" stroke="#4CA89A" stroke-width="1.9"/>
       <line x1="108" y1="285" x2="128" y2="318" stroke="#4CA89A" stroke-width="1.9"/>
@@ -418,17 +443,17 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       {bot_svg("b-focused", 148, 285, 34)}
       {bot_svg("b-curious", 128, 318, 34)}
       <circle cx="216" cy="276" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 216, 276, 32)}
+      {bot_svg("b-squinting", 216, 276, 32, 0.65)}
       <circle cx="272" cy="284" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 272, 284, 32)}
+      {bot_svg("b-squinting", 272, 284, 32, 0.65)}
       <circle cx="236" cy="326" r="20" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 236, 326, 32)}
-      <text x="194.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Disconnected islands, 0 #channels</text>
+      {bot_svg("b-squinting", 236, 326, 32, 0.65)}
+      <text x="194.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Local groups, no global #channels</text>
       <text x="194.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#475569">Output plateaus past N = 64</text>
 
-      <!-- Q4 (Bottom-Right): Low Division of Labor + Dense Coupling -> Unstructured Chatter Mesh -->
+      <!-- Q4 (Bottom-Right): Low Division of Labor + Dense Coupling -> Unstructured Mesh -->
       <rect x="345" y="218" width="277" height="192" rx="12" fill="#FFFFFF"/>
-      <text x="483.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#991B1B">Chatter Mesh</text>
+      <text x="483.5" y="240" text-anchor="middle" font-size="13.8" font-weight="800" fill="#991B1B">Unstructured Mesh</text>
       <line x1="406" y1="274" x2="561" y2="328" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
       <line x1="406" y1="328" x2="561" y2="274" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
       <line x1="406" y1="274" x2="483.5" y2="332" stroke="#DF747B" stroke-width="1.5" opacity="0.72"/>
@@ -444,7 +469,7 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
       {bot_svg("d-confused", 406, 328, 38)}
       {bot_svg("d-worried", 483.5, 332, 38)}
       {bot_svg("d-confused", 561, 328, 38)}
-      <text x="483.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">All-to-all sync talk, no role split</text>
+      <text x="483.5" y="370" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Dense all-to-all sync, no role split</text>
       <text x="483.5" y="390" text-anchor="middle" font-size="11.2" font-weight="800" fill="#DC2626">Brooks’s Law collapse ↓</text>
     </svg>
     """
