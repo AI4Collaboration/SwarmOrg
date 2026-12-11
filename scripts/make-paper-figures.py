@@ -48,7 +48,7 @@ html, body {
   position: relative;
 }
 .f2-body {
-  padding: 13px 16px 13px 16px;
+  padding: 12px 15px 12px 15px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -61,19 +61,19 @@ html, body {
 }
 .f2-bot {
   flex-shrink: 0;
-  width: 64px;
+  width: 68px;
   text-align: center;
   padding-top: 2px;
 }
 .f2-bot img {
-  width: 62px;
-  height: 44px;
+  width: 66px;
+  height: 47px;
   display: block;
   margin: 0 auto;
 }
 .f2-id {
   font-family: "Liberation Serif", Georgia, serif;
-  font-size: 13.5px;
+  font-size: 14.8px;
   font-weight: 700;
   margin-top: 3px;
   color: #243040;
@@ -90,9 +90,9 @@ html, body {
   flex-wrap: wrap;
 }
 .f2-tag {
-  font-size: 11.8px;
+  font-size: 13px;
   font-weight: 700;
-  padding: 2px 8.5px;
+  padding: 2px 9px;
   border-radius: 999px;
   letter-spacing: 0.01em;
 }
@@ -102,37 +102,37 @@ html, body {
   border: 1px solid #EAB5BA;
 }
 .f2-tag-msg {
-  background: rgba(255,255,255,0.75);
+  background: rgba(255,255,255,0.78);
   color: #2A4D8F;
   border: 1px solid rgba(84,131,214,0.38);
 }
 .f2-tag-grn {
-  background: rgba(255,255,255,0.75);
+  background: rgba(255,255,255,0.78);
   color: #184C44;
   border: 1px solid rgba(76,168,154,0.42);
 }
 .f2-tag-pur {
-  background: rgba(255,255,255,0.75);
+  background: rgba(255,255,255,0.78);
   color: #4D3B82;
   border: 1px solid rgba(134,112,194,0.42);
 }
 .f2-time {
-  font-size: 12.2px;
+  font-size: 13.2px;
   color: #526478;
   font-style: italic;
   font-family: "Liberation Serif", Georgia, serif;
 }
 .f2-quote {
   font-family: "Liberation Serif", Georgia, "DejaVu Serif", serif;
-  font-size: 15.4px;
-  line-height: 1.36;
+  font-size: 17.6px;
+  line-height: 1.32;
   color: #1A2433;
 }
 .f2-hi-red {
   color: #A62631;
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-thickness: 2.0px;
+  text-decoration-thickness: 2.2px;
   text-underline-offset: 2.5px;
   text-decoration-color: #CF5C66;
 }
@@ -140,7 +140,7 @@ html, body {
   color: #1E468C;
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-thickness: 1.9px;
+  text-decoration-thickness: 2.1px;
   text-underline-offset: 2.5px;
   text-decoration-color: #5483D6;
 }
@@ -148,7 +148,7 @@ html, body {
   color: #145348;
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-thickness: 1.9px;
+  text-decoration-thickness: 2.1px;
   text-underline-offset: 2.5px;
   text-decoration-color: #4CA89A;
 }
@@ -156,44 +156,44 @@ html, body {
   color: #463280;
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-thickness: 1.9px;
+  text-decoration-thickness: 2.1px;
   text-underline-offset: 2.5px;
   text-decoration-color: #8670C2;
 }
 .f2-div {
   border: 0;
   border-top: 1.2px dashed rgba(100,116,139,0.28);
-  margin: 4px 0;
+  margin: 2px 0;
 }
 .f2-arrow-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-left: 24px;
-  margin: 1px 0;
+  gap: 7px;
+  padding-left: 26px;
+  margin: 0;
   font-family: "Liberation Serif", Georgia, serif;
   font-style: italic;
-  font-size: 13.2px;
+  font-size: 14.2px;
   font-weight: 700;
   color: #1F5F56;
 }
 .f2-ch-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 7px 10px;
+  gap: 7px 9px;
   padding-top: 5px;
 }
 .f2-ch {
-  font-size: 12.8px;
+  font-size: 14px;
   font-weight: 700;
-  padding: 4.5px 10px;
+  padding: 5px 8px;
   border-radius: 999px;
   color: #ffffff;
   text-align: center;
 }
 .f2-foot {
   font-family: "Liberation Serif", Georgia, serif;
-  font-size: 13.8px;
+  font-size: 14.8px;
   font-weight: 700;
   color: #3B2B6E;
   text-align: center;
@@ -672,7 +672,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
     <div style="display:flex;align-items:stretch;gap:12px;padding:12px 14px;height:100%;">
       <!-- Panel (a): 432px -->
       <div class="tile" style="width:432px;flex-shrink:0;background:#EAF1F9;">
-        <div class="tile-bar" style="background:#5483D6;font-size:15.8px;">(a) Spontaneous Division of Labor</div>
+        <div class="tile-bar" style="background:#5483D6;font-size:17px;">(a) Spontaneous Division of Labor</div>
         <div class="tile-body">
           <div class="f2-body">
             <div class="f2-entry">
@@ -702,7 +702,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
             <hr class="f2-div" />
 
             <div>
-              <div style="font-family:'Liberation Serif',Georgia,serif;font-size:13.2px;font-weight:700;color:#2A4D8F;margin-bottom:5px;">
+              <div style="font-family:'Liberation Serif',Georgia,serif;font-size:14.8px;font-weight:700;color:#2A4D8F;margin-bottom:5px;">
                 4 Self-Created #Channels <span style="font-weight:400;font-style:italic;color:#5A6B82;">(opened 0.3–8.3 min)</span>
               </div>
               <div class="f2-ch-grid">
@@ -718,7 +718,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
       <!-- Panel (b): 456px -->
       <div class="tile" style="width:456px;flex-shrink:0;background:#E3F3EF;">
-        <div class="tile-bar" style="background:#4CA89A;font-size:15.8px;">(b) Method Adoption &amp; Multi-Agent Relay</div>
+        <div class="tile-bar" style="background:#4CA89A;font-size:17px;">(b) Method Adoption &amp; Multi-Agent Relay</div>
         <div class="tile-body">
           <div class="f2-body">
             <div class="f2-entry">
@@ -766,7 +766,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
       <!-- Panel (c): 410px -->
       <div class="tile" style="width:410px;flex-shrink:0;background:#F3EFF9;">
-        <div class="tile-bar" style="background:#8670C2;font-size:15.8px;">(c) Niche Services &amp; Peer Bug Auditing</div>
+        <div class="tile-bar" style="background:#8670C2;font-size:17px;">(c) Niche Services &amp; Peer Bug Auditing</div>
         <div class="tile-body">
           <div class="f2-body">
             <div class="f2-entry">
@@ -797,7 +797,7 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
 
             <div class="f2-foot">
               Verified N = 128 Run · 202 Msgs · 347 Files · 82 Audits
-              <div style="font-weight:400;font-style:italic;font-size:12px;color:#5A6B82;margin-top:2px;">DeepSeek-V4.1-Flash · open-circle-packing · 0 errors</div>
+              <div style="font-weight:400;font-style:italic;font-size:13.2px;color:#5A6B82;margin-top:3px;">DeepSeek-V4.1-Flash · open-circle-packing · 0 errors</div>
             </div>
           </div>
         </div>
