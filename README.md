@@ -16,7 +16,7 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 - **RQ1 — Spontaneous Organizational Structure**: When `N` identical, unassigned agents share a research workspace and open messaging tools, do they self-organize into structured divisions of labor (topic `#channels`, peer-audit loops, governance documents, functional directory trees), and which recurring topologies emerge across model families?
 - **RQ2 — Population Scaling & Brooks's Law**: As population scales from `N = 1` (solo) through `N = 16, 64` to `N = 128` under fixed per-agent turn budgets (`40` turns/agent), does collective productivity and objective solution quality scale super-linearly, plateau, or collapse under communication overhead?
 - **RQ3 — Genuine Multi-Agent Relay vs. `N×` Redundancy**: Do large swarms coordinate real multi-agent solution relays and orthogonal role niches (escaping redundant duplicate search), as verified by independent zero-trust mathematical checkers?
-- **RQ4 — Causal Levers (Communication Topology & Context Budget)**: How do communication primitives (`native` full messaging vs. `no_broadcast` vs. `blackboard_only` vs. `N = 1` solo) and context window caps (`32k` vs. `64k` vs. `1M` full) causally shift emergent organizational structure and scientific output?
+- **RQ4 — Environment Ablations (Communication Topology & Context Budget)**: How do communication primitives (`native` full messaging vs. `no_broadcast` vs. `blackboard_only` vs. `N = 1` solo) and context window caps (`32k` vs. `64k` vs. `1M` full) affect observed organizational structure and scientific output?
 
 ---
 
@@ -26,10 +26,10 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 | --- | --- | --- |
 | **§1 Introduction & RQs** | Motivates unscripted large-`N` swarm organization on open research problems; introduces RQ1–RQ4 and the contrast between scalable federation and Brooks's Law collapse. | [Figure 1](figures/fig1_framework.pdf) |
 | **§2 The SwarmOrg Environment** | Ten verified open research problems; zero-role neutral prompting; persistent in-container `execd` daemon with cross-UID `/project` co-authoring; native `MessageBus` (`send_message`, `read_messages`, `list_channels`). | `swarmorg/open_research.py`, `swarmorg/execd.py`, `swarmorg/sandbox.py`, `swarmorg/comms.py` |
-| **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; causal communication & context ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
+| **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; communication & context ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
 | **§4 Case Study: Real `N = 128` Collective Discovery** | End-to-end anatomy of a live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing`: 4 spontaneous `#channels`, `R61 → R97 → R75` verified relay refinement (`n = 32: Σrᵢ = 2.939573`), and unprompted KKT theory & Heilbronn niches. | [Figure 2](figures/fig2_sample_datapoint.pdf), `figures/plot_bundle.json` |
-| **§5 Emergent Organizational Paradigms & Scaling Laws** | Maps emergent `N = 16 → 64 → 128` swarm behavior across all four model families onto Horling & Lesser (2004)'s unified paradigms — `Congregations`, `Hierarchies`, `Coalitions`, and `Teams` — plus multi-task scaling curves. | [Figure 1](figures/fig1_framework.pdf), `figures/plot_bundle.json` |
-| **§6 Causal Ablations (Communication & Context)** | Isolates the causal role of public broadcast (`no_broadcast`), peer messaging (`blackboard_only` vs. `solo`), and context window limits (`32k` / `64k` / `1M`, revealing non-monotonic chatter overload). | `scripts/run-swarmorg --suite ablations`, `figures/plot_bundle.json` |
+| **§5 Emergent Organizational Paradigms & Scaling** | Maps emergent `N = 16 → 64 → 128` intra-swarm behavior across all four model families onto Horling & Lesser (2004)'s unified paradigms — `Congregations`, `Hierarchies`, `Coalitions`, and `Teams` — plus multi-task scaling curves. | [Figure 1](figures/fig1_framework.pdf), `figures/plot_bundle.json` |
+| **§6 Environment Ablations (Communication & Context)** | Compares full messaging against `no_broadcast`, `blackboard_only`, and `solo` baselines, alongside sliding context window ablations (`32k` / `64k` / `1M`). | `scripts/run-swarmorg --suite ablations`, `figures/plot_bundle.json` |
 | **§7 Discussion & Open Questions** | Design implications for scaling autonomous scientific swarms: why channelization and peer verification prevent Brooks's Law, and when constraining communication outperforms unbounded context. | `swarmorg/analyze.py`, `swarmorg/score.py` |
 
 ---
@@ -84,7 +84,7 @@ All numbers below are extracted directly from sealed cohort archives in Hugging 
 
 ### Finding 2 — Four Divergent Emergent Organizational Paradigms at `N = 128`
 
-Under **Horling & Lesser (2004)** (*A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review*, 19(4):281–316, DOI `10.1017/S0269888905000317`), identical unassigned prompts across four frontier open-weights model families spontaneously converge to four distinct canonical multi-agent organizational paradigms — exhibiting the exact benefits and drawbacks predicted by Horling & Lesser (2004, Table 1):
+Under **Horling & Lesser (2004)** (*A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review*, 19(4):281–316, DOI `10.1017/S0269888905000317`), our pilot cohorts across four open-weights model families exhibit interaction patterns consistent with four paradigms from Horling & Lesser (2004, Table 1):
 
 Matched `navier-stokes-3d-possible` scaling trajectories (`40` turns/agent, `1M` full context, `figures/plot_bundle.json`):
 
@@ -109,7 +109,7 @@ All four emergent structures in Figure 1 and Section 5 are grounded in a **singl
 
 ### Finding 3 — Non-Monotonic Context Window Effects (`32k` vs. `64k` vs. `1M`, `N = 32`)
 
-Controlled sliding-window context ablations at `N = 32` (`navier-stokes-3d-possible`, `figures/plot_bundle.json`) reveal that longer context does not monotonically improve swarm productivity:
+Sliding-window context ablations at `N = 32` (`navier-stokes-3d-possible`, `figures/plot_bundle.json`) suggest that longer context does not uniformly increase artifact output across models:
 
 | Model | Context Cap | `/project` Files | Code Files | Audits | Total Msgs (`#Chans`) | Centralization |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
