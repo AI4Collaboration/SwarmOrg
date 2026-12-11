@@ -16,7 +16,7 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 - **RQ1 — Spontaneous Organizational Structure**: When `N` identical, unassigned agents share a research workspace and open messaging tools, do they self-organize into structured divisions of labor (topic `#channels`, peer-audit loops, governance documents, functional directory trees), and which recurring topologies emerge across model families?
 - **RQ2 — Population Scaling & Brooks's Law**: As population scales from `N = 1` (solo) through `N = 16, 64` to `N = 128` under fixed per-agent turn budgets (`40` turns/agent), does collective productivity and objective solution quality scale super-linearly, plateau, or collapse under communication overhead?
 - **RQ3 — Genuine Multi-Agent Relay vs. `N×` Redundancy**: Do large swarms coordinate real multi-agent solution relays and orthogonal role niches (escaping redundant duplicate search), as verified by independent zero-trust mathematical checkers?
-- **RQ4 — Environment Ablations (Communication Topology & Context Budget)**: How do communication primitives (`native` full messaging vs. `no_broadcast` vs. `blackboard_only` vs. `N = 1` solo) and context window caps (`32k` vs. `64k` vs. `1M` full) affect observed organizational structure and scientific output?
+- **RQ4 — Communication-Topology Ablations**: How do available communication primitives (`native` full messaging vs. `no_broadcast` vs. `blackboard_only` vs. `N = 1` solo) affect observed organizational structure and scientific output?
 
 ---
 
@@ -24,12 +24,12 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 
 | Section | Focus & Core Claims | Grounding Artifacts & Code |
 | --- | --- | --- |
-| **§1 Introduction & RQs** | Motivates unscripted large-`N` swarm organization on open research problems; introduces RQ1–RQ4 and the contrast between scalable federation and Brooks's Law collapse. | [Figure 1](figures/fig1_framework.pdf) |
+| **§1 Introduction & RQs** | Motivates unscripted large-`N` swarm organization from real scientific deployments (e.g., OpenAI's multi-group Navier–Stokes & Euler swarms); introduces RQ1–RQ4 and the intra-swarm vs. inter-swarm distinction. | [Figure 1](figures/fig1_framework.pdf) |
 | **§2 The SwarmOrg Environment** | Ten verified open research problems; zero-role neutral prompting; persistent in-container `execd` daemon with cross-UID `/project` co-authoring; native `MessageBus` (`send_message`, `read_messages`, `list_channels`). | `swarmorg/open_research.py`, `swarmorg/execd.py`, `swarmorg/sandbox.py`, `swarmorg/comms.py` |
-| **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; communication & context ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
+| **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; communication-topology ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
 | **§4 Case Study: Real `N = 128` Collective Discovery** | End-to-end anatomy of a live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing`: 4 spontaneous `#channels`, `R61 → R97 → R75` verified relay refinement (`n = 32: Σrᵢ = 2.939573`), and unprompted KKT theory & Heilbronn niches. | [Figure 2](figures/fig2_sample_datapoint.pdf), `figures/plot_bundle.json` |
 | **§5 Emergent Organizational Paradigms & Scaling** | Maps emergent `N = 16 → 64 → 128` intra-swarm behavior across all four model families onto Horling & Lesser (2004)'s unified paradigms — `Congregations`, `Hierarchies`, `Coalitions`, and `Teams` — plus multi-task scaling curves. | [Figure 1](figures/fig1_framework.pdf), `figures/plot_bundle.json` |
-| **§6 Environment Ablations (Communication & Context)** | Compares full messaging against `no_broadcast`, `blackboard_only`, and `solo` baselines, alongside sliding context window ablations (`32k` / `64k` / `1M`). | `scripts/run-swarmorg --suite ablations`, `figures/plot_bundle.json` |
+| **§6 Communication-Topology Ablations & Inter-Swarm Design** | Compares full messaging against `no_broadcast`, `blackboard_only`, and `solo` baselines (`TBD`), and outlines planned iso-compute inter-swarm experiments (`TBD`). | `scripts/run-swarmorg --suite ablations` |
 | **§7 Discussion & Open Questions** | Design implications for scaling autonomous scientific swarms: why channelization and peer verification prevent Brooks's Law, and when constraining communication outperforms unbounded context. | `swarmorg/analyze.py`, `swarmorg/score.py` |
 
 ---
@@ -44,7 +44,7 @@ All study parameters live declaratively in `configs/env.*.json` (`turbo`, `auror
 | --- | --- |
 | **Populations (`N`)** | Main scaling sweep: `N ∈ {16, 64, 128}`; clean single-agent baseline: `N = 1` (no messaging tools). Pilot scaling curves also include `N = 32`. |
 | **Experiment Suites (`--suite`)** | `main` (10 tasks × `{16, 64, 128}` = 30 cohorts/model) · `solo` (10 tasks × `{1}` = 10/model) · `ablations` (`no_broadcast` + `blackboard_only` × 3 flagship tasks × `{64, 128}` = 12/model) · `all` (52 cohorts/model; 208 cohorts for the 4-model lineup). |
-| **Fixed Per-Agent Budget** | `40` response turns/agent · full `1M` context window (`max_context_tokens = 0`; optional sliding-window ablation at `32k` / `64k`) · `32,768` max output tokens · `medium` reasoning effort · `3,600s` safety wall-clock ceiling. |
+| **Fixed Per-Agent Budget** | `40` response turns/agent · full `1M` context window (`32,768` max output tokens) · `medium` reasoning effort · `3,600s` safety wall-clock ceiling. |
 | **Open-Weights Model Lineup** | `DeepSeek-V4.1-Flash` (`deepseek/deepseek-v4.1-flash-1017`) · `Kimi-K3.1-Pro` (`moonshotai/kimi-k3.1-pro`) · `GLM-5.3-Flash` (`z-ai/glm-5.3-flash`) · `Nemotron-3-Ultra` (`nvidia/nemotron-3-ultra-550b-a55b`). Also runs out of the box with **any OpenAI-compatible API** (`--base-url`, `--model`). |
 | **Shared Lab & Isolation** | Single Docker container per cohort (`swarmorg-sci:latest`: `gcc/g++`, `numpy`, `scipy`, `sympy`, `networkx`, `mpmath`, `matplotlib`, `pulp`, `z3`, `pysat`) driven by persistent `execd` (`0.4s` startup at `N = 128`). Private `/workspace` (`128 MB` tmpfs, per-agent mount namespace, `/proc` `hidepid=2`, per-command `2 GB` `RLIMIT_AS` & `128` `RLIMIT_NPROC`) + shared `/var/tmp/exports/project` (`1 GB` non-sticky `0o0777` tmpfs allowing true cross-UID peer co-authoring under Linux `fs.protected_regular=2`). |
 | **Communication Fabric** | Host-side `O(1)` `MessageBus` (`swarmorg/comms.py`): `send_message(to, body, subject?)` supporting `'all'`, direct peer IDs (`Research02`, `R02`), and spontaneous self-named `'#channel'` topics; `read_messages(...)` with exact per-message read receipts and `24,000`-char pagination (`0%` truncation); `list_channels()` with live unread counts; passive unread badges on bash results. |
@@ -107,22 +107,7 @@ All four emergent structures in Figure 1 and Section 5 are grounded in a **singl
 - **Teams (Sec. 5, Fig. 4)**: Flat cooperative pools with arbitrary peer-to-peer interactions — *"the drawback to this tighter coupling is increased communication."*
 - **Emergent generative paradigm & social pathologies (Sec. 12.4–12.5)**: Horling & Lesser explicitly contrast *scripted* and *controlled* designs against *emergent* self-directed organization, and define *social pathologies* when adaptation fails at scale.
 
-### Finding 3 — Non-Monotonic Context Window Effects (`32k` vs. `64k` vs. `1M`, `N = 32`)
-
-Sliding-window context ablations at `N = 32` (`navier-stokes-3d-possible`, `figures/plot_bundle.json`) suggest that longer context does not uniformly increase artifact output across models:
-
-| Model | Context Cap | `/project` Files | Code Files | Audits | Total Msgs (`#Chans`) | Centralization |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `GLM-5.3-Flash` | `32k` | `78` | `13` | `12` | `189` (`1`) | `0.456` |
-| `GLM-5.3-Flash` | `64k` | `186` | `55` | `34` | `335` (`4`) | `0.467` |
-| `GLM-5.3-Flash` | `1M` (Full) | `181` | **`70`** | **`57`** | `184` (`1`) | `0.456` |
-| `Nemotron-3-Ultra` | `32k` | **`225`** | `39` | **`52`** | `168` (`2`) | `0.271` |
-| `Nemotron-3-Ultra` | `64k` | `218` | **`47`** | `19` | `372` (`3`) | `0.368` |
-| `Nemotron-3-Ultra` | `1M` (Full) | `126` | `21` | `4` | `206` (`3`) | `0.226` |
-
-While `GLM-5.3-Flash` loses `57%` of output when compressed to `32k`, `Nemotron-3-Ultra` produces **`1.79×` more files and `13×` more audits** at `32k` than at `1M` — indicating that unbounded retention of noisy peer chatter can actively amplify bureaucratic paralysis.
-
-### Finding 4 — Multi-Task Cross-Scale Summary (`101` Sealed `v2-turbo` Cohorts)
+### Finding 3 — Multi-Task Cross-Scale Summary (`101` Sealed `v2-turbo` Cohorts)
 
 Aggregated across the 10-problem `v2-turbo` archive (`ai4collaboration/swarmorg-rollout/swarmorg/v2-analysis/`, `N = 1` solo baselines + `N = 16, 64, 128` swarms):
 
