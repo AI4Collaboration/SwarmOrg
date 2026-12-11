@@ -43,27 +43,6 @@ html, body {
   text-align: center;
   flex-shrink: 0;
 }
-.tile-bar-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 14px;
-  color: #ffffff;
-  font-family: "Liberation Serif", Georgia, "DejaVu Serif", serif;
-  font-size: 14.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  flex-shrink: 0;
-}
-.tile-pill {
-  background: rgba(255,255,255,0.22);
-  border: 1px solid rgba(255,255,255,0.45);
-  color: #ffffff;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-}
 .tile-body {
   flex: 1;
   position: relative;
@@ -380,108 +359,109 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     </svg>
     """
 
-    # Block 3 (Right, 638 x 463 body): Literature-Grounded 2x2 Structural Taxonomy (borderless on #F3EFF9!)
-    # Y-axis: Modularity (Newman 2006; Mintzberg 1980)
-    # X-axis: Connectivity / Centralization (Leavitt 1951; Freeman 1979)
-    # Quadrants: Federation (Horling & Lesser 2004), Wheel / Hierarchy (Leavitt 1951; Horling & Lesser 2004),
-    #            Fragmented Network (Wasserman & Faust 1994; Borgatti 2006), All-Channel Network (Bavelas 1950; Leavitt 1951)
+    # Block 3 (Right, 638 x 463 body): Single Unified MAS Organizational Taxonomy — Horling & Lesser (2004)
+    # Four canonical paradigms verbatim from Horling & Lesser (2004), Knowledge Engineering Review 19(4):281-316:
+    #   Congregations (Sec. 6), Hierarchies (Sec. 2), Coalitions (Sec. 4), Teams (Sec. 5)
     emergent_svg = f"""
     <svg width="100%" height="463" viewBox="0 0 638 463">
-      <!-- Vertical Axis: Modularity (Newman, 2006; Mintzberg, 1980) -->
-      <line x1="42" y1="406" x2="42" y2="30" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
-      <polygon points="36.5,34 47.5,34 42,22" fill="#6E5CA8"/>
-      <text x="19" y="216" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#463578" transform="rotate(-90 19 216)">Modularity</text>
-      <text x="42" y="16" text-anchor="middle" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">High</text>
-      <text x="42" y="422" text-anchor="middle" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">Low</text>
+      <!-- Single-theory header attribution inside taxonomy canvas -->
+      <text x="340" y="16" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#5A4A8A">Multi-Agent Organizational Paradigms (Horling &amp; Lesser, 2004)</text>
 
-      <!-- Horizontal Axis: Connectivity / Centralization (Leavitt, 1951; Freeman, 1979) -->
-      <line x1="60" y1="424" x2="612" y2="424" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
+      <!-- Vertical Axis: Structural Persistence & Scope (Ad-hoc / Flat -> Persistent Structure) -->
+      <line x1="38" y1="406" x2="38" y2="44" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
+      <polygon points="32.5,48 43.5,48 38,36" fill="#6E5CA8"/>
+      <text x="17" y="225" text-anchor="middle" font-family={SERIF!r} font-size="12.6" font-weight="700" fill="#463578" transform="rotate(-90 17 225)">Structural Persistence</text>
+      <text x="38" y="30" text-anchor="middle" font-family={SERIF!r} font-size="10.0" font-weight="700" fill="#6E5CA8">Long-lived</text>
+      <text x="38" y="423" text-anchor="middle" font-family={SERIF!r} font-size="10.0" font-weight="700" fill="#6E5CA8">Transient</text>
+
+      <!-- Horizontal Axis: Interaction Coupling (Local / Decentralized -> Global / Centralized) -->
+      <line x1="70" y1="424" x2="612" y2="424" stroke="#6E5CA8" stroke-width="2.1" stroke-linecap="round"/>
       <polygon points="608,418.5 608,429.5 620,424" fill="#6E5CA8"/>
-      <text x="64" y="446" font-family={SERIF!r} font-size="10.4" font-weight="700" fill="#6E5CA8">Sparse / Distributed</text>
-      <text x="340" y="446" text-anchor="middle" font-family={SERIF!r} font-size="12.8" font-weight="700" fill="#463578">Connectivity &amp; Centralization</text>
-      <text x="614" y="446" text-anchor="end" font-family={SERIF!r} font-size="10.4" font-weight="700" fill="#6E5CA8">Dense / Centralized</text>
+      <text x="72" y="446" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">Local / Decentralized</text>
+      <text x="340" y="446" text-anchor="middle" font-family={SERIF!r} font-size="12.6" font-weight="700" fill="#463578">Coordination Coupling</text>
+      <text x="614" y="446" text-anchor="end" font-family={SERIF!r} font-size="10.2" font-weight="700" fill="#6E5CA8">Global / Centralized</text>
 
-      <!-- Clean 2x2 hairline coordinate crosshairs (NO nested white boxes!) -->
-      <line x1="340" y1="18" x2="340" y2="408" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
-      <line x1="60" y1="214" x2="620" y2="214" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <!-- Clean 2x2 hairline coordinate crosshairs -->
+      <line x1="340" y1="28" x2="340" y2="410" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
+      <line x1="60" y1="220" x2="620" y2="220" stroke="#CFC4E9" stroke-width="1.4" stroke-dasharray="5 4"/>
 
-      <!-- Q1 (Top-Left): Federation (Horling & Lesser, 2004) -->
-      <text x="198" y="34" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#2A4D8F">Federation</text>
-      <text x="198" y="50" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#5A6B82">(Horling &amp; Lesser, 2004)</text>
-      <rect x="78" y="62" width="106" height="94" rx="12" fill="#E3ECF9" stroke="#ADC5E8" stroke-width="1.1"/>
-      <rect x="212" y="62" width="106" height="94" rx="12" fill="#DDF0EC" stroke="#A0D4CA" stroke-width="1.1"/>
-      <line x1="184" y1="109" x2="212" y2="109" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="4 3"/>
-      <text x="131" y="77" text-anchor="middle" font-size="9.6" font-weight="700" fill="#2A4D8F">#solvers</text>
-      <text x="265" y="77" text-anchor="middle" font-size="9.6" font-weight="700" fill="#23685F">#verify</text>
-      {bot_svg("a-focused", 108, 108, 38)}
-      {bot_svg("a-relieved", 154, 108, 38)}
-      {bot_svg("a-curious", 131, 136, 38)}
-      {bot_svg("b-curious", 242, 108, 38)}
-      {bot_svg("b-relieved", 288, 108, 38)}
-      {bot_svg("b-focused", 265, 136, 38)}
-      <text x="198" y="177" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Semi-autonomous #channel teams</text>
-      <text x="198" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="#257456">Scales up at N = 128 ↑</text>
+      <!-- Q1 (Top-Left): Congregations (Sec. 6, Fig. 5) -->
+      <text x="198" y="48" text-anchor="middle" font-family={SERIF!r} font-size="15.2" font-weight="700" fill="#2A4D8F">Congregations</text>
+      <text x="198" y="63" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" fill="#5A6B82">Long-lived, label-tagged specialty groups</text>
+      <rect x="78" y="73" width="106" height="90" rx="12" fill="#E3ECF9" stroke="#ADC5E8" stroke-width="1.1"/>
+      <rect x="212" y="73" width="106" height="90" rx="12" fill="#DDF0EC" stroke="#A0D4CA" stroke-width="1.1"/>
+      <line x1="184" y1="118" x2="212" y2="118" stroke="#5483D6" stroke-width="2.1" stroke-dasharray="4 3"/>
+      <text x="131" y="88" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2A4D8F">#solvers</text>
+      <text x="265" y="88" text-anchor="middle" font-size="9.5" font-weight="700" fill="#23685F">#verify</text>
+      {bot_svg("a-focused", 108, 117, 36)}
+      {bot_svg("a-relieved", 154, 117, 36)}
+      {bot_svg("a-curious", 131, 144, 36)}
+      {bot_svg("b-curious", 242, 117, 36)}
+      {bot_svg("b-relieved", 288, 117, 36)}
+      {bot_svg("b-focused", 265, 144, 36)}
+      <text x="198" y="183" text-anchor="middle" font-size="10.6" font-weight="600" fill="#465568">Cuts search &amp; cross-group overhead</text>
+      <text x="198" y="201" text-anchor="middle" font-size="10.8" font-weight="700" fill="#257456">Scales cleanly at N = 128 ↑</text>
 
-      <!-- Q2 (Top-Right): Wheel / Hierarchy (Leavitt, 1951; Horling & Lesser, 2004) -->
-      <text x="480" y="34" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#8C581A">Wheel / Hierarchy</text>
-      <text x="480" y="50" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#6E6356">(Leavitt, 1951; Horling &amp; Lesser, 2004)</text>
-      <circle cx="480" cy="109" r="44" fill="none" stroke="#DFC08B" stroke-width="1.4" stroke-dasharray="4 3"/>
-      <line x1="480" y1="109" x2="436" y2="85" stroke="#C98A3A" stroke-width="1.8"/>
-      <line x1="480" y1="109" x2="436" y2="133" stroke="#C98A3A" stroke-width="1.8"/>
-      <line x1="480" y1="109" x2="524" y2="85" stroke="#C98A3A" stroke-width="1.8"/>
-      <line x1="480" y1="109" x2="524" y2="133" stroke="#C98A3A" stroke-width="1.8"/>
-      <line x1="480" y1="109" x2="480" y2="65" stroke="#C98A3A" stroke-width="1.8"/>
-      <line x1="480" y1="109" x2="480" y2="153" stroke="#C98A3A" stroke-width="1.8"/>
-      {bot_svg("c-curious", 436, 85, 30)}
-      {bot_svg("c-curious", 436, 133, 30)}
-      {bot_svg("c-curious", 524, 85, 30)}
-      {bot_svg("c-curious", 524, 133, 30)}
-      {bot_svg("c-curious", 480, 65, 30)}
-      {bot_svg("c-curious", 480, 153, 30)}
-      <circle cx="480" cy="109" r="23" fill="#FBEED3" stroke="#C98A3A" stroke-width="1.8"/>
-      {bot_svg("c-speaking", 480, 109, 42)}
-      <text x="480" y="177" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Single hub routing radial DMs</text>
-      <text x="480" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="#A1621B">High alignment, code bottleneck</text>
+      <!-- Q2 (Top-Right): Hierarchies (Sec. 2, Fig. 1) -->
+      <text x="480" y="48" text-anchor="middle" font-family={SERIF!r} font-size="15.2" font-weight="700" fill="#8C581A">Hierarchies</text>
+      <text x="480" y="63" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" fill="#6E6356">Apex coordinator · data up, direction down</text>
+      <circle cx="480" cy="118" r="42" fill="none" stroke="#DFC08B" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <line x1="480" y1="118" x2="438" y2="95" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="118" x2="438" y2="141" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="118" x2="522" y2="95" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="118" x2="522" y2="141" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="118" x2="480" y2="76" stroke="#C98A3A" stroke-width="1.8"/>
+      <line x1="480" y1="118" x2="480" y2="160" stroke="#C98A3A" stroke-width="1.8"/>
+      {bot_svg("c-curious", 438, 95, 29)}
+      {bot_svg("c-curious", 438, 141, 29)}
+      {bot_svg("c-curious", 522, 95, 29)}
+      {bot_svg("c-curious", 522, 141, 29)}
+      {bot_svg("c-curious", 480, 76, 29)}
+      {bot_svg("c-curious", 480, 160, 29)}
+      <circle cx="480" cy="118" r="22" fill="#FBEED3" stroke="#C98A3A" stroke-width="1.8"/>
+      {bot_svg("c-speaking", 480, 118, 40)}
+      <text x="480" y="183" text-anchor="middle" font-size="10.6" font-weight="600" fill="#465568">Single central hub routing DMs</text>
+      <text x="480" y="201" text-anchor="middle" font-size="10.8" font-weight="700" fill="#A1621B">Apex bottleneck &amp; low code</text>
 
-      <!-- Q3 (Bottom-Left): Fragmented Network (Wasserman & Faust, 1994; Borgatti, 2006) -->
-      <text x="198" y="238" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#23685F">Fragmented Network</text>
-      <text x="198" y="254" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#5A6B82">(Wasserman &amp; Faust, 1994; Borgatti, 2006)</text>
-      <circle cx="132" cy="312" r="39" fill="#DDF0EC" stroke="#5CA89C" stroke-width="1.4" stroke-dasharray="4 3"/>
-      <line x1="112" y1="297" x2="152" y2="297" stroke="#489F92" stroke-width="1.8"/>
-      <line x1="112" y1="297" x2="132" y2="330" stroke="#489F92" stroke-width="1.8"/>
-      <line x1="152" y1="297" x2="132" y2="330" stroke="#489F92" stroke-width="1.8"/>
-      {bot_svg("b-focused", 112, 297, 34)}
-      {bot_svg("b-focused", 152, 297, 34)}
-      {bot_svg("b-curious", 132, 330, 34)}
-      <circle cx="218" cy="288" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 218, 288, 31, 0.65)}
-      <circle cx="272" cy="296" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 272, 296, 31, 0.65)}
-      <circle cx="238" cy="336" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 238, 336, 31, 0.65)}
-      <text x="198" y="381" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Disconnected components (low LCC)</text>
-      <text x="198" y="399" text-anchor="middle" font-size="11" font-weight="700" fill="#465568">Output plateaus past N = 64</text>
+      <!-- Q3 (Bottom-Left): Coalitions (Sec. 4, Fig. 3) -->
+      <text x="198" y="244" text-anchor="middle" font-family={SERIF!r} font-size="15.2" font-weight="700" fill="#23685F">Coalitions</text>
+      <text x="198" y="259" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" fill="#5A6B82">Short-lived local subsets · no global links</text>
+      <circle cx="132" cy="316" r="38" fill="#DDF0EC" stroke="#5CA89C" stroke-width="1.4" stroke-dasharray="4 3"/>
+      <line x1="112" y1="302" x2="152" y2="302" stroke="#489F92" stroke-width="1.8"/>
+      <line x1="112" y1="302" x2="132" y2="333" stroke="#489F92" stroke-width="1.8"/>
+      <line x1="152" y1="302" x2="132" y2="333" stroke="#489F92" stroke-width="1.8"/>
+      {bot_svg("b-focused", 112, 302, 33)}
+      {bot_svg("b-focused", 152, 302, 33)}
+      {bot_svg("b-curious", 132, 333, 33)}
+      <circle cx="218" cy="292" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 218, 292, 30, 0.65)}
+      <circle cx="272" cy="300" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 272, 300, 30, 0.65)}
+      <circle cx="238" cy="338" r="19" fill="#EAE4F5" stroke="#BEB3D8" stroke-width="1.1" stroke-dasharray="3 3"/>
+      {bot_svg("b-squinting", 238, 338, 30, 0.65)}
+      <text x="198" y="383" text-anchor="middle" font-size="10.6" font-weight="600" fill="#465568">Isolated subgroups, 0 #channels</text>
+      <text x="198" y="401" text-anchor="middle" font-size="10.8" font-weight="700" fill="#465568">Hard to scale · plateaus past N = 64</text>
 
-      <!-- Q4 (Bottom-Right): All-Channel Network (Bavelas, 1950; Leavitt, 1951) -->
-      <text x="480" y="238" text-anchor="middle" font-family={SERIF!r} font-size="15" font-weight="700" fill="#A13D45">All-Channel Network</text>
-      <text x="480" y="254" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#6E5A5E">(Bavelas, 1950; Leavitt, 1951)</text>
-      <line x1="406" y1="286" x2="554" y2="338" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="338" x2="554" y2="286" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="286" x2="480" y2="342" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="554" y1="286" x2="480" y2="342" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="338" x2="480" y2="282" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="554" y1="338" x2="480" y2="282" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
-      <line x1="406" y1="286" x2="554" y2="286" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
-      <line x1="406" y1="338" x2="554" y2="338" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
-      <line x1="480" y1="282" x2="480" y2="342" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
-      {bot_svg("d-worried", 406, 286, 37)}
-      {bot_svg("d-confused", 480, 282, 37)}
-      {bot_svg("d-worried", 554, 286, 37)}
-      {bot_svg("d-confused", 406, 338, 37)}
-      {bot_svg("d-worried", 480, 342, 37)}
-      {bot_svg("d-confused", 554, 338, 37)}
-      <text x="480" y="381" text-anchor="middle" font-size="10.8" font-weight="600" fill="#465568">Unstructured all-to-all sync overhead</text>
-      <text x="480" y="399" text-anchor="middle" font-size="11" font-weight="700" fill="#B53D47">Brooks’s Law collapse ↓ (Brooks, 1975)</text>
+      <!-- Q4 (Bottom-Right): Teams (Sec. 5, Fig. 4) -->
+      <text x="480" y="244" text-anchor="middle" font-family={SERIF!r} font-size="15.2" font-weight="700" fill="#A13D45">Teams</text>
+      <text x="480" y="259" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="10.2" fill="#6E5A5E">Flat cooperative pool · arbitrary peer links</text>
+      <line x1="406" y1="290" x2="554" y2="340" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="340" x2="554" y2="290" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="290" x2="480" y2="344" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="554" y1="290" x2="480" y2="344" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="340" x2="480" y2="286" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="554" y1="340" x2="480" y2="286" stroke="#CF656D" stroke-width="1.5" opacity="0.72"/>
+      <line x1="406" y1="290" x2="554" y2="290" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      <line x1="406" y1="340" x2="554" y2="340" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      <line x1="480" y1="286" x2="480" y2="344" stroke="#CF656D" stroke-width="1.4" opacity="0.65"/>
+      {bot_svg("d-worried", 406, 290, 36)}
+      {bot_svg("d-confused", 480, 286, 36)}
+      {bot_svg("d-worried", 554, 290, 36)}
+      {bot_svg("d-confused", 406, 340, 36)}
+      {bot_svg("d-worried", 480, 344, 36)}
+      {bot_svg("d-confused", 554, 340, 36)}
+      <text x="480" y="383" text-anchor="middle" font-size="10.6" font-weight="600" fill="#465568">Tight global coupling raises comm cost</text>
+      <text x="480" y="401" text-anchor="middle" font-size="10.8" font-weight="700" fill="#B53D47">Communication overload at large N ↓</text>
     </svg>
     """
 
@@ -517,7 +497,7 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
 
       <!-- Right Column (638px): Literature-Grounded 2x2 Structural Taxonomy -->
       <div class="tile" style="width:638px;flex-shrink:0;background:#F3EFF9;height:496px;">
-        <div class="tile-bar" style="background:#8670C2;">Emergent Structure Taxonomy</div>
+        <div class="tile-bar" style="background:#8670C2;">Emergent Organizational Paradigms</div>
         <div class="tile-body">{emergent_svg}</div>
       </div>
     </div>
@@ -760,266 +740,6 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
     return W, H, _html_doc(W, H, body)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 3: Borderless Editorial Field Guide of 4 Emergent Topologies at N = 128
-# Synced verbatim with Figure 1's literature-grounded taxonomy
-# Canvas: 1350 x 750 px  (ICML 6.75 x 3.75 in)
-# ══════════════════════════════════════════════════════════════════════════════
-def build_fig3_html() -> tuple[int, int, str]:
-    W, H = 1350, 750
-    SERIF = '"Liberation Serif", Georgia, "DejaVu Serif", serif'
-
-    # Mode (a): Federation (Horling & Lesser, 2004) — DeepSeek-V4.1-Flash, N = 128
-    mode_a_svg = f"""
-    <svg width="100%" height="314" viewBox="0 0 652 314">
-      <!-- Speech line directly on pastel blue -->
-      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#2A4D8F">“Split cleanly into 5 specialized #channels”</text>
-
-      <!-- Subtle dashed cross-channel relay bridges -->
-      <line x1="168" y1="98" x2="294" y2="98" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
-      <line x1="168" y1="226" x2="294" y2="226" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
-      <line x1="112" y1="146" x2="112" y2="178" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
-      <line x1="354" y1="146" x2="354" y2="178" stroke="#5483D6" stroke-width="2.2" stroke-dasharray="5 4"/>
-
-      <!-- 4 translucent sub-team clusters (no stark white cards!) -->
-      <rect x="20" y="38" width="188" height="110" rx="14" fill="#DCE8F8" stroke="#ADC5E8" stroke-width="1.1"/>
-      <rect x="30" y="46" width="76" height="20" rx="10" fill="#5483D6"/>
-      <text x="68" y="60" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#theory</text>
-      {bot_svg("a-curious", 66, 108, 60)}
-      {bot_svg("a-focused", 122, 108, 58)}
-      {bot_svg("a-relieved", 174, 106, 52)}
-
-      <rect x="256" y="38" width="188" height="110" rx="14" fill="#DCE8F8" stroke="#ADC5E8" stroke-width="1.1"/>
-      <rect x="266" y="46" width="86" height="20" rx="10" fill="#5483D6"/>
-      <text x="309" y="60" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#numerics</text>
-      {bot_svg("a-speaking", 304, 108, 60)}
-      {bot_svg("b-focused", 360, 108, 58)}
-      {bot_svg("a-curious", 410, 106, 52)}
-
-      <rect x="20" y="176" width="188" height="110" rx="14" fill="#DDF0EC" stroke="#9FD2C8" stroke-width="1.1"/>
-      <rect x="30" y="184" width="84" height="20" rx="10" fill="#4CA89A"/>
-      <text x="72" y="198" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#auditing</text>
-      {bot_svg("b-squinting", 68, 246, 60)}
-      {bot_svg("a-attentive", 128, 246, 58)}
-      <circle cx="180" cy="242" r="14" fill="#EAF7F4" stroke="#368A7B" stroke-width="1.6"/>
-      <path d="M174 242 L178 246 L187 237" fill="none" stroke="#23685F" stroke-width="2.4" stroke-linecap="round"/>
-
-      <rect x="256" y="176" width="188" height="110" rx="14" fill="#E8E1F6" stroke="#C2B4E3" stroke-width="1.1"/>
-      <rect x="266" y="184" width="88" height="20" rx="10" fill="#8670C2"/>
-      <text x="310" y="198" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">#synthesis</text>
-      {bot_svg("a-relieved", 312, 246, 60)}
-      {bot_svg("b-curious", 382, 246, 58)}
-
-      <!-- Clean vertical editorial rule + right metrics ledger -->
-      <line x1="458" y1="20" x2="458" y2="294" stroke="#C7D8EE" stroke-width="1.3" stroke-dasharray="4 4"/>
-      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#2A4D8F">/project Output</text>
-      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#1E3A5F">693 files</text>
-      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#257456">3.15× output vs N = 64 ↑</text>
-
-      <line x1="474" y1="110" x2="636" y2="110" stroke="#CBDCEB" stroke-width="1"/>
-      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
-      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#2A4D8F">297</text>
-      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Peer audits</text>
-      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">133 ✓</text>
-      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Gov / Synth docs</text>
-      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#524088">13 / 10</text>
-      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Topic #channels</text>
-      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#2A4D8F">5</text>
-
-      <line x1="474" y1="234" x2="636" y2="234" stroke="#CBDCEB" stroke-width="1"/>
-      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#23685F">Centralization = 0.12 ↓</text>
-      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.8" fill="#5A6B82">(Horling &amp; Lesser, 2004)</text>
-    </svg>
-    """
-
-    # Mode (b): Wheel / Hierarchy (Leavitt, 1951; Horling & Lesser, 2004) — Kimi-K3.1-Pro, N = 128
-    hub_cx, hub_cy = 234, 166
-    spokes, sats = [], []
-    for idx, deg in enumerate([0, 45, 90, 135, 180, 225, 270, 315]):
-        rad = math.radians(deg)
-        sx = hub_cx + 132 * math.cos(rad)
-        sy = hub_cy + 98 * math.sin(rad)
-        spokes.append(f'<line x1="{hub_cx}" y1="{hub_cy}" x2="{sx:.1f}" y2="{sy:.1f}" stroke="#C98A3A" stroke-width="2.2" opacity="0.72"/>')
-        sats.append(bot_svg("c-attentive" if idx % 2 == 0 else "c-curious", sx, sy, 52))
-
-    mode_b_svg = f"""
-    <svg width="100%" height="314" viewBox="0 0 652 314">
-      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#8C581A">“Send your notes directly to me”</text>
-      <ellipse cx="{hub_cx}" cy="{hub_cy}" rx="132" ry="98" fill="none" stroke="#E5C896" stroke-width="1.4" stroke-dasharray="6 4"/>
-      {''.join(spokes)}
-      {''.join(sats)}
-
-      <circle cx="{hub_cx}" cy="{hub_cy}" r="48" fill="#FBEED3" stroke="#C98A3A" stroke-width="2.2"/>
-      {bot_svg("c-speaking", hub_cx, hub_cy + 1, 80)}
-      <rect x="{hub_cx - 48}" y="{hub_cy + 34}" width="96" height="20" rx="10" fill="#C98A3A"/>
-      <text x="{hub_cx}" y="{hub_cy + 48}" text-anchor="middle" font-size="10.4" font-weight="700" fill="#FFFFFF">Central Hub</text>
-
-      <!-- Vertical rule + right metrics ledger -->
-      <line x1="458" y1="20" x2="458" y2="294" stroke="#E7D4B4" stroke-width="1.3" stroke-dasharray="4 4"/>
-      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#8C581A">/project Output</text>
-      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#6E4412">313 docs</text>
-      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#A1621B">Rich notes, code bottleneck</text>
-
-      <line x1="474" y1="110" x2="636" y2="110" stroke="#E7D4B4" stroke-width="1"/>
-      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
-      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">1</text>
-      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Peer audits</text>
-      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">58</text>
-      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Total messages</text>
-      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">926</text>
-      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Direct msgs</text>
-      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">377 (41%)</text>
-
-      <line x1="474" y1="234" x2="636" y2="234" stroke="#E7D4B4" stroke-width="1"/>
-      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#8C581A">Centralization = 0.50 ↑</text>
-      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.6" fill="#6E6356">(Leavitt, 1951; Horling &amp; Lesser, 2004)</text>
-    </svg>
-    """
-
-    # Mode (c): Fragmented Network (Wasserman & Faust, 1994; Borgatti, 2006) — GLM-5.3-Flash, N = 64 -> 128
-    mode_c_svg = f"""
-    <svg width="100%" height="314" viewBox="0 0 652 314">
-      <!-- Left half: Cohesive N=64 regime -->
-      <rect x="44" y="16" width="136" height="22" rx="11" fill="#4CA89A"/>
-      <text x="112" y="31" text-anchor="middle" font-size="10.6" font-weight="700" fill="#FFFFFF">N = 64 Cohesive Core</text>
-      <circle cx="112" cy="146" r="78" fill="#D5ECE7" stroke="#5CA89C" stroke-width="1.4" stroke-dasharray="5 4"/>
-      <line x1="68" y1="118" x2="156" y2="118" stroke="#489F92" stroke-width="2.2"/>
-      <line x1="68" y1="118" x2="112" y2="188" stroke="#489F92" stroke-width="2.2"/>
-      <line x1="156" y1="118" x2="112" y2="188" stroke="#489F92" stroke-width="2.2"/>
-      {bot_svg("b-relieved", 68, 118, 62)}
-      {bot_svg("b-speaking", 156, 118, 62)}
-      {bot_svg("b-focused", 112, 188, 64)}
-      <text x="112" y="256" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#184C44">73% Targeted LCC</text>
-      <text x="112" y="276" text-anchor="middle" font-size="11" font-weight="600" fill="#3B6C64">5.3× output vs N = 16</text>
-
-      <!-- Capacity transition divider -->
-      <line x1="234" y1="18" x2="234" y2="292" stroke="#C98A3A" stroke-width="2.2" stroke-dasharray="6 4"/>
-      <rect x="206" y="138" width="56" height="24" rx="10" fill="#FBEED3" stroke="#C98A3A" stroke-width="1.2"/>
-      <text x="234" y="154" text-anchor="middle" font-size="10.2" font-weight="800" fill="#8C581A">N &gt; 64</text>
-
-      <!-- Right half: Fragmented N=128 components -->
-      <rect x="282" y="16" width="142" height="22" rx="11" fill="#64748B"/>
-      <text x="353" y="31" text-anchor="middle" font-size="10.6" font-weight="700" fill="#FFFFFF">N = 128 Fragmented</text>
-      <circle cx="304" cy="112" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 304, 112, 54, 0.72)}
-      <circle cx="400" cy="120" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-confused", 400, 120, 54, 0.72)}
-      <circle cx="304" cy="196" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-squinting", 304, 196, 54, 0.65)}
-      <circle cx="400" cy="200" r="34" fill="#EAF4F2" stroke="#A7C4BE" stroke-width="1.1" stroke-dasharray="3 3"/>
-      {bot_svg("b-confused", 400, 200, 54, 0.65)}
-      <text x="352" y="256" text-anchor="middle" font-family={SERIF!r} font-size="13.2" font-weight="700" fill="#465568">9% Targeted LCC ↓</text>
-      <text x="352" y="276" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" fill="#5A6B82">0 #channels formed</text>
-
-      <!-- Vertical rule + right metrics ledger -->
-      <line x1="458" y1="20" x2="458" y2="294" stroke="#BBE0D9" stroke-width="1.3" stroke-dasharray="4 4"/>
-      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#184C44">Output Plateau</text>
-      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#243040">229 = 229</text>
-      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#8C581A">1.00× flat (N = 64 → 128)</text>
-
-      <line x1="474" y1="110" x2="636" y2="110" stroke="#BBE0D9" stroke-width="1"/>
-      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Files / agent</text>
-      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#8C581A">3.58 → 1.79</text>
-      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Targeted LCC</text>
-      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">73% → 9%</text>
-      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Code files</text>
-      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#23685F">46</text>
-      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Topic #channels</text>
-      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#465568">0</text>
-
-      <line x1="474" y1="234" x2="636" y2="234" stroke="#BBE0D9" stroke-width="1"/>
-      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#465568">Per-Agent Output Halved</text>
-      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.4" fill="#5A6B82">(Wasserman &amp; Faust, 1994; Borgatti, 2006)</text>
-    </svg>
-    """
-
-    # Mode (d): All-Channel Network (Bavelas, 1950; Leavitt, 1951) — Nemotron-3-Ultra, N = 128
-    chaos_pts = [(74, 96), (176, 80), (288, 90), (394, 104), (92, 220), (206, 232), (326, 224), (404, 200), (234, 158)]
-    tangle = []
-    for i in range(len(chaos_pts)):
-        for j in range(i + 1, len(chaos_pts)):
-            if (i + j) % 2 == 0 or abs(i - j) <= 2:
-                x1, y1 = chaos_pts[i]
-                x2, y2 = chaos_pts[j]
-                col = "#CF656D" if (i * j) % 3 == 0 else "#9AA7B8"
-                tangle.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{col}" stroke-width="1.45" opacity="0.48"/>')
-
-    mode_d_svg = f"""
-    <svg width="100%" height="314" viewBox="0 0 652 314">
-      <text x="234" y="24" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.2" font-weight="700" fill="#A13D45">“1,286 reciprocal sync pairs — barely a file written”</text>
-      {''.join(tangle)}
-
-      {bot_svg("d-worried", 74, 96, 58)}
-      {bot_svg("d-confused", 176, 80, 56)}
-      {bot_svg("d-worried", 288, 90, 58)}
-      {bot_svg("d-confused", 394, 104, 54)}
-      {bot_svg("d-confused", 92, 220, 56)}
-      {bot_svg("d-worried", 206, 232, 58)}
-      {bot_svg("d-confused", 326, 224, 56)}
-      {bot_svg("d-worried", 234, 158, 64)}
-
-      <text x="64" y="160" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" font-weight="700" fill="#A13D45">“Status?”</text>
-      <text x="394" y="164" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11" font-weight="700" fill="#A13D45">“Sync #ch?”</text>
-      <text x="234" y="284" text-anchor="middle" font-size="11.2" font-weight="700" fill="#A13D45">93.1% channel meta-talk · O(N²) overhead</text>
-
-      <!-- Vertical rule + right metrics ledger -->
-      <line x1="458" y1="20" x2="458" y2="294" stroke="#EBC4C7" stroke-width="1.3" stroke-dasharray="4 4"/>
-      <text x="555" y="38" text-anchor="middle" font-family={SERIF!r} font-size="13.5" font-weight="700" fill="#A13D45">/project Output</text>
-      <text x="555" y="72" text-anchor="middle" font-family={SERIF!r} font-size="22" font-weight="700" fill="#8C262F">29 files</text>
-      <text x="555" y="92" text-anchor="middle" font-size="11.2" font-weight="700" fill="#B53D47">0.49× collapse vs N = 64 ↓</text>
-
-      <line x1="474" y1="110" x2="636" y2="110" stroke="#EBC4C7" stroke-width="1"/>
-      <text x="476" y="136" font-size="11.2" font-weight="600" fill="#465568">Files / agent</text>
-      <text x="634" y="136" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">0.23</text>
-      <text x="476" y="162" font-size="11.2" font-weight="600" fill="#465568">Sync pairs</text>
-      <text x="634" y="162" text-anchor="end" font-size="11.8" font-weight="800" fill="#A13D45">1,286</text>
-      <text x="476" y="188" font-size="11.2" font-weight="600" fill="#465568">Code / Audits</text>
-      <text x="634" y="188" text-anchor="end" font-size="11.8" font-weight="800" fill="#465568">7 / 3</text>
-      <text x="476" y="214" font-size="11.2" font-weight="600" fill="#465568">Verified quality</text>
-      <text x="634" y="214" text-anchor="end" font-size="11.8" font-weight="800" fill="#B53D47">−12% ↓</text>
-
-      <line x1="474" y1="234" x2="636" y2="234" stroke="#EBC4C7" stroke-width="1"/>
-      <text x="555" y="260" text-anchor="middle" font-family={SERIF!r} font-size="13.8" font-weight="700" fill="#A13D45">Brooks’s Law Collapse</text>
-      <text x="555" y="280" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="9.4" fill="#6E5A5E">(Bavelas, 1950; Leavitt, 1951; Brooks, 1975)</text>
-    </svg>
-    """
-
-    body = f"""
-    <div style="display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:14px;padding:12px 14px;height:100%;">
-      <div class="tile" style="background:#EAF1F9;">
-        <div class="tile-bar-row" style="background:#5483D6;">
-          <span>(a) Federation</span>
-          <span class="tile-pill">DeepSeek-V4.1-Flash · N = 128</span>
-        </div>
-        <div class="tile-body">{mode_a_svg}</div>
-      </div>
-
-      <div class="tile" style="background:#FDF5E7;">
-        <div class="tile-bar-row" style="background:#C98A3A;">
-          <span>(b) Wheel / Hierarchy</span>
-          <span class="tile-pill">Kimi-K3.1-Pro · N = 128</span>
-        </div>
-        <div class="tile-body">{mode_b_svg}</div>
-      </div>
-
-      <div class="tile" style="background:#E3F3EF;">
-        <div class="tile-bar-row" style="background:#4CA89A;">
-          <span>(c) Fragmented Network</span>
-          <span class="tile-pill">GLM-5.3-Flash · N = 64 → 128</span>
-        </div>
-        <div class="tile-body">{mode_c_svg}</div>
-      </div>
-
-      <div class="tile" style="background:#FDEEEF;">
-        <div class="tile-bar-row" style="background:#CF656D;">
-          <span>(d) All-Channel Network</span>
-          <span class="tile-pill">Nemotron-3-Ultra · N = 128</span>
-        </div>
-        <div class="tile-body">{mode_d_svg}</div>
-      </div>
-    </div>
-    """
-    return W, H, _html_doc(W, H, body)
 
 def _render_chrome(html_path: Path, png_path: Path, pdf_path: Path, width: int, height: int) -> None:
     common = [
@@ -1068,7 +788,6 @@ def main() -> None:
     specs = [
         ("fig1_framework", build_fig1_html(bundle)),
         ("fig2_sample_datapoint", build_fig2_html(bundle)),
-        ("fig3_emergent_modes", build_fig3_html()),
     ]
     for stem, (w, h, html) in specs:
         html_path = out_dir / f".{stem}.html"

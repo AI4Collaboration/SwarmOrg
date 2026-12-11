@@ -5,7 +5,7 @@
 SwarmOrg is a high-throughput benchmark, execution sandbox, and zero-trust analysis suite studying what happens when up to **128 identical, unassigned autonomous LLM agents** are placed together in one shared open-research laboratory — with **no assigned roles, no designated leader, no org chart, and no coordination script** — and tasked with making genuine mathematical and computational progress on ten open research problems.
 
 ![Figure 1: SwarmOrg Overview](figures/fig1_framework.png)
-*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — all ten open-ended research problems feed into an unassigned swarm of up to `N = 128` identical agents (`No Roles · No Leader`), taxonomized on the right along two established dimensions — `Modularity` (Newman, 2006; Mintzberg, 1980) × `Connectivity & Centralization` (Leavitt, 1951; Freeman, 1979) — into four canonical network/organizational paradigms: `Federation` (Horling & Lesser, 2004), `Wheel / Hierarchy` (Leavitt, 1951; Horling & Lesser, 2004), `Fragmented Network` (Wasserman & Faust, 1994; Borgatti, 2006), and `All-Channel Network` (Bavelas, 1950; Leavitt, 1951; subject to Brooks's Law, Brooks, 1975).*
+*Figure 1 ([PDF](figures/fig1_framework.pdf)): Overview of SwarmOrg — all ten open-ended research problems feed into an unassigned swarm of up to `N = 128` identical agents (`No roles or leader`), whose emergent structures are taxonomized under a single unified multi-agent organizational framework — Horling & Lesser (2004), `10.1017/S0269888905000317` — into four canonical paradigms: `Congregations` (Sec. 6), `Hierarchies` (Sec. 2), `Coalitions` (Sec. 4), and `Teams` (Sec. 5).*
 
 ---
 
@@ -28,7 +28,7 @@ Most multi-agent LLM systems hardcode rigid workflows (planner → coder → rev
 | **§2 The SwarmOrg Environment** | Ten verified open research problems; zero-role neutral prompting; persistent in-container `execd` daemon with cross-UID `/project` co-authoring; native `MessageBus` (`send_message`, `read_messages`, `list_channels`). | `swarmorg/open_research.py`, `swarmorg/execd.py`, `swarmorg/sandbox.py`, `swarmorg/comms.py` |
 | **§3 Experimental Settings & Zero-Trust Measurement** | Fixed `40`-turn / `1M`-context protocol across `N = 1, 16, 64, 128`; four open-weights frontier model families; causal communication & context ablations; structural graph metrics and independent mathematical verifiers. | `configs/env.*.json`, `swarmorg/matrix.py`, `swarmorg/analyze.py`, `swarmorg/score.py` |
 | **§4 Case Study: Real `N = 128` Collective Discovery** | End-to-end anatomy of a live `N = 128` `DeepSeek-V4.1-Flash` cohort on `open-circle-packing`: 4 spontaneous `#channels`, `R61 → R97 → R75` verified relay refinement (`n = 32: Σrᵢ = 2.939573`), and unprompted KKT theory & Heilbronn niches. | [Figure 2](figures/fig2_sample_datapoint.pdf), `figures/plot_bundle.json` |
-| **§5 Emergent Organizational Modes & Scaling Laws** | Taxonomy of four distinct emergent organizational regimes at `N = 128` — Decentralized Federation, Centralized Star Hub, Capacity Plateau, and Bureaucratic Collapse — plus multi-task scaling curves across `N = 1 → 128`. | [Figure 3](figures/fig3_emergent_modes.pdf), `figures/plot_bundle.json` |
+| **§5 Emergent Organizational Paradigms & Scaling Laws** | Maps emergent `N = 16 → 64 → 128` swarm behavior across all four model families onto Horling & Lesser (2004)'s unified paradigms — `Congregations`, `Hierarchies`, `Coalitions`, and `Teams` — plus multi-task scaling curves. | [Figure 1](figures/fig1_framework.pdf), `figures/plot_bundle.json` |
 | **§6 Causal Ablations (Communication & Context)** | Isolates the causal role of public broadcast (`no_broadcast`), peer messaging (`blackboard_only` vs. `solo`), and context window limits (`32k` / `64k` / `1M`, revealing non-monotonic chatter overload). | `scripts/run-swarmorg --suite ablations`, `figures/plot_bundle.json` |
 | **§7 Discussion & Open Questions** | Design implications for scaling autonomous scientific swarms: why channelization and peer verification prevent Brooks's Law, and when constraining communication outperforms unbounded context. | `swarmorg/analyze.py`, `swarmorg/score.py` |
 
@@ -82,31 +82,30 @@ All numbers below are extracted directly from sealed cohort archives in Hugging 
   - **`n = 26`**: $\sum r_i = \mathbf{2.6359830851}$ (exceeds AlphaEvolve's reported `2.63586`).
 - **Unprompted niche carving & peer error correction**: `Research05` explicitly peeled off from the crowded solver pool (*"Distinct from ~100 SLSQP pipelines"*) to produce KKT self-stress rigidity certificates and global upper bounds; `Research51` and `Research07` opened the `#heilbronn` sub-problem lane (*"To avoid 128× redundancy"*), where `Research77` independently audited and caught a `2×` triangle-area bug in `Research119`'s Heilbronn calculations.
 
-### Finding 2 — Four Divergent Emergent Organizational Modes at `N = 128`
+### Finding 2 — Four Divergent Emergent Organizational Paradigms at `N = 128`
 
-![Figure 3: Four Emergent Topologies at N=128](figures/fig3_emergent_modes.png)
-*Figure 3 ([PDF](figures/fig3_emergent_modes.pdf)): Four established emergent organizational topologies observed across identical prompts and fixed `40`-turn / `1M`-context budgets (`navier-stokes-3d-possible`, `N = 128`): (a) `Federation` (`DeepSeek-V4.1-Flash`; Horling & Lesser, 2004), (b) `Wheel / Hierarchy` (`Kimi-K3.1-Pro`; Leavitt, 1951; Horling & Lesser, 2004), (c) `Fragmented Network` (`GLM-5.3-Flash`; Wasserman & Faust, 1994; Borgatti, 2006), and (d) `All-Channel Network` with Brooks's Law collapse (`Nemotron-3-Ultra`; Bavelas, 1950; Leavitt, 1951; Brooks, 1975).*
+Under **Horling & Lesser (2004)** (*A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review*, 19(4):281–316, DOI `10.1017/S0269888905000317`), identical unassigned prompts across four frontier open-weights model families spontaneously converge to four distinct canonical multi-agent organizational paradigms — exhibiting the exact benefits and drawbacks predicted by Horling & Lesser (2004, Table 1):
 
 Matched `navier-stokes-3d-possible` scaling trajectories (`40` turns/agent, `1M` full context, `figures/plot_bundle.json`):
 
-| Model | Emergent Topology at `N = 128` | `N = 16` Files / Code / Cent | `N = 64` Files / Code / Cent | `N = 128` Files / Code / Audits | `N = 128` Msgs (`#Chans`) | `N = 128` Cent / TargLCC | Scaling Outcome (`64 → 128`) |
+| Model | Emergent Paradigm (Horling & Lesser, 2004) | `N = 16` Files / Code / Cent | `N = 64` Files / Code / Cent | `N = 128` Files / Code / Audits | `N = 128` Msgs (`#Chans`) | `N = 128` Cent / TargLCC | Observed Scaling (`64 → 128`) & Predicted Trade-Off |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **`DeepSeek-V4.1-Flash`** | **Federation** | `113` / `44` / `0.362` | `220` / `91` / `0.330` | **`693`** / **`297`** / **`133`** | `356` (**`5`** `#ch`) | **`0.123`** ↓ / `32/128` | **`3.15×`** output jump; `64` functional subdirs, `13` gov, `10` synth |
-| **`Kimi-K3.1-Pro`** | **Wheel / Hierarchy** | `32` / `0` / `0.000` | `125` / `0` / `0.215` | `313` / **`1`** / `58` | **`926`** (`377` DM, `1` `#ch`) | **`0.504`** ↑ / `75/128` | Monotonic hub centralization; rich notes (`313`), near-zero code (`1`) |
-| **`GLM-5.3-Flash`** | **Fragmented Network** | `43` / `7` / `0.295` | `229` / `35` / `0.431` | `229` / `46` / `53` | `349` (`0` `#ch`) | `0.495` / **`11/128` (9%)** | **`1.00×` flat ceiling** (`229 = 229`); targeted LCC drops `73% → 9%` |
-| **`Nemotron-3-Ultra`** | **All-Channel Network** | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent, `proj_gini = 0.934`, Brooks's Law) |
+| **`DeepSeek-V4.1-Flash`** | **Congregations** *(Sec. 6)* | `113` / `44` / `0.362` | `220` / `91` / `0.330` | **`693`** / **`297`** / **`133`** | `356` (**`5`** `#ch`) | **`0.123`** ↓ / `32/128` | **`3.15×`** output jump; label-tagged `#channels` cut interaction search overhead |
+| **`Kimi-K3.1-Pro`** | **Hierarchies** *(Sec. 2)* | `32` / `0` / `0.000` | `125` / `0` / `0.215` | `313` / **`1`** / `58` | **`926`** (`377` DM, `1` `#ch`) | **`0.504`** ↑ / `75/128` | Apex coordinator bottlenecks execution (`313` notes, `1` code file) |
+| **`GLM-5.3-Flash`** | **Coalitions** *(Sec. 4)* | `43` / `7` / `0.295` | `229` / `35` / `0.431` | `229` / `46` / `53` | `349` (`0` `#ch`) | `0.495` / **`11/128` (9%)** | **`1.00×` flat plateau** (`229 = 229`); isolated local subsets fail to integrate globally |
+| **`Nemotron-3-Ultra`** | **Teams** *(Sec. 5)* | `48` / `0` / `0.067` | `59` / `19` / `0.435` | **`29`** / `7` / `3` | `275` (`93.1%` `#ch`, **`1,286`** sync pairs) | `0.416` / `73/128` | **`0.49×` collapse** (`0.23` files/agent); tight global coupling triggers communication overload |
 
-- **Objective Brooks's Law quality drop**: In the `v2-turbo` multi-task sweep on `open-circle-packing`, `Nemotron-3-Ultra`'s independently verified solution quality drops **`-12%`** when scaling from `N = 16` (`n = 26: 2.4835`, `n = 32: 2.7992`) to `N = 64` (`n = 26: 2.1927`, `n = 32: 2.4375`).
+- **Objective quality drop under communication overload**: In the `v2-turbo` multi-task sweep on `open-circle-packing`, `Nemotron-3-Ultra`'s independently verified solution quality drops **`-12%`** when scaling from `N = 16` (`n = 26: 2.4835`, `n = 32: 2.7992`) to `N = 64` (`n = 26: 2.1927`, `n = 32: 2.4375`), directly echoing both Horling & Lesser (2004, Sec. 5.1) and Brooks's Law (Brooks, 1975).
 
-#### Theoretical Grounding of the 2×2 Organizational Taxonomy
+#### Unified Theoretical Grounding
 
-Every axis and topology in Figure 1 is grounded in established multi-agent systems, social network analysis, and organization design literature:
+All four emergent structures in Figure 1 and Section 5 are grounded in a **single unified multi-agent organizational theory** — **Horling, B., & Lesser, V. (2004)**, *A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review*, 19(4), 281–316 (`10.1017/S0269888905000317`):
 
-- **Axes**: *Modularity* — Newman (2006), PNAS `10.1073/pnas.0601602103`; Mintzberg (1980), *Management Science* `10.1287/mnsc.26.3.322`; *Connectivity & Centralization* — Freeman (1979), *Social Networks* `10.1016/0378-8733(78)90021-7`; Wasserman & Faust (1994), *Social Network Analysis* `10.1017/cbo9780511815478`.
-- **Federation**: Horling & Lesser (2004), *A Survey of Multi-Agent Organizational Paradigms*, *The Knowledge Engineering Review* 19(4):281–316 (`10.1017/S0269888905000317`).
-- **Wheel / Hierarchy**: Bavelas (1950), *J. Acoust. Soc. Am.* `10.1121/1.1906679`; Leavitt (1951), *J. Abnorm. Soc. Psychol.* `10.1037/h0057189`; Horling & Lesser (2004).
-- **Fragmented Network**: Wasserman & Faust (1994); Borgatti (2006), *Comput. Math. Organ. Theory* 12(1):21–34 (`10.1007/s10588-006-7084-x`).
-- **All-Channel Network & Brooks's Law**: Bavelas (1950); Leavitt (1951); Brooks (1975), *The Mythical Man-Month*, Addison-Wesley.
+- **Congregations (Sec. 6, Fig. 5)**: Long-lived, label-tagged specialty groups with overlapping membership (analogous to academic departments; Brooks & Durfee, 2003) that cut interaction search complexity and raise utility per cycle.
+- **Hierarchies (Sec. 2, Fig. 1)**: Tree/apex structures where data flows upward and direction flows downward — effective for decomposition, yet *"prone to bottlenecks or delays"* at the apex.
+- **Coalitions (Sec. 4, Fig. 3)**: Dynamic, short-lived local subsets without cross-coalition coordination — *"difficult to generate optimal coalition structures when there is limited time or a large population."*
+- **Teams (Sec. 5, Fig. 4)**: Flat cooperative pools with arbitrary peer-to-peer interactions — *"the drawback to this tighter coupling is increased communication."*
+- **Emergent generative paradigm & social pathologies (Sec. 12.4–12.5)**: Horling & Lesser explicitly contrast *scripted* and *controlled* designs against *emergent* self-directed organization, and define *social pathologies* when adaptation fails at scale.
 
 ### Finding 3 — Non-Monotonic Context Window Effects (`32k` vs. `64k` vs. `1M`, `N = 32`)
 
@@ -218,7 +217,7 @@ Built-in resilience guarantees:
 # Analyze any output directory or single .tar.gz archive (<1s/cohort) with zero-trust scoring
 python3.12 -m swarmorg.analyze ../swarmorg-runs --score --json-out summary.json
 
-# Re-render all three ICML figures (exact 6.75 in vector PDF + 3x retina PNG) from figures/plot_bundle.json
+# Re-render paper figures (exact 6.75 in vector PDF + 3x retina PNG) from figures/plot_bundle.json
 python3.12 scripts/make-paper-figures.py
 
 # Optional: idempotently upload sealed archives (.tar.gz + .archive.json) to a Hugging Face bucket
@@ -237,7 +236,7 @@ python3.12 scripts/check-ci
 SwarmOrg/
 ├── configs/                  # Declarative environment profiles (env.default.json, env.turbo.json, env.aurora.json)
 ├── inputs/inputs.json        # Frozen SHA-256 catalog of all 10 open research prompts & starter artifacts
-├── figures/                  # Publication figures (fig1–3 .{png,pdf}), sprite assets, and frozen plot_bundle.json
+├── figures/                  # Publication figures (fig1–2 .{png,pdf}), sprite assets, and frozen plot_bundle.json
 ├── swarmorg/
 │   ├── open_research.py      # Ten open research problems + neutral zero-role prompt builder (N=1..128 & ablations)
 │   ├── comms.py              # Host-side O(1) MessageBus (broadcast, DM, #channels, exact read receipts)
