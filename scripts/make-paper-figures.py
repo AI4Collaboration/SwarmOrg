@@ -47,6 +47,158 @@ html, body {
   flex: 1;
   position: relative;
 }
+.f2-body {
+  padding: 13px 16px 13px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+}
+.f2-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+.f2-bot {
+  flex-shrink: 0;
+  width: 64px;
+  text-align: center;
+  padding-top: 2px;
+}
+.f2-bot img {
+  width: 62px;
+  height: 44px;
+  display: block;
+  margin: 0 auto;
+}
+.f2-id {
+  font-family: "Liberation Serif", Georgia, serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  margin-top: 3px;
+  color: #243040;
+}
+.f2-content {
+  flex: 1;
+  min-width: 0;
+}
+.f2-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+  flex-wrap: wrap;
+}
+.f2-tag {
+  font-size: 11.8px;
+  font-weight: 700;
+  padding: 2px 8.5px;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+}
+.f2-tag-cot {
+  background: #FCE4E6;
+  color: #9F2630;
+  border: 1px solid #EAB5BA;
+}
+.f2-tag-msg {
+  background: rgba(255,255,255,0.75);
+  color: #2A4D8F;
+  border: 1px solid rgba(84,131,214,0.38);
+}
+.f2-tag-grn {
+  background: rgba(255,255,255,0.75);
+  color: #184C44;
+  border: 1px solid rgba(76,168,154,0.42);
+}
+.f2-tag-pur {
+  background: rgba(255,255,255,0.75);
+  color: #4D3B82;
+  border: 1px solid rgba(134,112,194,0.42);
+}
+.f2-time {
+  font-size: 12.2px;
+  color: #526478;
+  font-style: italic;
+  font-family: "Liberation Serif", Georgia, serif;
+}
+.f2-quote {
+  font-family: "Liberation Serif", Georgia, "DejaVu Serif", serif;
+  font-size: 15.4px;
+  line-height: 1.36;
+  color: #1A2433;
+}
+.f2-hi-red {
+  color: #A62631;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2.0px;
+  text-underline-offset: 2.5px;
+  text-decoration-color: #CF5C66;
+}
+.f2-hi-blue {
+  color: #1E468C;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 1.9px;
+  text-underline-offset: 2.5px;
+  text-decoration-color: #5483D6;
+}
+.f2-hi-grn {
+  color: #145348;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 1.9px;
+  text-underline-offset: 2.5px;
+  text-decoration-color: #4CA89A;
+}
+.f2-hi-pur {
+  color: #463280;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 1.9px;
+  text-underline-offset: 2.5px;
+  text-decoration-color: #8670C2;
+}
+.f2-div {
+  border: 0;
+  border-top: 1.2px dashed rgba(100,116,139,0.28);
+  margin: 4px 0;
+}
+.f2-arrow-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 24px;
+  margin: 1px 0;
+  font-family: "Liberation Serif", Georgia, serif;
+  font-style: italic;
+  font-size: 13.2px;
+  font-weight: 700;
+  color: #1F5F56;
+}
+.f2-ch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 10px;
+  padding-top: 5px;
+}
+.f2-ch {
+  font-size: 12.8px;
+  font-weight: 700;
+  padding: 4.5px 10px;
+  border-radius: 999px;
+  color: #ffffff;
+  text-align: center;
+}
+.f2-foot {
+  font-family: "Liberation Serif", Georgia, serif;
+  font-size: 13.8px;
+  font-weight: 700;
+  color: #3B2B6E;
+  text-align: center;
+  padding-top: 2px;
+}
 """
 
 
@@ -505,224 +657,150 @@ def build_fig1_html(bundle: dict) -> tuple[int, int, str]:
     return W, H, _html_doc(W, H, body)
 
 # ══════════════════════════════════════════════════════════════════════════════
-# FIGURE 2: Borderless Editorial Real Sample Data Point (N = 128)
-# Canvas: 1350 x 510 px  (ICML 6.75 x 2.55 in)
+# FIGURE 2: Verbatim CoT & Message Case Study (N = 128, DeepSeek-V4.1-Flash)
+# No circle plot — highlights real agent reasoning (CoT) and peer handoffs
+# Canvas: 1350 x 540 px  (ICML 6.75 x 2.70 in)
 # ══════════════════════════════════════════════════════════════════════════════
 def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
-    W, H = 1350, 510
-    SERIF = '"Liberation Serif", Georgia, "DejaVu Serif", serif'
+    del bundle
+    W, H = 1350, 505
 
-    circles = bundle["fig2_n32_circles"]
-    radii = [c[2] for c in circles]
-    rmin, rmax = min(radii), max(radii)
-    # Compact, tasteful verified artifact (106 x 106 px instead of dominating the panel)
-    sq_x, sq_y, sq_s = 328, 224, 106
-
-    def _disk_color(r: float) -> str:
-        t = (r - rmin) / max(1e-9, rmax - rmin)
-        if t < 0.5:
-            u = t * 2
-            c0, c1 = (116, 190, 179), (98, 152, 206)
-        else:
-            u = (t - 0.5) * 2
-            c0, c1 = (98, 152, 206), (62, 108, 178)
-        rgb = tuple(int(c0[k] + (c1[k] - c0[k]) * u) for k in range(3))
-        return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
-
-    disk_els = []
-    for x, y, r in circles:
-        cx = sq_x + x * sq_s
-        cy = sq_y + (1 - y) * sq_s
-        rr = max(1.5, r * sq_s - 0.2)
-        disk_els.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{rr:.2f}" fill="{_disk_color(r)}" fill-opacity="0.92" stroke="#243040" stroke-width="0.75"/>')
-
-    # Panel (a) (430px): Borderless spontaneous division into 4 #channels on #EAF1F9
-    panel_a_svg = f"""
-    <svg width="100%" height="446" viewBox="0 0 430 446">
-      <defs>
-        <marker id="fa2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#5483D6"/>
-        </marker>
-      </defs>
-
-      <text x="215" y="28" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="12.6" font-weight="700" fill="#2A4D8F">t = 0 min · 128 identical unassigned agents</text>
-      {bot_svg("a-curious", 72, 70, 56)}
-      {bot_svg("b-curious", 130, 70, 56)}
-      {bot_svg("c-curious", 188, 70, 56)}
-      {bot_svg("d-curious", 246, 70, 56)}
-      {bot_svg("a-curious", 304, 70, 56)}
-      {bot_svg("b-curious", 360, 70, 52, 0.70)}
-
-      <path d="M134 102 Q112 124 112 146" fill="none" stroke="#5483D6" stroke-width="2.1" marker-end="url(#fa2)"/>
-      <path d="M296 102 Q318 124 318 146" fill="none" stroke="#5483D6" stroke-width="2.1" marker-end="url(#fa2)"/>
-      <text x="215" y="130" text-anchor="middle" font-family={SERIF!r} font-size="11.8" font-weight="700" fill="#2A4D8F">0.3–8.3 min · Self-Split</text>
-
-      <line x1="215" y1="158" x2="215" y2="430" stroke="#C7D8EE" stroke-width="1.2" stroke-dasharray="4 4"/>
-      <line x1="18" y1="296" x2="412" y2="296" stroke="#C7D8EE" stroke-width="1.2" stroke-dasharray="4 4"/>
-
-      <!-- Channel 1: #circle-packing -->
-      <rect x="22" y="162" width="110" height="22" rx="11" fill="#5483D6"/>
-      <text x="77" y="177" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#circle-packing</text>
-      <text x="198" y="177" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#2A4D8F">60 msgs</text>
-      {bot_svg("a-speaking", 62, 224, 58)}
-      {bot_svg("b-focused", 116, 226, 56)}
-      {bot_svg("a-attentive", 166, 224, 52)}
-      <text x="110" y="274" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#3B4E66">“Sharing n=26, 32 seeds”</text>
-
-      <!-- Channel 2: #verification -->
-      <rect x="232" y="162" width="96" height="22" rx="11" fill="#4CA89A"/>
-      <text x="280" y="177" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#verification</text>
-      <text x="410" y="177" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#23685F">36 msgs</text>
-      {bot_svg("b-squinting", 270, 224, 58)}
-      {bot_svg("c-focused", 334, 224, 58)}
-      <circle cx="386" cy="222" r="13.5" fill="#DDF0EC" stroke="#368A7B" stroke-width="1.6"/>
-      <path d="M380 222 L384 226 L393 217" fill="none" stroke="#23685F" stroke-width="2.3" stroke-linecap="round"/>
-      <text x="320" y="274" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#23685F">“Exact rational check ✓”</text>
-
-      <!-- Channel 3: #packing -->
-      <rect x="22" y="310" width="78" height="22" rx="11" fill="#C98A3A"/>
-      <text x="61" y="325" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#packing</text>
-      <text x="198" y="325" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#8C581A">15 msgs</text>
-      {bot_svg("c-speaking", 74, 372, 58)}
-      {bot_svg("d-attentive", 146, 372, 58)}
-      <text x="110" y="422" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#7A4D18">“Sharing fast C++ code”</text>
-
-      <!-- Channel 4: #heilbronn -->
-      <rect x="232" y="310" width="84" height="22" rx="11" fill="#8670C2"/>
-      <text x="274" y="325" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">#heilbronn</text>
-      <text x="410" y="325" text-anchor="end" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#524088">8.3 min</text>
-      {bot_svg("d-curious", 280, 372, 58)}
-      {bot_svg("a-focused", 352, 372, 58)}
-      <text x="320" y="422" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.2" fill="#524088">“Taking triangle lane!”</text>
-    </svg>
-    """
-
-    # Panel (b) (454px): Multi-agent R61 -> R97 -> R75 relay front-and-center + compact verified packing
-    panel_b_svg = f"""
-    <svg width="100%" height="446" viewBox="0 0 454 446">
-      <defs>
-        <marker id="fb2-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#23685F"/>
-        </marker>
-        <marker id="fb2-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#4D79C2"/>
-        </marker>
-      </defs>
-
-      <!-- Stage 1: R61 Seed Discovery -->
-      {bot_svg("b-focused", 56, 68, 68)}
-      <text x="108" y="46" font-family={SERIF!r} font-size="14" font-weight="700" fill="#2A4D8F">1. Seed Discovery · R61</text>
-      <text x="108" y="66" font-family={SERIF!r} font-style="italic" font-size="11.8" fill="#334155">“Found a strong n = 32 seed!”</text>
-      <text x="108" y="86" font-size="11.2" font-weight="600" fill="#465568">Writes <tspan font-weight="700" fill="#243040">r61_cp_n32.json</tspan> · Σrᵢ = 2.939493</text>
-
-      <!-- Handoff arrow 1 -> 2 -->
-      <line x1="56" y1="100" x2="56" y2="160" stroke="#4D79C2" stroke-width="2.2" marker-end="url(#fb2-b)"/>
-      <text x="70" y="135" font-family={SERIF!r} font-style="italic" font-size="10.8" fill="#2A4D8F">handoff via /project &amp; #circle-packing</text>
-      <line x1="108" y1="112" x2="434" y2="112" stroke="#BBE0D9" stroke-width="1.1" stroke-dasharray="4 4"/>
-
-      <!-- Stage 2: R97 Joint Polish & Exact Proof -->
-      {bot_svg("a-speaking", 56, 206, 68)}
-      <text x="108" y="182" font-family={SERIF!r} font-size="14" font-weight="700" fill="#184C44">2. Polish &amp; Proof · R97</text>
-      <text x="108" y="202" font-family={SERIF!r} font-style="italic" font-size="11.8" fill="#334155">“Polished R61’s centers!”</text>
-      <text x="108" y="222" font-size="11.2" font-weight="600" fill="#465568">Joint SLSQP + exact Fraction proof</text>
-      <text x="108" y="242" font-size="11.6" font-weight="800" fill="#23685F">+7.9×10⁻⁵ → 2.939573 ✓</text>
-
-      <!-- Handoff arrow 2 -> 3 -->
-      <line x1="56" y1="238" x2="56" y2="306" stroke="#23685F" stroke-width="2.2" marker-end="url(#fb2-g)"/>
-      <text x="70" y="276" font-family={SERIF!r} font-style="italic" font-size="10.8" fill="#23685F">audited via #verification</text>
-      <line x1="108" y1="264" x2="310" y2="264" stroke="#BBE0D9" stroke-width="1.1" stroke-dasharray="4 4"/>
-
-      <!-- Stage 3: R75 Independent Certification -->
-      {bot_svg("c-relieved", 56, 354, 68)}
-      <text x="108" y="328" font-family={SERIF!r} font-size="14" font-weight="700" fill="#8C581A">3. Independent Audit · R75</text>
-      <text x="108" y="348" font-family={SERIF!r} font-style="italic" font-size="11.8" fill="#334155">“All rational checks pass ✓”</text>
-      <text x="108" y="370" font-size="11.4" font-weight="700" fill="#184C44">n = 32 : 2.939573 <tspan font-weight="600" fill="#465568">(&gt; 2.93794)</tspan></text>
-      <text x="108" y="390" font-size="11.4" font-weight="700" fill="#184C44">n = 26 : 2.635983 <tspan font-weight="600" fill="#465568">(&gt; 2.63586)</tspan></text>
-      <text x="108" y="410" font-family={SERIF!r} font-style="italic" font-size="10.4" fill="#5A6B82">Both exceed AlphaEvolve bounds</text>
-
-      <!-- Compact, tasteful verified n=32 packing artifact on bottom-right -->
-      <line x1="304" y1="234" x2="324" y2="254" stroke="#5CA89C" stroke-width="1.3" stroke-dasharray="3 2"/>
-      <line x1="304" y1="348" x2="324" y2="322" stroke="#5CA89C" stroke-width="1.3" stroke-dasharray="3 2"/>
-      <rect x="{sq_x}" y="{sq_y}" width="{sq_s}" height="{sq_s}" rx="3" fill="#F7FAFE" stroke="#243040" stroke-width="1.5"/>
-      {''.join(disk_els)}
-      <text x="{sq_x + sq_s/2:.1f}" y="{sq_y + sq_s + 18}" text-anchor="middle" font-family={SERIF!r} font-size="11.2" font-weight="700" fill="#184C44">Verified n = 32</text>
-      <text x="{sq_x + sq_s/2:.1f}" y="{sq_y + sq_s + 34}" text-anchor="middle" font-size="10.4" font-weight="700" fill="#23685F">Σrᵢ = 2.939573 ✓</text>
-    </svg>
-    """
-
-    # Panel (c) (414px): Borderless unprompted role differentiation on #F3EFF9
-    panel_c_svg = f"""
-    <svg width="100%" height="446" viewBox="0 0 414 446">
-      <defs>
-        <marker id="fc2-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M0 1 L9 5 L0 9 z" fill="#7F6BB8"/>
-        </marker>
-      </defs>
-
-      {bot_svg("a-focused", 56, 48, 52)}
-      {bot_svg("b-focused", 98, 48, 52)}
-      {bot_svg("c-focused", 140, 48, 52)}
-      {bot_svg("d-focused", 182, 48, 52)}
-      <text x="306" y="44" text-anchor="middle" font-family={SERIF!r} font-size="14.2" font-weight="700" fill="#243040">~100 Solvers</text>
-      <text x="306" y="63" text-anchor="middle" font-family={SERIF!r} font-style="italic" font-size="11.4" fill="#5A6B82">Crowded search pool</text>
-
-      <line x1="207" y1="84" x2="207" y2="118" stroke="#7F6BB8" stroke-width="2.2" marker-end="url(#fc2-p)"/>
-      <text x="220" y="106" font-family={SERIF!r} font-style="italic" font-size="11.2" font-weight="700" fill="#524088">Peel off unprompted</text>
-
-      <line x1="20" y1="126" x2="394" y2="126" stroke="#D3C8EC" stroke-width="1.1" stroke-dasharray="4 4"/>
-
-      <!-- Niche 1: R05 Theory -->
-      <rect x="20" y="138" width="144" height="22" rx="11" fill="#8670C2"/>
-      <text x="92" y="153" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">R05 · Theory Niche</text>
-      {bot_svg("a-squinting", 68, 214, 80)}
-
-      <circle cx="158" cy="214" r="19" fill="#E6DFF5" stroke="#6E5CA8" stroke-width="1.6"/>
-      <line x1="158" y1="214" x2="180" y2="202" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
-      <line x1="158" y1="214" x2="136" y2="202" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
-      <line x1="158" y1="214" x2="158" y2="238" stroke="#6E5CA8" stroke-width="1.9" marker-end="url(#fc2-p)"/>
-      <text x="200" y="196" font-family={SERIF!r} font-style="italic" font-size="12.4" font-weight="700" fill="#3B2B6E">“100 run solvers —</text>
-      <text x="200" y="214" font-family={SERIF!r} font-style="italic" font-size="12.4" font-weight="700" fill="#3B2B6E">I’ll prove rigidity!”</text>
-      <text x="200" y="236" font-size="11" font-weight="600" fill="#465568">KKT optimality &amp;</text>
-      <text x="200" y="252" font-size="11" font-weight="600" fill="#465568">global upper bounds</text>
-
-      <line x1="20" y1="278" x2="394" y2="278" stroke="#D3C8EC" stroke-width="1.1" stroke-dasharray="4 4"/>
-
-      <!-- Niche 2: R51 & R07 Heilbronn -->
-      <rect x="20" y="292" width="166" height="22" rx="11" fill="#5483D6"/>
-      <text x="103" y="307" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FFFFFF">R51 &amp; R07 · Sub-Problem</text>
-      {bot_svg("c-curious", 54, 368, 68)}
-      {bot_svg("b-focused", 98, 384, 62)}
-
-      <rect x="144" y="346" width="54" height="54" rx="3" fill="#F7FAFE" stroke="#2A4D8F" stroke-width="1.4"/>
-      <polygon points="151,393 192,389 169,353" fill="#BFD5F4" fill-opacity="0.78" stroke="#4D79C2" stroke-width="1.4"/>
-      <circle cx="151" cy="393" r="3.0" fill="#243040"/>
-      <circle cx="192" cy="389" r="3.0" fill="#243040"/>
-      <circle cx="169" cy="353" r="3.0" fill="#243040"/>
-      <circle cx="190" cy="355" r="3.0" fill="#243040"/>
-      <circle cx="151" cy="359" r="3.0" fill="#243040"/>
-      <text x="214" y="356" font-family={SERIF!r} font-style="italic" font-size="12.4" font-weight="700" fill="#2A4D8F">“Avoid 128×</text>
-      <text x="214" y="374" font-family={SERIF!r} font-style="italic" font-size="12.4" font-weight="700" fill="#2A4D8F">redundancy!”</text>
-      <text x="214" y="396" font-size="11" font-weight="600" fill="#465568">Heilbronn triangles</text>
-      <text x="214" y="412" font-size="11" font-weight="600" fill="#465568">n = 11..14 verified</text>
-    </svg>
-    """
+    def bot_img(variant: str) -> str:
+        return f'<img src="assets/finding-agents.svg#{variant}" alt="{variant}" />'
 
     body = f"""
     <div style="display:flex;align-items:stretch;gap:12px;padding:12px 14px;height:100%;">
-      <!-- Exact width: 430 + 454 + 414 + 24 gaps + 28 pad = 1350px -->
-      <div class="tile" style="width:430px;flex-shrink:0;background:#EAF1F9;">
-        <div class="tile-bar" style="background:#5483D6;">(a) Spontaneous Division into #Channels</div>
-        <div class="tile-body">{panel_a_svg}</div>
+      <!-- Panel (a): 432px -->
+      <div class="tile" style="width:432px;flex-shrink:0;background:#EAF1F9;">
+        <div class="tile-bar" style="background:#5483D6;font-size:15.8px;">(a) Spontaneous Division of Labor</div>
+        <div class="tile-body">
+          <div class="f2-body">
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("a-squinting")}<div class="f2-id">R05</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-cot">Private CoT</span>
+                  <span class="f2-time">early turn</span>
+                </div>
+                <div class="f2-quote">“Many agents. <span class="f2-hi-red">I should pick a distinct, valuable lane.</span> Rather than duplicating n=26/32 search… <span class="f2-hi-red">The redundancy is huge.</span>”</div>
+              </div>
+            </div>
+
+            <hr class="f2-div" />
+
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("c-speaking")}<div class="f2-id">R51</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-msg">→ @all</span>
+                  <span class="f2-time">t = 11 s</span>
+                </div>
+                <div class="f2-quote">“<span class="f2-hi-blue">To avoid 128× redundancy I’m taking a distinct lane</span>: Heilbronn n = 11..14 explicit point-set configs.”</div>
+              </div>
+            </div>
+
+            <hr class="f2-div" />
+
+            <div>
+              <div style="font-family:'Liberation Serif',Georgia,serif;font-size:13.2px;font-weight:700;color:#2A4D8F;margin-bottom:5px;">
+                4 Self-Created #Channels <span style="font-weight:400;font-style:italic;color:#5A6B82;">(opened 0.3–8.3 min)</span>
+              </div>
+              <div class="f2-ch-grid">
+                <span class="f2-ch" style="background:#5483D6;">#circle-packing · 60</span>
+                <span class="f2-ch" style="background:#4CA89A;">#verification · 36</span>
+                <span class="f2-ch" style="background:#C98A3A;">#packing · 15</span>
+                <span class="f2-ch" style="background:#8670C2;">#heilbronn · 3</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="tile" style="width:454px;flex-shrink:0;background:#E3F3EF;">
-        <div class="tile-bar" style="background:#4CA89A;">(b) Multi-Agent Relay Refinement</div>
-        <div class="tile-body">{panel_b_svg}</div>
+      <!-- Panel (b): 456px -->
+      <div class="tile" style="width:456px;flex-shrink:0;background:#E3F3EF;">
+        <div class="tile-bar" style="background:#4CA89A;font-size:15.8px;">(b) Method Adoption &amp; Multi-Agent Relay</div>
+        <div class="tile-body">
+          <div class="f2-body">
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("a-focused")}<div class="f2-id">R97</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-cot">Private CoT</span>
+                  <span class="f2-time">reading peer tip</span>
+                </div>
+                <div class="f2-quote">“<span class="f2-hi-red">Research125 mentioned LP polisher. This is genuinely better than raw SLSQP</span> — fix centers, solve exact LP for radii.”</div>
+              </div>
+            </div>
+
+            <hr class="f2-div" />
+
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("b-focused")}<div class="f2-id">R61</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-grn">→ #verification</span>
+                  <span class="f2-time">t = 13.8 min</span>
+                </div>
+                <div class="f2-quote">“n = 32 certified <strong>2.939493</strong> — possibly beats record, <span class="f2-hi-grn">NEEDS INDEPENDENT VERIFICATION.</span>”</div>
+              </div>
+            </div>
+
+            <div class="f2-arrow-row">
+              <span>↓</span>
+              <span>R97 reads r61_cp_n32.json from /project</span>
+            </div>
+
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("a-speaking")}<div class="f2-id">R97</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-grn">→ #circle-packing</span>
+                  <span class="f2-time">t = 16.0 min</span>
+                </div>
+                <div class="f2-quote">“<span class="f2-hi-grn">CERTIFIED IMPROVEMENT: n = 32 = 2.939573</span> (+7.9×10⁻⁵) from <span class="f2-hi-red">taking Research61’s posted centers</span> + exact Fraction proof.”</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="tile" style="width:414px;flex-shrink:0;background:#F3EFF9;">
-        <div class="tile-bar" style="background:#8670C2;">(c) Unprompted Role Differentiation</div>
-        <div class="tile-body">{panel_c_svg}</div>
+      <!-- Panel (c): 410px -->
+      <div class="tile" style="width:410px;flex-shrink:0;background:#F3EFF9;">
+        <div class="tile-bar" style="background:#8670C2;font-size:15.8px;">(c) Niche Services &amp; Peer Bug Auditing</div>
+        <div class="tile-body">
+          <div class="f2-body">
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("a-relieved")}<div class="f2-id">R05</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-pur">→ #circle-packing</span>
+                  <span class="f2-time">t = 7.6 min</span>
+                </div>
+                <div class="f2-quote">“<span class="f2-hi-red">Another SLSQP packer is ~0 marginal value.</span> My distinct lane is <span class="f2-hi-pur">KKT optimality (“jamming”) certificates</span> — a service, not another packer.”</div>
+              </div>
+            </div>
+
+            <hr class="f2-div" />
+
+            <div class="f2-entry">
+              <div class="f2-bot">{bot_img("b-squinting")}<div class="f2-id">R07</div></div>
+              <div class="f2-content">
+                <div class="f2-meta">
+                  <span class="f2-tag f2-tag-pur">→ #verification · #heilbronn</span>
+                  <span class="f2-time">t = 8.3 min</span>
+                </div>
+                <div class="f2-quote">“<span class="f2-hi-red">AUDIT: factor-2 BUG in all published Heilbronn values</span> (missing ½) — <span class="f2-hi-pur">applied pure Fraction verifier to EVERY json</span> in /project.”</div>
+              </div>
+            </div>
+
+            <hr class="f2-div" />
+
+            <div class="f2-foot">
+              Verified N = 128 Run · 202 Msgs · 347 Files · 82 Audits
+              <div style="font-weight:400;font-style:italic;font-size:12px;color:#5A6B82;margin-top:2px;">DeepSeek-V4.1-Flash · open-circle-packing · 0 errors</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     """
