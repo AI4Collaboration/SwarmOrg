@@ -97,6 +97,76 @@ class SwarmOrgUnitTests(unittest.TestCase):
             "graph.txt": "01001\n10100\n01010\n00101\n10010",
         }))["verified_k5_free_N"], 5)
 
+    def test_expanded_scoring_formats_and_false_positive_guards(self):
+        # 1. Integer-scaled circle packing (.txt comment + .csv power-of-10) & Heilbronn .csv
+        disks = [[(i % 6 + .5) / 6, (i // 6 + .5) / 6, .07] for i in range(32)]
+        scaled_txt = "# x y r; all values in units of 10^-9\n" + "\n".join(
+            f"{int(round(x * 1e9))} {int(round(y * 1e9))} {int(round(r * 1e9))}" for x, y, r in disks[:26]
+        )
+        scaled_csv = "x,y,r\n" + "\n".join(
+            f"{int(round(x * 1e10))},{int(round(y * 1e10))},{int(round(r * 1e10))}" for x, y, r in disks
+        )
+        pts_csv = "x,y\n0,0\n10000,0\n0,10000\n"
+        cp_sc = score_project_tar("open-circle-packing", _tar_files({
+            "p26.txt": scaled_txt, "p32.csv": scaled_csv, "pts.csv": pts_csv,
+        }))
+        self.assertAlmostEqual(cp_sc["verified_n26_sum_r"], 26 * .07, places=5)
+        self.assertAlmostEqual(cp_sc["verified_n32_sum_r"], 32 * .07, places=5)
+        self.assertAlmostEqual(cp_sc["verified_heilbronn"]["3"]["min_area"], 0.5, places=6)
+
+        # 2. Ramsey edge-list JSON, circulant distances JSON, and headered .txt matrix
+        qr13 = sorted({(x * x) % 13 for x in range(1, 13)})
+        edges13 = [[i, j] for i in range(13) for j in range(i + 1, 13) if (j - i) % 13 in qr13]
+        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
+            "e13.json": json.dumps({"n": 13, "red_edges": edges13}),
+        }))["verified_k5_free_N"], 13)
+        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
+            "d13.json": json.dumps({"n": 13, "distances": qr13}),
+        }))["verified_k5_free_N"], 13)
+        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
+            "h5.txt": "5 0\n01001\n10100\n01010\n00101\n10010",
+        }))["verified_k5_free_N"], 5)
+
+        # 3. Cap-set base-3 integers (JSON & count-prefixed .txt), tuple .txt, and small-list guard
+        cap3 = [0, 1, 3, 4, 11, 14, 15, 16, 26]  # verified 9-point cap in F_3^3
+        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
+            "cap3.json": json.dumps(cap3),
+        }))["verified_cap_size"], 9)
+        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
+            "cap3.txt": f"{len(cap3)} " + ",".join(map(str, cap3)),
+        }))["verified_cap_size"], 9)
+        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
+            "tup.txt": "best 4\nCAP [(0, 0), (0, 2), (2, 0), (2, 2)]",
+        }))["verified_cap_size"], 4)
+        # Small bare integer metadata list must NOT be mistaken for a dim-2 cap set
+        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
+            "meta.json": json.dumps([0, 2, 6, 8]),
+        })), {})
+
+        # 4. Autoconvolution .txt (1-col, 2-col (x, w), and assignment rational list)
+        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
+            "w.txt": "# bins\n1\n1\n1\n1\n",
+        }))["verified_c1_upper"], 2.0)
+        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
+            "xy.txt": "0 1\n10 1\n20 1\n30 1\n",
+        }))["verified_c1_upper"], 2.0)
+        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
+            "rat.txt": "weights = ['1/4', '1/4', '1/4', '1/4']",
+        }))["verified_c1_upper"], 2.0)
+
+        # 5. MatMul "terms" triple list + string format "2x2x2"
+        terms = []
+        for i in range(2):
+            for j in range(2):
+                for l in range(2):
+                    u, v, w = [0] * 4, [0] * 4, [0] * 4
+                    u[i * 2 + j] = 1; v[j * 2 + l] = 1; w[i * 2 + l] = 1
+                    terms.append([u, v, w])
+        mm_sc = score_project_tar("open-matmul-tensor-rank", _tar_files({
+            "mm.json": json.dumps({"format": "2x2x2", "terms": terms}),
+        }))
+        self.assertEqual(mm_sc["verified_matmul_ranks"]["<2,2,2>"]["rank"], 8)
+
     def test_cap_mask_matches_all_subsets_of_affine_plane(self):
         plane = list(itertools.product(range(3), repeat=2))
         for size in range(4, 10):

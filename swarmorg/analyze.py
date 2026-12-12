@@ -189,15 +189,52 @@ def verify_matmul_scheme(U_raw: Any, V_raw: Any, W_raw: Any, n: int, m: int, p: 
 
 SCORED = {"open-circle-packing", "open-erdos-autocorrelation", "open-cap-set",
           "open-ramsey-r55", "open-matmul-tensor-rank"}
+_NUM_TOK = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$|^\d+/\d+$")
+_SCALE_RE = re.compile(r"(?:10\^-\s*(\d+)|1e-(\d+)|(?:coord_denominator|common_denominator|denominator|scale)\s*[:=]\s*(\d+))", re.I)
+_DENOM_KEYS = ("coord_denominator", "common_denominator", "denominator", "scale", "Q", "D", "den")
+
+
+def _extract_scale(lines: list[str]) -> float | None:
+    for line in lines:
+        if not line.startswith("#"):
+            break
+        if m := _SCALE_RE.search(line):
+            if m.group(1) or m.group(2):
+                exp = int(m.group(1) or m.group(2))
+                return float(10 ** exp) if 1 <= exp <= 30 else None
+            val = int(m.group(3))
+            return float(val) if 1 < val <= 10 ** 30 else None
+    return None
+
+
+def _scale_table(rows: list[list[Any]], *, is_disks: bool, scale: float | None = None) -> list[list[float]] | None:
+    try:
+        vals = [[_flt(x) for x in row] for row in rows]
+    except Exception:
+        return None
+    if not vals or not all(all(math.isfinite(x) for x in row) for row in vals):
+        return None
+    if scale and scale > 1:
+        return [[x / scale for x in row] for row in vals]
+    peak = max((max(r[0] + r[2], r[1] + r[2]) for r in vals) if is_disks else (max(r[0], r[1]) for r in vals))
+    if peak <= 1.0 + 1e-9:
+        return vals
+    # Integer-scaled unit square: dividing by 10^k >= peak is mathematically conservative.
+    if all(x >= 0 and x == int(x) for row in vals for x in row):
+        exp = max(3, math.ceil(math.log10(peak)))
+        if exp <= 30:
+            den = float(10 ** exp)
+            return [[x / den for x in row] for row in vals]
+    return vals
 
 
 def _artifacts(task, data):
     """Stream each candidate file once. Identical copies share the first source path."""
     extensions = {".json"}
     if task == "open-circle-packing":
-        extensions.update((".csv", ".txt"))
-    if task == "open-ramsey-r55":
-        extensions.add(".txt")
+        extensions.update((".csv", ".txt", ".tsv"))
+    elif task in ("open-ramsey-r55", "open-cap-set", "open-erdos-autocorrelation"):
+        extensions.update((".txt", ".csv"))
     seen = set()
     with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
         for member in archive:
@@ -215,7 +252,13 @@ def _artifacts(task, data):
                 else:
                     lines = [s.strip() for s in raw.decode("utf-8-sig").splitlines() if s.strip()]
                     if task == "open-circle-packing":
-                        obj = _disk_rows(lines)
+                        obj = _geom_text(lines)
+                    elif task == "open-ramsey-r55":
+                        obj = _ramsey_text(lines)
+                    elif task == "open-cap-set":
+                        obj = _cap_text(lines)
+                    elif task == "open-erdos-autocorrelation":
+                        obj = _weight_text(lines)
                     else:
                         obj = lines
             except (ValueError, RecursionError):
@@ -224,76 +267,264 @@ def _artifacts(task, data):
                 yield member.name, obj
 
 
-def _disk_rows(lines):
-    """Accept only an entire table of x,y,r triples, optionally indexed."""
-    if not 26 <= len(lines) <= 33:
+def _strip_index(rows: list[list[str]], width: int) -> list[list[str]] | None:
+    if all(len(row) == width for row in rows):
+        return rows
+    if all(len(row) == width + 1 for row in rows):
+        try:
+            start = int(rows[0][0])
+            if start in (0, 1) and all(int(row[0]) == i for i, row in enumerate(rows, start)):
+                return [row[1:] for row in rows]
+        except ValueError:
+            return None
+    return None
+
+
+def _disk_rows(lines: list[str]):
+    """Accept only an entire table of x,y,r triples, optionally indexed or power-of-10 integer scaled."""
+    scale = _extract_scale(lines)
+    body = [s for s in lines if not s.startswith("#")]
+    if not 26 <= len(body) <= 33:
         return None
-    rows = [re.split(r"\s*,\s*|\s+", line) for line in lines]
+    rows = [re.split(r"\s*,\s*|\s+", line) for line in body]
     if [v.lower() for v in rows[0][-3:]] in (["x", "y", "r"], ["x", "y", "radius"]):
         rows.pop(0)
-    if all(len(row) == 4 for row in rows):
-        start = int(rows[0][0])
-        if start not in (0, 1) or any(int(row[0]) != i for i, row in enumerate(rows, start)):
-            return None
-        rows = [row[1:] for row in rows]
-    return rows
+    if len(rows) not in (26, 32) or not (clean := _strip_index(rows, 3)):
+        return None
+    return _scale_table(clean, is_disks=True, scale=scale)
+
+
+def _geom_text(lines: list[str]):
+    if disks := _disk_rows(lines):
+        return disks
+    scale = _extract_scale(lines)
+    body = [s for s in lines if not s.startswith("#")]
+    if not 3 <= len(body) <= 65:
+        return None
+    rows = [re.split(r"\s*,\s*|\s+", line) for line in body]
+    if [v.lower() for v in rows[0][-2:]] == ["x", "y"]:
+        rows.pop(0)
+    if 3 <= len(rows) <= 64 and (clean := _strip_index(rows, 2)):
+        if scaled := _scale_table(clean, is_disks=False, scale=scale):
+            return {"points": scaled}
+    return None
+
+
+def _json_scale(item: dict) -> float | None:
+    for k in _DENOM_KEYS:
+        v = item.get(k)
+        if not isinstance(v, bool) and isinstance(v, (int, float, str)):
+            try:
+                f = _flt(v)
+                if math.isfinite(f) and 1 < f <= 1e30:
+                    return f
+            except Exception:
+                pass
+    return None
 
 
 def _packings(obj):
-    stack = [obj]
+    stack = [(obj, None)]
     while stack:
-        item = stack.pop()
+        item, scale = stack.pop()
         if isinstance(item, list):
             if len(item) in (26, 32):
+                if scale and all(isinstance(r, list) and len(r) == 3 for r in item):
+                    if sc := _scale_table(item, is_disks=True, scale=scale):
+                        yield sc
                 yield item
             children = item
+            child_scale = scale
         else:
+            child_scale = _json_scale(item) or scale
             children = item.values()
             if all(isinstance(item.get(k), list) for k in ("x", "y", "r")):
                 if len(item["x"]) == len(item["y"]) == len(item["r"]) in (26, 32):
-                    yield list(zip(item["x"], item["y"], item["r"]))
+                    rows = list(zip(item["x"], item["y"], item["r"]))
+                    yield (_scale_table(rows, is_disks=True, scale=child_scale) or rows) if child_scale else rows
             centers, radii = item.get("centers"), item.get("radii")
             if (isinstance(centers, list) and isinstance(radii, list)
                     and len(centers) == len(radii) in (26, 32)
                     and all(isinstance(c, list) and len(c) == 2 for c in centers)):
-                yield [(*c, r) for c, r in zip(centers, radii)]
-        stack.extend(v for v in children if isinstance(v, (dict, list)))
+                rows = [[*c, r] for c, r in zip(centers, radii)]
+                yield (_scale_table(rows, is_disks=True, scale=child_scale) or rows) if child_scale else rows
+        stack.extend((v, child_scale) for v in children if isinstance(v, (dict, list)))
 
 
 def _lists(obj, keys):
     if isinstance(obj, list):
         yield obj
-    else:
+    elif isinstance(obj, dict):
         for key in keys:
             if isinstance(obj.get(key), list):
                 yield obj[key]
+
+
+def _ramsey_text(lines: list[str]):
+    body = [s for s in lines if not s.startswith("#")]
+    if not body:
+        return None
+    if 5 <= len(body) <= 50 and len(body[0].replace(" ", "")) == len(body):
+        return body
+    if len(body) >= 6:
+        tail = body[1:]
+        if 5 <= len(tail) <= 50 and len(tail[0].replace(" ", "")) == len(tail):
+            return tail
+    return body
 
 
 def _graphs(obj):
     yield from _lists(obj, ("adj", "adjacency", "matrix", "coloring", "graph"))
     if not isinstance(obj, dict):
         return
-    n, steps = obj.get("n"), obj.get("S")
-    if (isinstance(n, int) and 5 <= n <= 50 and isinstance(steps, list)
-            and all(type(x) is int for x in steps)):
-        offsets = {d % n for x in steps for d in (x, -x)}
-        yield [[int(i != j and (j - i) % n in offsets) for j in range(n)] for i in range(n)]
+    n = obj.get("n")
+    if type(n) is not int or not 5 <= n <= 50:
+        return
+    for key in ("S", "distances", "diffs", "red_diffs", "offsets", "steps"):
+        steps = obj.get(key)
+        if isinstance(steps, list) and steps and all(type(x) is int for x in steps):
+            offsets = {d % n for x in steps for d in (x, -x)}
+            yield [[int(i != j and (j - i) % n in offsets) for j in range(n)] for i in range(n)]
+    for key in ("red_edges", "blue_edges", "edges"):
+        edges = obj.get(key)
+        if (isinstance(edges, list) and edges
+                and all(isinstance(e, list) and len(e) == 2 and type(e[0]) is int and type(e[1]) is int
+                        and 0 <= e[0] < n and 0 <= e[1] < n and e[0] != e[1] for e in edges)):
+            mat = [[0] * n for _ in range(n)]
+            for u, v in edges:
+                mat[u][v] = mat[v][u] = 1
+            yield mat
+
+
+def _decode_base3(xs: list[Any], *, dim: int | None = None) -> list[tuple[int, ...]] | None:
+    if not (4 <= len(xs) <= 50000) or not all(type(x) is int and 0 <= x < 3 ** 16 for x in xs):
+        return None
+    if len(set(xs)) != len(xs):
+        return None
+    peak = max(xs)
+    d_min = 2
+    while 3 ** d_min <= peak:
+        d_min += 1
+    d = dim if (type(dim) is int and d_min <= dim <= 16) else d_min
+    if dim is None and (d < 3 or len(xs) < 9):
+        return None
+    out = []
+    for x in xs:
+        v = []
+        for _ in range(d):
+            v.append(x % 3); x //= 3
+        out.append(tuple(v))
+    return out
+
+
+def _cap_text(lines: list[str]):
+    body = [s for s in lines if not s.startswith("#")]
+    if not body:
+        return None
+    # Ternary string lines (e.g. "012012")
+    if 4 <= len(body) <= 50000 and all(2 <= len(s) <= 16 and set(s) <= {"0", "1", "2"} for s in body):
+        return body
+    # Tuple lists printed as e.g. "CAP [(1, 2, 0, 1), ...]"
+    for line in reversed(body):
+        if "(" in line and ")" in line:
+            tups = re.findall(r"\(\s*([012](?:\s*,\s*[012]){1,15})\s*\)", line)
+            if len(tups) >= 4:
+                return [[int(x) for x in t.split(",")] for t in tups]
+    # Pure non-negative integer base-3 encodings (optionally prefixed with count like "112 55,706,...")
+    toks = [t for line in body for t in re.split(r"[\s,]+", line) if t]
+    if 9 <= len(toks) <= 50001 and all(t.isdigit() for t in toks):
+        ints = [int(t) for t in toks]
+        if len(ints) >= 10 and ints[0] == len(ints) - 1:
+            ints = ints[1:]
+        return _decode_base3(ints)
+    return None
+
+
+def _cap_candidates(obj):
+    explicit_dim = None
+    if isinstance(obj, dict):
+        for k in ("dim", "d", "n"):
+            if type(obj.get(k)) is int and 2 <= obj[k] <= 16:
+                explicit_dim = obj[k]
+                break
+    for pts in _lists(obj, ("points", "cap_set", "vectors", "elements", "set", "cap", "indices")):
+        yield pts
+        if decoded := _decode_base3(pts, dim=explicit_dim):
+            yield decoded
+
+
+def _weight_text(lines: list[str]):
+    body = [s for s in lines if not s.startswith("#")]
+    if not body:
+        return None
+    # Check pure numeric / fraction tables first (1-col, 2-col (x, w), or flat numeric lines)
+    rows = [re.split(r"[\s,]+", line) for line in body]
+    if all(row and all(_NUM_TOK.fullmatch(t) for t in row) for row in rows):
+        if all(len(row) == 1 for row in rows):
+            return [row[0] for row in rows]
+        if all(len(row) == 2 for row in rows) and len(rows) >= 4:
+            try:
+                xs = [_flt(row[0]) for row in rows]
+                if all(xs[i] < xs[i + 1] for i in range(len(xs) - 1)):
+                    return [row[1] for row in rows]
+            except Exception:
+                pass
+        flat = [t for row in rows for t in row]
+        if 4 <= len(flat) <= 10000:
+            return flat
+    # Assignment list inside text certificate (e.g. "weights = [...]" or "q = [...]")
+    joined = "\n".join(body)
+    for m in re.finditer(r"(?:weights|h|q|a|f|masses|step_weights)\s*=\s*\[([^\[\]]{7,500000})\]", joined, re.I):
+        items = [t.strip().strip("'\"") for t in m.group(1).split(",") if t.strip()]
+        if 4 <= len(items) <= 10000 and all(_NUM_TOK.fullmatch(t) for t in items):
+            return items
+    return None
+
+
+def _parse_dims(val: Any) -> list[int] | None:
+    if isinstance(val, list) and len(val) == 3 and all(str(x) in ("2", "3", "4", "5") for x in val):
+        return [int(x) for x in val]
+    if isinstance(val, str):
+        nums = re.findall(r"\d+", val)
+        if len(nums) == 3 and all(x in ("2", "3", "4", "5") for x in nums):
+            return [int(x) for x in nums]
+    return None
 
 
 def _scheme(obj):
-    if not isinstance(obj, dict) or not all(isinstance(obj.get(k), list) and obj[k] for k in ("U", "V", "W")):
+    if not isinstance(obj, dict):
         return None
-    if "format" in obj:
-        dims = obj["format"]
-    elif all(k in obj for k in ("n", "m", "p")):
-        dims = [obj[k] for k in ("n", "m", "p")]
-    elif isinstance(row := obj["U"][0], list):
+    U = V = W = None
+    for ku, kv, kw in (("U", "V", "W"), ("u", "v", "w")):
+        if all(isinstance(obj.get(k), list) and obj[k] for k in (ku, kv, kw)):
+            U, V, W = obj[ku], obj[kv], obj[kw]
+            break
+    if U is None:
+        for tk in ("terms", "triples", "factors", "rank1_terms"):
+            terms = obj.get(tk)
+            if isinstance(terms, list) and terms:
+                if all(isinstance(t, list) and len(t) == 3 for t in terms):
+                    U, V, W = [t[0] for t in terms], [t[1] for t in terms], [t[2] for t in terms]
+                    break
+                for ku, kv, kw in (("U", "V", "W"), ("u", "v", "w"), ("a", "b", "c"), ("A", "B", "C")):
+                    if all(isinstance(t, dict) and ku in t and kv in t and kw in t for t in terms):
+                        U, V, W = [t[ku] for t in terms], [t[kv] for t in terms], [t[kw] for t in terms]
+                        break
+                if U is not None:
+                    break
+    if U is None:
+        return None
+    dims = _parse_dims(obj.get("format")) or _parse_dims(obj.get("shape"))
+    if dims is None and all(k in obj for k in ("n", "m", "p")):
+        dims = _parse_dims([obj[k] for k in ("n", "m", "p")])
+    if dims is None and isinstance(row := U[0], list):
         cols = len(row) * len(row[0]) if row and isinstance(row[0], list) else len(row)
-        dims = [math.isqrt(cols)] * 3
-    else:
-        return None
-    if isinstance(dims, list) and len(dims) == 3 and all(str(x) in ("2", "3", "4", "5") for x in dims):
-        return verify_matmul_scheme(obj["U"], obj["V"], obj["W"], *map(int, dims))
+        s = math.isqrt(cols)
+        if s * s == cols and 2 <= s <= 5:
+            dims = [s, s, s]
+    if dims:
+        return verify_matmul_scheme(U, V, W, *dims)
+    return None
 
 
 def score_project_tar(task_id: str, data: bytes) -> dict[str, Any]:
@@ -308,19 +539,23 @@ def score_project_tar(task_id: str, data: bytes) -> dict[str, Any]:
                     best[n] = total
                     scores[f"verified_n{n}_sum_r"] = round(total, 10)
                     scores[f"verified_n{n}_file"] = name
-            if isinstance(obj, dict) and (r := verify_heilbronn(obj.get("points"))):
-                n, area = r
-                if area > best.get(("area", n), 0):
-                    best["area", n] = area
-                    areas[str(n)] = {"min_area": round(area, 8), "file": name}
+            if isinstance(obj, dict) and (pts := obj.get("points")) is not None:
+                sc = _json_scale(obj)
+                if sc and isinstance(pts, list) and all(isinstance(p, list) and len(p) == 2 for p in pts):
+                    pts = _scale_table(pts, is_disks=False, scale=sc) or pts
+                if r := verify_heilbronn(pts):
+                    n, area = r
+                    if area > best.get(("area", n), 0):
+                        best["area", n] = area
+                        areas[str(n)] = {"min_area": round(area, 8), "file": name}
         elif task_id == "open-erdos-autocorrelation":
-            for weights in _lists(obj, ("h", "weights", "step_weights", "a", "f")):
+            for weights in _lists(obj, ("h", "weights", "step_weights", "a", "f", "q", "masses", "counts", "values")):
                 c1 = verify_autoconvolution(weights)
                 if c1 is not None and c1 < best.get("c1", math.inf):
                     best["c1"] = c1
                     scores.update(verified_c1_upper=round(c1, 8), verified_c1_bins=len(weights), verified_c1_file=name)
         elif task_id == "open-cap-set":
-            for pts in _lists(obj, ("points", "cap_set", "vectors", "elements", "set")):
+            for pts in _cap_candidates(obj):
                 if (r := verify_cap_set(pts)) and (r[2], r[0], r[1]) > best.get("cap", ()):
                     best["cap"] = (r[2], r[0], r[1])
                     scores.update(verified_cap_density=round(r[2], 6), verified_cap_dim=r[0],
