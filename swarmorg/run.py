@@ -474,7 +474,31 @@ def _preflight(rows, cfg, out_root):
         yield _resume_state(dest, work, row["cohort_id"])
 
 
-async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path) -> dict[str, Any]:
+def _analyze_archives(root: Path):
+    """Reuse scores only for unchanged archives evaluated by this analyzer."""
+    output = root / "analysis.json"
+    version = _sha256(Path(__file__).with_name("analyze.py"))
+    previous = json.loads(output.read_text()) if output.exists() else []
+    cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
+    rows = []
+    for path in sorted(root.rglob("*.archive.json")):
+        manifest = json.loads(path.read_text())
+        arc = path.with_name(path.name.removesuffix(".archive.json") + ".tar.gz")
+        if not arc.is_file():
+            continue
+        digest = manifest["archive_sha256"]
+        if digest != _sha256(arc):
+            raise ValueError(f"Archive checksum mismatch: {arc}")
+        if digest not in cached:
+            cached[digest] = {**analyze_cohort(arc, include_scores=True),
+                              "archive_sha256": digest, "analyzer_sha256": version}
+        rows.append(cached[digest])
+    if rows and rows != previous:
+        _write_json(output, rows)
+
+
+async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path,
+                         analyze: bool = False) -> dict[str, Any]:
     out_root = out_root.expanduser().resolve()
     if out_root.is_relative_to(REPO):
         raise ValueError("Output must be outside the repository")
@@ -485,7 +509,10 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         states = await asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root)))
-        return await _execute(rows, states, cfg, api_key, out_root)
+        result = await _execute(rows, states, cfg, api_key, out_root)
+        if analyze:
+            await asyncio.to_thread(_analyze_archives, out_root)
+        return result
     finally:
         os.close(fd)
 
@@ -552,9 +579,11 @@ async def _execute(rows, states, cfg, api_key, out_root):
     try:
         for fut in asyncio.as_completed(tasks):
             results.append(await fut)
-            index = {"total": len(rows), "completed": len(results), "runs": results,
+            completed = sum(r["status"] in ("archived", "complete", "skipped_archived") for r in results)
+            index = {"total": len(rows), "completed": completed, "runs": results,
                      "usage": {alias: c.stats for alias, c in clients.items()}, "stop": budget.stopped}
-            _write_json(out_root / "index.json", index)
+            if clients:
+                _write_json(out_root / "index.json", index)
     finally:
         for task in tasks:
             task.cancel()
@@ -629,17 +658,13 @@ def main() -> int:
     if requires_opt_in and not args.allow_paid:
         ap.error("Remote model not marked free_oss; explicitly pass --allow-paid to execute")
     api_key = resolve_api_key(args.key_file, api_base=cfg["api_base"])
-    res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out))
-    bad = sum(1 for r in res["runs"] if r.get("status") not in ("archived", "complete", "skipped_archived"))
+    res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out, analyze=not args.no_analyze))
+    bad = res["total"] - res["completed"]
     print(f"Completed or reused {res['total'] - bad}/{res['total']} cohorts ({bad} incomplete)", flush=True)
     if res["stop"]:
         print(res["stop"], flush=True)
     for alias, stats in res["usage"].items():
         print(f"{alias}: {stats['requests']} requests, {stats['tokens']} tokens ({stats['cached_tokens']} cached)")
-    if not args.no_analyze:
-        arcs = sorted(p for p in out.rglob("*.tar.gz") if p.name != "project.tar.gz" and p.with_name(p.name[:-7] + ".archive.json").is_file())
-        if arcs:
-            (out / "analysis.json").write_text(json.dumps([analyze_cohort(p, include_scores=True) for p in arcs], indent=2) + "\n")
     return 1 if bad else 0
 
 

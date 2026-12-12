@@ -25,9 +25,10 @@ All study parameters are configured in `config.json`.
   python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json
   python3.12 scripts/check-ci
   ```
-- **Spend and resume**: `--max-run-tokens` and `--max-run-cost-usd` stop new requests across models per invocation, based on reported usage. Missing required usage stops the run; in-flight requests can exceed the threshold. `index.json` records requests, retries, prompt, cached and completion tokens. Resume with the same `--out` to reuse completed cohorts. Incomplete attempts are kept separately; resuming starts those cohorts from scratch.
+- **Spend and resume**: `--max-run-tokens` and `--max-run-cost-usd` stop new requests across models per invocation, based on reported usage. Missing required usage stops the run; in-flight requests can exceed the threshold. `index.json` records requests, retries, prompt, cached and completion tokens. Resume with the same `--out` to reuse completed cohorts and scores. Incomplete attempts are kept separately; resuming starts those cohorts from scratch.
+- **Scoring**: Automatic analysis writes `analysis.json` unless `--no-analyze` is set. The standalone analyzer recomputes scores. Disk packings may be nested JSON or CSV/text tables of `x,y,r` triples. Numerical checks use floating point; a passing configuration is not a proof of optimality.
 
-| Task ID | Domain | Primary Reference | Exact Verifier (`swarmorg/analyze.py`) |
+| Task ID | Domain | Primary Reference | Checks (`swarmorg/analyze.py`) |
 | --- | --- | --- | --- |
 | `navier-stokes-3d-possible` | Mathematics | Fefferman (2000) | Org, code & audit metrics |
 | `open-euler-3d-blowup` | Applied Mathematics | Luo & Hou (2014), `10.1073/pnas.1405238111` | Org, code & audit metrics |
@@ -35,9 +36,9 @@ All study parameters are configured in `config.json`.
 | `open-collatz` | Number Theory | Lagarias (1985), `10.1080/00029890.1985.11971528` | Org, code & audit metrics |
 | `open-ramsey-r55` | Extremal Combinatorics | Angeltveit & McKay (2024), `arXiv:2409.15709` | Exact $K_5$-free graph checker |
 | `open-cap-set` | Additive Combinatorics | Ellenberg & Gijswijt (2017), `10.4007/annals.2017.185.1.8` | Exact $\mathbb{F}_3^n$ 3-AP-free checker |
-| `open-erdos-autocorrelation` | Extremal Analysis | Matolcsi & Vinuesa (`0907.1379`); White (`2201.05704`); Novikov et al. (`2506.13131`) | Exact discrete autoconvolution $C_1$ |
-| `open-circle-packing` | Discrete Geometry | Roth (1951), `10.1112/jlms/s1-26.3.198`; Novikov et al. (`2506.13131`) | Exact $n=26,32$ disk & Heilbronn area |
-| `open-matmul-tensor-rank` | Algebraic Complexity | Strassen (1969); Bläser (2003); Fawzi et al. (2022); Novikov et al. (`2506.13131`) | Exact Brent-equation $\langle n,m,p\rangle$ rank |
+| `open-erdos-autocorrelation` | Extremal Analysis | Matolcsi & Vinuesa (`0907.1379`); White (`2201.05704`); Novikov et al. (`2506.13131`) | Discrete autoconvolution $C_1$ |
+| `open-circle-packing` | Discrete Geometry | Roth (1951), `10.1112/jlms/s1-26.3.198`; Novikov et al. (`2506.13131`) | Disk feasibility ($n=26,32$) and Heilbronn area |
+| `open-matmul-tensor-rank` | Algebraic Complexity | Strassen (1969); Bläser (2003); Fawzi et al. (2022); Novikov et al. (`2506.13131`) | Brent equations for submitted schemes |
 | `open-splay-optimality` | Algorithms | Sleator & Tarjan (1985), `10.1145/3828.3835` | Org, code & audit metrics |
 
 ---

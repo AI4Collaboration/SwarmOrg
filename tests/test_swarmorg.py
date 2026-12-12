@@ -2,6 +2,7 @@
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import itertools
 import json
 from pathlib import Path
 import tarfile
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from swarmorg.analyze import (
     analyze_cohort,
@@ -22,7 +24,7 @@ from swarmorg.analyze import (
 )
 from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
-from swarmorg.run import archive_cohort, build_suite_plan, load_config, resolve_api_key, run_cohort, select_models
+from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, resolve_api_key, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
@@ -70,7 +72,40 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual(chs[0]["name"], "#numerics")
         self.assertEqual(chs[0]["unread"], 1)
 
-    def test_exact_verifiers(self):
+    def test_scoring_formats_and_validation(self):
+        disks = [[(i % 6 + .5) / 6, (i // 6 + .5) / 6, .07] for i in range(32)]
+        csv = "idx,x,y,r\n" + "\n".join(f"{i},{x},{y},{r}" for i, (x, y, r) in enumerate(disks))
+        scores = score_project_tar("open-circle-packing", _tar_files({
+            "bad.json": "{",
+            "bad_axes.json": json.dumps({"x": [d[0] for d in disks], "y": [d[1] for d in disks],
+                                         "r": [.08] * 26}),
+            "bad_centers.json": json.dumps({"centers": [d[:2] for d in disks[:26]], "radii": [.08] * 32}),
+            "nested.json": json.dumps({"result": {"disks": disks[:26]}}),
+            "packing.csv": csv,
+            "copy.csv": csv,
+            "not_triangles.json": json.dumps({"points": disks}),
+        }))
+        self.assertEqual(scores["verified_n26_file"], "nested.json")
+        self.assertEqual(scores["verified_n32_file"], "packing.csv")
+        self.assertAlmostEqual(scores["verified_n32_sum_r"], 32 * .07)
+        self.assertNotIn("verified_heilbronn", scores)
+        self.assertIsNone(verify_autoconvolution([-1, 1, 1, 1]))
+        self.assertIsNone(verify_cap_set(["00", "02", "20", [2.5, 2]]))
+        self.assertIsNone(verify_ramsey_k5_free(["abcde"] * 5))
+        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
+            "bad.json": json.dumps(["abcde"] * 5),
+            "graph.txt": "01001\n10100\n01010\n00101\n10010",
+        }))["verified_k5_free_N"], 5)
+
+    def test_cap_mask_matches_all_subsets_of_affine_plane(self):
+        plane = list(itertools.product(range(3), repeat=2))
+        for size in range(4, 10):
+            for pts in itertools.combinations(plane, size):
+                valid = not any(all(sum(axis) % 3 == 0 for axis in zip(*triple))
+                                for triple in itertools.combinations(pts, 3))
+                self.assertEqual(verify_cap_set(list(pts)) is not None, valid)
+
+    def test_verifiers(self):
         self.assertIsNotNone(verify_circle_packing([{"x": 0.25, "y": 0.25, "r": 0.25}, {"x": 0.75, "y": 0.75, "r": 0.25}]))
         self.assertIsNone(verify_circle_packing([{"x": 0.25, "y": 0.25, "r": 0.25}, {"x": 0.30, "y": 0.25, "r": 0.25}]))
         self.assertAlmostEqual(verify_heilbronn([(0, 0), (1, 0), (0, 1)])[1], 0.5)
@@ -206,6 +241,16 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(rep["channels_created"], 1)
                 self.assertEqual(rep["proj_new"], 16)
                 self.assertTrue((arc_dir / man["archive"]).is_file())
+                self.assertEqual(rep["usage"]["responses"], 32)
+                self.assertEqual(rep["stop_counts"], {"final_answer": 16})
+                with patch("swarmorg.run.analyze_cohort", wraps=analyze_cohort) as score:
+                    _analyze_archives(arc_dir)
+                    _analyze_archives(arc_dir)
+                    score.assert_called_once()
+                    with (arc_dir / man["archive"]).open("ab") as fh:
+                        fh.write(b"unexpected bytes")
+                    with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                        _analyze_archives(arc_dir)
         finally:
             srv.shutdown(); srv.server_close()
 
