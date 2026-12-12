@@ -18,7 +18,7 @@
     "nemotron":  { "model_id": "nvidia/nemotron-3-ultra-550b-a55b", "free_oss": true, "tpm_limit": 0, "max_inflight": 128 }
   },
   "default_models": ["glm-flash", "kimi", "deepseek", "nemotron"],
-  "thinking_level": "medium",
+  "thinking_level": "none",
   "max_output_tokens": 32768,
   "max_turns_per_agent": 40,
   "cohort_seconds": 3600,

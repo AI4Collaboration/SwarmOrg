@@ -410,7 +410,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
     tresp = sum(v.get("responses", 0) for v in uvals)
     sc = score_project_tar(reg["task"], proj_bytes) if (include_scores and proj_bytes) else {}
     return {
-        "model": reg["model_alias"], "task": reg["task"], "N": N, "complete": bool(summ.get("complete")),
+        "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        "complete": bool(summ.get("complete")),
         "protocol": reg.get("schema"), "reason": summ.get("reason"),
         "stop_counts": dict(Counter(summ.get("finished", {}).values())),
         "usage": {k: sum(v.get(k, 0) for v in uvals) for k in

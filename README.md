@@ -21,7 +21,7 @@ For model-family comparisons, match tasks, sizes and settings across generations
 
 *Figure 1 ([PDF](figures/fig1_framework.pdf)). Our illustration uses four examples from [Horling & Lesser (2004)](https://doi.org/10.1017/S0269888905000317). The axes are illustrative, not a rule for classifying models.*
 
-**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v3 runner](swarmorg/run.py) allows up to 40 turns per agent and 3,600 seconds per cohort. It stops an agent on a final answer or three consecutive identical tool turns with unchanged results. Earlier runs used different stopping rules.
+**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v3 runner](swarmorg/run.py) uses each model's native default reasoning effort (`thinking_level: none`, omitting overrides) and allows up to 40 turns per agent and 3,600 seconds per cohort. It stops an agent on a final answer or three consecutive identical tool turns with unchanged results. Earlier runs used different stopping rules.
 
 **Preview one model** with Python 3.12 and Docker. Both plans below are dry runs. Add `--execute` only after checking `pending_cohorts` and `max_agent_turns`.
 
@@ -29,7 +29,7 @@ For model-family comparisons, match tasks, sizes and settings across generations
 python3.12 -m pip install -e .
 docker build -t swarmorg-sci:latest .
 
-# Core: 30 runs. Use --populations 16 64 for the 20 swarm runs alone.
+# Core: 30 runs (pass --repeats 3 for three seeds in one --out directory).
 python3.12 -m swarmorg.run --suite focused --models deepseek --populations 1 16 64 --out ../swarmorg-v3
 
 # Optional: only Navier–Stokes and circle packing at N = 128.
@@ -38,7 +38,7 @@ python3.12 -m swarmorg.run --suite focused --models deepseek --populations 128 -
 
 - **Other suites:** The CLI default, `main`, runs 16, 64 and 128 on all ten tasks, without solo runs. `solo` runs only `N = 1`. `ablations` tests `no_broadcast` and `blackboard_only` on three tasks at 64 and 128. `all` combines these three suites (52 runs per model).
 - **Budget:** Set `OPENAI_API_KEY` or pass `--key-file` for remote endpoints. Unlisted remote models require `--allow-paid`. Check pricing even for listed models. `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across models per invocation. In-flight requests can exceed the threshold.
-- **Results:** Use a fresh `--out` per repeat and protocol. Reusing it skips completed runs and keeps partial attempts separate. `index.json` records usage; `analysis.json` contains communication, file and task metrics. To rescore, run `python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json`.
+- **Results:** Use `--repeats 3` to collect independent seeds under one `--out` (repeat 1 keeps the unsuffixed archive name; repeats 2+ append `-r2`, `-r3`). Reusing `--out` skips completed runs and keeps partial attempts separate. `index.json` records usage; `analysis.json` contains communication, file and task metrics. To rescore, run `python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json`.
 
 <details>
 <summary>Ten research tasks and how results are checked</summary>

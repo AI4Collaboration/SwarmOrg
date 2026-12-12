@@ -39,8 +39,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.kill_actor = AsyncMock()
         self.sandbox.exec_command = AsyncMock()
 
-    def plan(self, suite="main", populations=None, tasks=None):
-        return build_suite_plan(suite=suite, models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg)
+    def plan(self, suite="main", populations=None, tasks=None, repeats=1):
+        return build_suite_plan(suite=suite, models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg, repeats=repeats)
 
     async def run_one(self, chat, population=1):
         return await run_cohort(task_id="open-circle-packing", population=population, model_cfg=self.model,
@@ -220,3 +220,31 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         post.assert_awaited_once()
         self.assertFalse(json.loads(marker.read_text())["complete"])
         self.assertEqual(orphan.read_bytes(), b"partial")
+
+    async def test_native_default_reasoning_and_repeats_reuse_seed_one(self):
+        self.assertEqual(self.cfg["thinking_level"], "none")
+        one = self.plan("solo", tasks=["open-circle-packing"], repeats=1)
+        three = self.plan("solo", tasks=["open-circle-packing"], repeats=3)
+        self.assertEqual([r["repeat"] for r in three], [1, 2, 3])
+        self.assertEqual(three[0]["cohort_id"], one[0]["cohort_id"])
+        self.assertEqual(three[1]["cohort_id"], f"{one[0]['cohort_id']}-r2")
+        self.assertEqual(three[2]["cohort_id"], f"{one[0]['cohort_id']}-r3")
+        with self.assertRaises(ValueError):
+            self.plan("solo", tasks=["open-circle-packing"], repeats=0)
+
+        seen_reqs = []
+
+        async def record_chat(req):
+            seen_reqs.append(dict(req))
+            return answer()
+
+        with patch.object(ChatClient, "chat_completion", side_effect=record_chat):
+            first = await execute_matrix(rows=one, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual([r["status"] for r in first["runs"]], ["archived"])
+            two = self.plan("solo", tasks=["open-circle-packing"], repeats=2)
+            second = await execute_matrix(rows=two, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual([r["status"] for r in second["runs"]], ["skipped_archived", "archived"])
+        self.assertEqual(len(seen_reqs), 2)
+        for req in seen_reqs:
+            self.assertNotIn("reasoning", req)
+            self.assertNotIn("reasoning_effort", req)

@@ -94,7 +94,7 @@ def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_
     return [{"alias": n, **cfg["models"][n], **({"model_id": model_map[n]} if model_map and n in model_map else {})} for n in chosen]
 
 
-def _cohort_id(cfg, model_id, task, pop, mode):
+def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1):
     # Suite names, concurrency and run-wide spend limits do not change a cell.
     settings = {k: cfg[k] for k in (
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
@@ -103,12 +103,14 @@ def _cohort_id(cfg, model_id, task, pop, mode):
     identity = ["swarmorg-v3", cfg["api_base"].rstrip("/"), model_id, task, PROBLEMS[task],
                 pop, {**cfg["comms"], "mode": mode}, settings]
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
-    return f"{task}-n{pop}-{digest}"
+    return f"{task}-n{pop}-{digest}" if repeat == 1 else f"{task}-n{pop}-{digest}-r{repeat}"
 
 
-def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any], repeats: int = 1) -> list[dict[str, Any]]:
     if suite not in {"main", "solo", "all", "focused", "ablations"}:
         raise ValueError(f"Unknown suite: {suite}")
+    if repeats < 1:
+        raise ValueError("repeats must be positive")
     if not models or len({m["model_id"] for m in models}) != len(models):
         raise ValueError("Select distinct model IDs")
     if len({m["alias"] for m in models}) != len(models) or any(
@@ -132,7 +134,7 @@ def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[st
         raise ValueError("Select a suite or override the communication mode, not both")
     rows = []
 
-    def add(sizes, problems, comms):
+    def add(sizes, problems, comms, repeat: int):
         for n in dict.fromkeys(sizes):
             if populations is not None and n not in populations:
                 continue
@@ -146,21 +148,22 @@ def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[st
                     rows.append({
                         "suite": "main" if effective == "native" else effective,
                         "comms_mode": effective, "alias": model["alias"], "model_cfg": model,
-                        "task": task, "population": n,
-                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, effective),
+                        "task": task, "population": n, "repeat": repeat,
+                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, effective, repeat),
                     })
 
-    if suite in ("solo", "all"):
-        add([1], TASKS, "solo")
-    if suite in ("main", "all"):
-        add(populations if suite == "main" and populations else cfg["populations"], TASKS, mode)
-    if suite == "focused":
-        focused = cfg["focused"]
-        add(focused["populations"], TASKS, mode)
-        add([focused["stress_population"]], focused["stress_tasks"], mode)
-    if suite in ("ablations", "all"):
-        for restriction in ("no_broadcast", "blackboard_only"):
-            add(cfg["ablations"]["populations"], cfg["ablations"]["tasks"], restriction)
+    for repeat in range(1, repeats + 1):
+        if suite in ("solo", "all"):
+            add([1], TASKS, "solo", repeat)
+        if suite in ("main", "all"):
+            add(populations if suite == "main" and populations else cfg["populations"], TASKS, mode, repeat)
+        if suite == "focused":
+            focused = cfg["focused"]
+            add(focused["populations"], TASKS, mode, repeat)
+            add([focused["stress_population"]], focused["stress_tasks"], mode, repeat)
+        if suite in ("ablations", "all"):
+            for restriction in ("no_broadcast", "blackboard_only"):
+                add(cfg["ablations"]["populations"], cfg["ablations"]["tasks"], restriction, repeat)
     if not rows:
         raise ValueError("No matching cohorts; check --suite, --tasks and --populations")
     if len({r["cohort_id"] for r in rows}) != len(rows):
@@ -232,7 +235,7 @@ def _save_gzip(path: Path, data: Any):
         gz.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
-async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None) -> dict[str, Any]:
+async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     inputs = build_cohort_inputs(task_id, population, comms_mode=cfg["comms"]["mode"])
@@ -244,10 +247,10 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg)
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await asyncio.to_thread(sandbox.start)
-        return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir)
+        return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, repeat=repeat)
 
 
-async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir):
+async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, *, repeat: int = 1):
     ccfg = cfg["comms"]
     mode, population = inputs["comms_mode"], inputs["population"]
     allow_bc = mode not in ("no_broadcast", "blackboard_only", "solo") and bool(ccfg.get("allow_broadcast", True))
@@ -258,7 +261,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir)
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
         "schema": "swarmorg-v3", "task": inputs["task_id"], "domain": inputs["domain"],
-        "population": population, "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
+        "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
         "comms": {**ccfg, "mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch},
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
@@ -550,7 +553,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
             for ti in range(1, cfg["max_attempts"] + 1):
                 print(f"START {al} {rdir.name}", flush=True)
                 try:
-                    last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=rcfg, api_key=api_key, out_dir=rdir, client=clients[al])
+                    last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=rcfg, api_key=api_key, out_dir=rdir, client=clients[al], repeat=r.get("repeat", 1))
                 except Exception as exc:
                     last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
                 if last.get("complete"):
@@ -603,6 +606,7 @@ def main() -> int:
     ap.add_argument("--suite", choices=("main", "solo", "ablations", "all", "focused"), default="main")
     ap.add_argument("--tasks", nargs="+", choices=TASKS, default=None)
     ap.add_argument("--populations", nargs="+", type=int, default=None)
+    ap.add_argument("--repeats", type=int, default=1, help="Independent repeats per cohort cell (repeat 1 keeps unsuffixed archive name)")
     ap.add_argument("--max-turns", type=int, default=None)
     ap.add_argument("--cohort-seconds", type=int, default=None)
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
@@ -632,7 +636,7 @@ def main() -> int:
         ap.error("--out must be outside the repository")
     try:
         models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
-        rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg)
+        rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
         free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss")}
         remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS
         requires_opt_in = remote and any(m["model_id"] not in free for m in models)
