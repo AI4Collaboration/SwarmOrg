@@ -111,20 +111,27 @@ def handle_exec(msg: dict) -> dict:
     pre = ["umask 000"]
     if (ml := int(msg.get("command_memory_limit_mb", 0))) > 0: pre.append(f"ulimit -v {ml * 1024} 2>/dev/null || true")
     if (nl := int(msg.get("command_nproc_limit", 0))) > 0: pre.append(f"ulimit -u {nl} 2>/dev/null || true")
-    sname = f".cmd_{msg.get('id', 0)}_{threading.get_ident()}.sh"
-    hscript = Path(f"/proc/{ns_pid}/root/tmp/{sname}")
-    hscript.write_text("; ".join(pre) + "\n" + msg["command"] + "\n", encoding="utf-8")
-    os.chown(hscript, uid, uid); os.chmod(hscript, 0o600)
-    argv = [
-        "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
-        "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
-        "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "TERM=xterm", "LANG=C.UTF-8", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
-        "MKL_NUM_THREADS=1", "NUMEXPR_NUM_THREADS=1", "PYTHONDONTWRITEBYTECODE=1", "MPLBACKEND=Agg",
-        "bash", "-l", f"/tmp/{sname}",
-    ]
-    t0 = time.monotonic()
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    script = ("; ".join(pre) + "\n" + msg["command"] + "\n").encode("utf-8")
+    sfd = os.memfd_create("cmd", os.MFD_CLOEXEC)
+    try:
+        view = memoryview(script)
+        while view:
+            view = view[os.write(sfd, view):]
+        os.lseek(sfd, 0, os.SEEK_SET)
+        os.fchown(sfd, uid, uid); os.fchmod(sfd, 0o400)
+        argv = [
+            "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
+            "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
+            "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "TERM=xterm", "LANG=C.UTF-8", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
+            "MKL_NUM_THREADS=1", "NUMEXPR_NUM_THREADS=1", "PYTHONDONTWRITEBYTECODE=1", "MPLBACKEND=Agg",
+            "bash", "-l", f"/proc/self/fd/{sfd}",
+        ]
+        t0 = time.monotonic()
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
+    finally:
+        try: os.close(sfd)
+        except OSError: pass
     with PROCS_LOCK: ACTIVE_PROCS.add(proc)
     out_b, err_b, tot_o, tot_e, timed_out, flood = bytearray(), bytearray(), 0, 0, False, False
     try:
@@ -171,8 +178,6 @@ def handle_exec(msg: dict) -> dict:
             try:
                 if s: s.close()
             except OSError: pass
-        try: hscript.unlink(missing_ok=True)
-        except OSError: pass
     rc = 124 if timed_out else (137 if flood else (proc.returncode if proc.returncode is not None else -1))
     stxt = err_b.decode("utf-8", "replace") + (f"\n[command timed out after {int(timeout_s)}s]" if timed_out else ("\n[command terminated: output exceeded 4 MiB safety limit]" if flood else ""))
     return {"ok": True, "exit_code": rc, "stdout": out_b.decode("utf-8", "replace"), "stderr": stxt, "output_truncated": (tot_o > max_b or tot_e > max_b or flood), "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}

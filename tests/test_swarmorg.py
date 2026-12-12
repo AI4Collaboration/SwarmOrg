@@ -185,11 +185,14 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(r2["exit_code"], 0)
                 self.assertIn("line1", r2["stdout"])
                 self.assertIn("line2", r2["stdout"])
-                # Output-flood & timeout containment
+                # Output-flood, timeout & full-/tmp containment
                 rf = await sb.exec_command("Research03", "yes AAAAA", timeout=10.0)
                 self.assertTrue(rf["output_flood"] and rf["exit_code"] == 137)
                 rt = await sb.exec_command("Research04", "sleep 30", timeout=1.0)
                 self.assertTrue(rt["timed_out"] and rt["exit_code"] == 124)
+                await sb.exec_command("Research05", "dd if=/dev/zero of=/tmp/fill bs=1M 2>/dev/null || true", timeout=10.0)
+                rrec = await sb.exec_command("Research05", "rm -f /tmp/fill && echo recovered", timeout=10.0)
+                self.assertTrue(rrec.get("ok") and rrec["exit_code"] == 0 and rrec["stdout"].strip() == "recovered")
                 print(f"\n[N=128 SANDBOX] startup={info['startup_seconds']:.2f}s | 128_cmds={dt:.2f}s | cross-UID & containment OK")
 
             asyncio.run(_checks())

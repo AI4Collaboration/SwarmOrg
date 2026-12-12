@@ -248,3 +248,20 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         for req in seen_reqs:
             self.assertNotIn("reasoning", req)
             self.assertNotIn("reasoning_effort", req)
+
+    async def test_empty_assistant_message_retries_but_length_does_not(self):
+        client = self.client(max_retries=2)
+        empty = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}], "usage": {"total_tokens": 5}}
+        truncated = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}], "usage": {"total_tokens": 5}}
+        client._client.post = AsyncMock(side_effect=[
+            httpx.Response(200, json=empty),
+            httpx.Response(200, json=answer()),
+            httpx.Response(200, json=truncated),
+        ])
+        with patch("swarmorg.client.asyncio.sleep", new=AsyncMock()):
+            res1 = await client.chat_completion({})
+            res2 = await client.chat_completion({})
+        self.assertEqual(res1["choices"][0]["message"]["content"], "Done.")
+        self.assertEqual(res2["choices"][0]["finish_reason"], "length")
+        self.assertEqual(client.stats["requests"], 3)
+        self.assertEqual(client.stats["retries"], 1)

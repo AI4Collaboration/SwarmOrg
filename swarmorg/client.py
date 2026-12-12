@@ -1,8 +1,7 @@
-"""Async HTTP/2 OpenAI-compatible chat client with 400 parameter auto-adaptation, retries, TPM pacing, and cost guardrails."""
+"""Async HTTP/1.1 OpenAI-compatible chat client with 400 parameter auto-adaptation, retries, TPM pacing, and cost guardrails."""
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-import importlib.util
 import json
 import math
 import random
@@ -15,7 +14,6 @@ import httpx
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
 _RESET_RE = re.compile(r"(?:(\d+)m)?(\d+(?:\.\d+)?)s")
-_HAS_H2 = importlib.util.find_spec("h2") is not None
 
 
 class FatalProviderError(RuntimeError):
@@ -116,9 +114,9 @@ class ChatClient:
         self._use_mct = False
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, **usage_counts({})}
         self._client = httpx.AsyncClient(
-            http2=_HAS_H2,
+            http2=False,
             timeout=httpx.Timeout(request_timeout, connect=30.0),
-            limits=httpx.Limits(max_connections=512, max_keepalive_connections=512, keepalive_expiry=60.0),
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=512, keepalive_expiry=30.0),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"},
         )
 
@@ -211,8 +209,12 @@ class ChatClient:
                     if not error:
                         choices = data.get("choices")
                         if isinstance(choices, list) and choices and isinstance(choices[0], dict) and isinstance(choices[0].get("message"), dict):
-                            return data
-                        detail, status = "Empty choices/message", None
+                            msg = choices[0]["message"]
+                            if msg.get("tool_calls") or msg.get("content") or msg.get("refusal") or choices[0].get("finish_reason") in ("length", "content_filter"):
+                                return data
+                            detail, status = "Empty assistant message", None
+                        else:
+                            detail, status = "Empty choices/message", None
                     else:
                         code = error.get("code") if isinstance(error, dict) else None
                         status = int(code) if str(code).isdigit() else None
