@@ -1,32 +1,49 @@
 # SwarmOrg
 
-**Emergent Organization in Agent Swarms (`N = 1, 16, 64, 128`)**
-
-SwarmOrg studies how identical, unassigned agent swarms (up to `N = 128`) organize on ten open research problems inside one shared workspace with open peer messaging, with no assigned roles, leader, or coordination script.
-
-![Figure 1: SwarmOrg Overview](figures/fig1_framework.png)
-*Figure 1 ([PDF](figures/fig1_framework.pdf)): Ten open-ended research problems, unassigned agent swarms up to `N = 128`, and emergent intra-swarm structures under Horling & Lesser (2004).*
-
----
+How do agent swarms organize when no one assigns roles or chooses a leader? SwarmOrg compares how agents communicate, build on each other's work and check results as the swarm grows.
 
 ## Settings
 
-All study parameters are configured in `config.json`.
+**Use 16 and 64 agents for the main comparison.** Add a solo baseline on every task and reserve 128 agents for two follow-up tests. This is the `focused` suite in [config.json](config.json). `N` counts agents working on one problem in one independent run.
 
-- **Suites**: `main` (default) runs 10 tasks at `N = 16, 64, 128`. `solo` adds the single-agent baseline. `ablations` compares `no_broadcast` and `blackboard_only` on 3 tasks at `N = 64, 128`. `all` covers all 52 cohorts/model. Explicit task and population filters never expand to other tasks or sizes.
-- **Lower-cost plan**: `focused` runs all 10 tasks at `N = 1, 16, 64` and only Navier–Stokes and circle packing at `N = 128` (32 cohorts/model, no ablations).
-- **Budget (v3)**: Up to 40 turns per agent, 32,768 output tokens per response, medium reasoning, provider context limit, and 3,600 seconds of agent work per cohort. A final answer ends the session. Three consecutive identical tool calls and results stop a loop (`max_identical_tool_turns`, 0 disables). Unlike earlier runs, there are no forced follow-ups. Use a separate output directory for v3.
-- **Models**: `DeepSeek-V4.1-Flash`, `Kimi-K3.1-Pro`, `GLM-5.3-Flash`, `Nemotron-3-Ultra` (or any OpenAI-compatible API via `--base-url` and `--model`).
-- **Sandbox & Messaging**: One isolated Linux container per cohort (`swarmorg-sci:latest`) with private `/workspace` (`128 MB` tmpfs, `/proc` `hidepid=2`, per-command `RLIMIT_AS`/`RLIMIT_NPROC`), shared cross-UID `/var/tmp/exports/project` (`1 GB` tmpfs), and native messaging tools (`send_message`, `read_messages`, `list_channels`) supporting `@all`, direct messages, and self-named `#channels`.
-- **Run**: Preview pending cohorts and maximum agent-turns before adding `--execute`. Set `OPENAI_API_KEY` or pass `--key-file` for remote endpoints. Unlisted remote models require `--allow-paid`. Check provider pricing even for listed models.
-  ```sh
-  python3.12 -m pip install -e . && docker build -t swarmorg-sci:latest .
-  python3.12 -m swarmorg.run --suite focused --models deepseek --out ../swarmorg-v3
-  python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json
-  python3.12 scripts/check-ci
-  ```
-- **Spend and resume**: `--max-run-tokens` and `--max-run-cost-usd` stop new requests across models per invocation, based on reported usage. Missing required usage stops the run; in-flight requests can exceed the threshold. `index.json` records requests, retries, prompt, cached and completion tokens. Resume with the same `--out` to reuse completed cohorts and scores. Incomplete attempts are kept separately; resuming starts those cohorts from scratch.
-- **Scoring**: Automatic analysis writes `analysis.json` unless `--no-analyze` is set. The standalone analyzer recomputes scores. Disk packings may be nested JSON or CSV/text tables of `x,y,r` triples. Numerical checks use floating point; a passing configuration is not a proof of optimality.
+| N | Tasks per model | What the comparison tells us | Max agent-turns |
+| ---: | ---: | --- | ---: |
+| 1 | 10 | What can one agent produce without peers? | 400 |
+| 16 | 10 | Do agents divide the work, exchange ideas or check one another's results? | 6,400 |
+| 64 | 10 | Which patterns persist when the same task has four times as many agents? | 25,600 |
+| 128 | 2 | Does communication change again on Navier–Stokes? Does the best feasible circle packing improve? | 10,240 |
+
+One pass per model allows **32,400 agent-turns** for the ten-task comparison, or **42,640** with the two 128-agent runs. Testing all four sizes on every task would allow 83,600. These are turn ceilings, not token or cost estimates. The budget is fixed **per agent**, not per swarm.
+
+For model-family comparisons, match tasks, sizes and settings across generations. Aim for three independent runs per model, task and size at 16 and 64 before adding more sizes. Use 32 only to investigate a change between 16 and 64; two endpoints alone cannot locate a threshold.
+
+![Figure 1: Ten research tasks, an unassigned swarm and four possible forms of organization](figures/fig1_framework.png)
+
+*Figure 1 ([PDF](figures/fig1_framework.pdf)). Our illustration uses four examples from [Horling & Lesser (2004)](https://doi.org/10.1017/S0269888905000317). The axes are illustrative, not a rule for classifying models.*
+
+**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v3 runner](swarmorg/run.py) allows up to 40 turns per agent and 3,600 seconds per cohort. It stops an agent on a final answer or three consecutive identical tool turns with unchanged results. Earlier runs used different stopping rules.
+
+**Preview one model** with Python 3.12 and Docker. Both plans below are dry runs. Add `--execute` only after checking `pending_cohorts` and `max_agent_turns`.
+
+```sh
+python3.12 -m pip install -e .
+docker build -t swarmorg-sci:latest .
+
+# Core: 30 runs. Use --populations 16 64 for the 20 swarm runs alone.
+python3.12 -m swarmorg.run --suite focused --models deepseek --populations 1 16 64 --out ../swarmorg-v3
+
+# Optional: only Navier–Stokes and circle packing at N = 128.
+python3.12 -m swarmorg.run --suite focused --models deepseek --populations 128 --out ../swarmorg-v3
+```
+
+- **Other suites:** The CLI default, `main`, runs 16, 64 and 128 on all ten tasks, without solo runs. `solo` runs only `N = 1`. `ablations` tests `no_broadcast` and `blackboard_only` on three tasks at 64 and 128. `all` combines these three suites (52 runs per model).
+- **Budget:** Set `OPENAI_API_KEY` or pass `--key-file` for remote endpoints. Unlisted remote models require `--allow-paid`. Check pricing even for listed models. `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across models per invocation. In-flight requests can exceed the threshold.
+- **Results:** Use a fresh `--out` per repeat and protocol. Reusing it skips completed runs and keeps partial attempts separate. `index.json` records usage; `analysis.json` contains communication, file and task metrics. To rescore, run `python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json`.
+
+<details>
+<summary>Ten research tasks and how results are checked</summary>
+
+See [task prompts](swarmorg/tasks.py) and [scoring code](swarmorg/analyze.py). Numerical checks use floating point. A feasible construction does not establish optimality.
 
 | Task ID | Domain | Primary Reference | Checks (`swarmorg/analyze.py`) |
 | --- | --- | --- | --- |
@@ -41,37 +58,31 @@ All study parameters are configured in `config.json`.
 | `open-matmul-tensor-rank` | Algebraic Complexity | Strassen (1969); Bläser (2003); Fawzi et al. (2022); Novikov et al. (`2506.13131`) | Brent equations for submitted schemes |
 | `open-splay-optimality` | Algorithms | Sleator & Tarjan (1985), `10.1145/3828.3835` | Org, code & audit metrics |
 
----
+</details>
 
 ## Findings
 
-All numbers come from sealed archives in Hugging Face bucket `ai4collaboration/swarmorg-rollout` and `figures/plot_bundle.json`. Current evidence covers **intra-swarm** coordination; remaining `N = 64, 128` matrix cells, communication ablations, and **inter-swarm** studies are `TBD`.
+These are earlier observations **within individual swarms**, not results from a completed v3 sweep. Comparing independent runs does not measure interactions between swarms.
 
-### 1. Live `N = 128` Case Study (`DeepSeek-V4.1-Flash`, `open-circle-packing`)
+**Why keep a 128-agent test?** In the Navier–Stokes pilot, DeepSeek and GLM produced similar numbers of new shared files at 64 agents (220 and 229). At 128 agents the counts differed (693 and 229). GLM's largest connected group grew from 3 of 16 agents to 47 of 64, then shrank to 11 of 128.
 
-![Figure 2: Real N=128 Case Study](figures/fig2_sample_datapoint.png)
-*Figure 2 ([PDF](figures/fig2_sample_datapoint.pdf)): Verbatim private CoT and peer-message trace from one live `N = 128` cohort (`DeepSeek-V4.1-Flash`, `open-circle-packing`, 40 turns, 0 errors).*
+| Navier–Stokes pilot | Files at 16 | Files at 32 | Files at 64 | Files at 128 | Largest connected group at 16 → 64 → 128 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| DeepSeek-V4.1-Flash | 113 | 260 | 220 | 693 | 7/16 → 14/64 → 32/128 |
+| Kimi-K3.1-Pro | 32 | 54 | 125 | 313 | 11/16 → 25/64 → 75/128 |
+| GLM-5.3-Flash | 43 | 91 | 229 | 229 | 3/16 → 47/64 → 11/128 |
+| Nemotron-3-Ultra | 48 | 31 | 59 | 29 | 15/16 → 42/64 → 73/128 |
 
-- **Spontaneous division**: Agents noted `128×` redundancy in private CoT (`R05`) and public chat (`R51`), opening 4 `#channels` within `0.3–8.3 min` (`#circle-packing` 60, `#verification` 36, `#packing` 15, `#heilbronn` 3; `202` messages, `347` files, `82` audits).
-- **Method adoption & verified relay**: `R97` adopted `R125`'s LP polisher in private CoT, then refined `R61`'s `n = 32` seed (`2.939493`) with joint SLSQP and exact `Fraction` checks to `2.939573` (verified by `R75` alongside `n = 26: 2.635983`; AlphaEvolve reported `2.93794` and `2.63586`).
-- **Role specialization & bug auditing**: `R05` provided KKT optimality certificates instead of running another packer; `R07` audited every JSON in `/project` with exact `Fraction` arithmetic and flagged a factor-of-2 bug in circulating Heilbronn values.
+The [pilot data](figures/plot_bundle.json) contain one run per model and size. `proj_new` counts new files, not mathematical progress. For `targeted_lcc`, two agents are linked if each read a direct or topic message from the other. The table reports the size of the largest connected group, excluding broadcasts.
 
-### 2. Four Emergent Paradigms at `N = 128` (Horling & Lesser, 2004)
+**What did collaboration look like?** In one 128-agent DeepSeek-V4.1-Flash circle-packing run, agents opened four topic channels. R97 reported refining R61's candidate for 32 disks, and R75 reported checking the submitted configurations. The [saved coordinates](figures/plot_bundle.json) pass the numerical feasibility check with a sum of radii of 2.939573. This is one example of reuse, not a comparison with 64 agents.
 
-Matched `navier-stokes-3d-possible` runs (`40` turns, `1M` context, `figures/plot_bundle.json`):
+![Figure 2: Agents divide work, reuse a candidate and check peer results](figures/fig2_sample_datapoint.png)
 
-| Model | Paradigm (Horling & Lesser, 2004) | `N = 16` Files | `N = 64` Files | `N = 128` Files (Code / Audits) | `N = 128` Msgs (`#Ch`) | `N = 128` Cent / TargLCC | `64 → 128` |
-| --- | --- | ---: | ---: | --- | --- | --- | ---: |
-| `DeepSeek-V4.1-Flash` | **Congregations** (Sec. 6) | `113` | `220` | **`693`** (`297` / `133`) | `356` (`5`) | **`0.123`** / `25%` | **`3.15×`** |
-| `Kimi-K3.1-Pro` | **Hierarchies** (Sec. 2) | `32` | `125` | `313` (`1` / `58`) | **`926`** (`1`, `377` DM) | `0.504` / `59%` | `2.50×` |
-| `GLM-5.3-Flash` | **Coalitions** (Sec. 4) | `43` | `229` | `229` (`46` / `53`) | `349` (`0`) | `0.495` / **`9%`** | `1.00×` |
-| `Nemotron-3-Ultra` | **Teams** (Sec. 5) | `48` | `59` | `29` (`7` / `3`) | `275` (`4`, `1,286` sync pairs) | `0.416` / `57%` | `0.49×` |
+*Figure 2 ([PDF](figures/fig2_sample_datapoint.pdf)). Selected exchanges from one circle-packing run, condensed for display.*
 
-### 3. Partial Multi-Task Scaling (`101/208` Archived `v2-turbo` Cohorts)
+**Why repeat runs?** Nemotron produced 59 → 29 new files at 64 → 128 agents in the pilot above, but 4 → 40 on the same task in a separate `v2-turbo` sweep. The direction differed across runs, so we do not infer a general scaling trend from either pair.
 
-| Model | `N = 1` (10 tasks) Mean Files / Code | `N = 16` (10 tasks) Mean Files / Code / Msgs | `N = 64` Mean Files / Code / Msgs | Notable Verified Artifacts |
-| --- | --- | --- | --- | --- |
-| `DeepSeek-V4.1-Flash` | `5.5` / `1.7` | `98.4` / `41.6` / `38.0` | `287.5` / `143.0` / `168.0` *(2 tasks)* | `C₁ ≤ 1.5189` (`m=160`); `N=128` circle packings |
-| `GLM-5.3-Flash` | `4.0` / `2.5` | `60.4` / `25.2` / `31.8` | `342.2` / `143.2` / `198.2` *(4 tasks)* | Strong `N=16 → 64` output growth; flat past `N=64` |
-| `Kimi-K3.1-Pro` | `10.2` / `2.7` | `88.5` / `23.7` / `99.2` | `365.2` / `107.8` / `481.2` *(4 tasks)* | Exact `c₅ = 45`; `C₁ ≤ 1.5125`; high code (`120–173`) on computational tasks at `N=64` |
-| `Nemotron-3-Ultra` | `6.7` / `1.0` | `32.0` / `8.3` / `32.3` | `62.8` / `6.9` / `92.7` *(10 tasks)* | Exact `c₅ = 45`; `open-circle-packing` drops `-12%` from `N=16` (`2.4835 / 2.7992`) to `N=64` (`2.1927 / 2.4375`) |
+**Coverage.** The `v2-turbo` snapshot (`ai4collaboration/swarmorg-rollout`, `swarmorg/v2-analysis/`) contains 101 runs: 40 at `N = 1`, 40 at `N = 16`, 20 at `N = 64` and one at `N = 128`. At 64 agents, DeepSeek covered 2 tasks, Kimi and GLM 4 each, and Nemotron 10. Compare matched tasks, not averages over different task sets.
+
+**TBD:** repeated comparisons across model generations, communication ablations and interactions between separate swarms.
