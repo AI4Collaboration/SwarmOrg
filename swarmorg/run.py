@@ -94,13 +94,13 @@ def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_
     return [{"alias": n, **cfg["models"][n], **({"model_id": model_map[n]} if model_map and n in model_map else {})} for n in chosen]
 
 
-def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1):
+def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = "swarmorg-v4"):
     # Suite names, concurrency and run-wide spend limits do not change a cell.
     settings = {k: cfg[k] for k in (
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
-    identity = ["swarmorg-v3", cfg["api_base"].rstrip("/"), model_id, task, PROBLEMS[task],
+    identity = [schema, cfg["api_base"].rstrip("/"), model_id, task, PROBLEMS[task],
                 pop, {**cfg["comms"], "mode": mode}, settings]
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
     return f"{task}-n{pop}-{digest}" if repeat == 1 else f"{task}-n{pop}-{digest}-r{repeat}"
@@ -238,7 +238,7 @@ def _save_gzip(path: Path, data: Any):
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
-    inputs = build_cohort_inputs(task_id, population, comms_mode=cfg["comms"]["mode"])
+    inputs = build_cohort_inputs(task_id, population, comms_mode=cfg["comms"]["mode"], max_turns=int(cfg["max_turns_per_agent"]))
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
         if client is None:
@@ -260,7 +260,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
 
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
-        "schema": "swarmorg-v3", "task": inputs["task_id"], "domain": inputs["domain"],
+        "schema": "swarmorg-v4", "task": inputs["task_id"], "domain": inputs["domain"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
         "comms": {**ccfg, "mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch},
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
@@ -310,7 +310,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             return bus.list_channels(actor)
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
-    async def _one(actor, tc):
+    async def _one(actor, tc, turn_label: str):
         usage[actor]["tools"] += 1
         fn = tc["function"]
         try:
@@ -319,8 +319,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             args = None
         result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
                   else {"ok": False, "error": "Expected a JSON object"})
-        output = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        return {"role": "tool", "tool_call_id": tc["id"], "content": output}
+        raw_output = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
+        return raw_output, {"role": "tool", "tool_call_id": tc["id"], "content": output}
 
     saves = {}
 
@@ -352,12 +353,13 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                     return
                 # Do not retry a partially executed turn: a sibling may already have
                 # written a file or delivered a message. Keep replies in call order.
+                turn_label = f"{counts['responses']}/{max_turns}"
                 async with asyncio.TaskGroup() as group:
-                    pending = [group.create_task(_one(actor, call)) for call in calls]
-                replies = [task.result() for task in pending]
-                msgs.extend(replies)
+                    pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
+                paired = [task.result() for task in pending]
+                msgs.extend(reply for _, reply in paired)
                 if repeat_limit:
-                    signature = [(c["function"], r["content"]) for c, r in zip(calls, replies)]
+                    signature = [(c["function"], raw) for c, (raw, _) in zip(calls, paired)]
                     streak = streak + 1 if signature == previous else 1
                     previous = signature
                     if streak >= repeat_limit:
@@ -467,13 +469,13 @@ def _preflight(rows, cfg, out_root):
             raise ValueError("Outputs and scratch must be outside the repository")
         if not 1 <= row["population"] <= cap or sched["cohort_concurrency"] < 1:
             raise ValueError("Cohort exceeds configured concurrency")
-        # The previous key omitted the endpoint, task text and stopping policy.
-        # Don't silently bill for a replay or treat old scores as v3 evidence.
+        # Don't silently bill for a replay or mix earlier protocol archives into a v4 output root.
         tag = "" if row["comms_mode"] in ("native", "solo") else "|" + row["comms_mode"]
         key = f"{row['model_cfg']['model_id']}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}"
-        old = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
-        if any(dest.glob(old + "*")):
-            raise ValueError(f"Earlier protocol found in {dest}; use a separate --out for v3")
+        old_v2 = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+        old_v3 = _cohort_id(cfg, row["model_cfg"]["model_id"], row["task"], row["population"], row["comms_mode"], schema="swarmorg-v3")
+        if any(dest.glob(old_v2 + "*")) or any(dest.glob(old_v3 + "*")):
+            raise ValueError(f"Earlier protocol found in {dest}; use a separate --out for v4")
         yield _resume_state(dest, work, row["cohort_id"])
 
 

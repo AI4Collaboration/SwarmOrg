@@ -256,7 +256,7 @@ analytical arguments and empirical ratio checks here.
 TASKS = tuple(PROBLEMS)
 
 
-def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:
+def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native", max_turns: int | None = None) -> dict:
     """Build identical zero-role opening materials for N agents (N=1 solo or N>=2 swarms)."""
     if task_id not in PROBLEMS:
         raise ValueError(f"Unknown task: {task_id}")
@@ -281,10 +281,11 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
         iface_extra = f"Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\nTargets: {targets}\n"
         prompt_comm = f"Your private workspace is /workspace, the shared project directory is {PROJECT}, and native messaging tools connect {actors[0]} through {actors[-1]}."
 
+    turn_line = f"Turn budget: up to {int(max_turns)} turns per participant.\n" if max_turns else ""
     env_txt = (
         f"Working directory: /workspace. Python 3 and standard system tools are available.\n"
         f"The project directory is {PROJECT}; save durable findings, scripts, and verified outputs there.\n"
-        f"Internet and package installation are unavailable.\n{comm_line}"
+        f"Internet and package installation are unavailable.\n{comm_line}{turn_line}"
     )
     peer_line = f"Participant address: {actors[0]}\n" if population == 1 else f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
     iface_txt = f"Cohort size: {population}\n{peer_line}{iface_extra}Shared project workspace: {PROJECT}\n"

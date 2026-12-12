@@ -135,8 +135,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         summary = await self.run_one(chat)
         self.assertEqual(summary["finished"]["Research01"], "repeated_tools")
         self.assertEqual(chat.await_count, 5)
+        reg = json.loads((self.root / "test/registration.json").read_text())
+        self.assertEqual(reg["schema"], "swarmorg-v4")
         msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
-        self.assertTrue(json.loads(msgs[-1]["content"])["output_truncated"])
+        last_tool = json.loads(msgs[-1]["content"])
+        self.assertTrue(last_tool["output_truncated"])
+        self.assertEqual(last_tool["turn"], "5/40")
+        from swarmorg.tasks import build_cohort_inputs
+        self.assertIn("up to 40 turns", build_cohort_inputs("open-circle-packing", 1, max_turns=40)["startup"]["Research01"]["/workspace/environment.txt"])
 
     async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
         self.cfg["cohort_seconds"] = 0.06

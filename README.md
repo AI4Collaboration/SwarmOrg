@@ -21,7 +21,7 @@ For model-family comparisons, match tasks, sizes and settings across generations
 
 *Figure 1 ([PDF](figures/fig1_framework.pdf)). Our illustration uses four examples from [Horling & Lesser (2004)](https://doi.org/10.1017/S0269888905000317). The axes are illustrative, not a rule for classifying models.*
 
-**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v3 runner](swarmorg/run.py) uses each model's native default reasoning effort (`thinking_level: none`, omitting overrides) and allows up to 40 turns per agent and 3,600 seconds per cohort. It stops an agent on a final answer or three consecutive identical tool turns with unchanged results. Earlier runs used different stopping rules.
+**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v4 runner](swarmorg/run.py) uses each model's native default reasoning effort (`thinking_level: none`, omitting overrides), allows up to 40 turns per agent (disclosed neutrally in `environment.txt` and as `"turn": "k/40"` in tool replies) and 3,600 seconds per cohort, and floors solo container memory to `command_memory_limit_mb` (2 GiB). It stops an agent on a final answer or three consecutive identical tool turns with unchanged results (ignoring `turn`). Earlier runs used different stopping rules.
 
 **Preview one model** with Python 3.12 and Docker. Both plans below are dry runs. Add `--execute` only after checking `pending_cohorts` and `max_agent_turns`.
 
