@@ -25,7 +25,7 @@ from swarmorg.analyze import (
 from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, resolve_api_key, run_cohort, select_models
-from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
 
@@ -57,6 +57,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         solo = build_cohort_inputs("open-circle-packing", 1)
         self.assertEqual(solo["comms_mode"], "solo")
         self.assertIn("independently", solo["startup"]["Research01"]["/workspace/environment.txt"])
+        self.assertGreaterEqual(compute_container_memory_mb(cfg, 1), cfg["sandbox"]["command_memory_limit_mb"])
 
     def test_message_bus_channels_aliases_and_pagination(self):
         actors = [f"Research{i:02d}" for i in range(1, 17)]

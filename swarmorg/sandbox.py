@@ -284,6 +284,18 @@ def compute_account_memory_mb(cfg: dict[str, Any], population: int) -> int:
     return default_mb
 
 
+def compute_container_memory_mb(cfg: dict[str, Any], population: int) -> int:
+    sb = cfg["sandbox"]
+    total = compute_account_memory_mb(cfg, population) * population
+    cmd_mb = int(sb.get("command_memory_limit_mb", 2048))
+    try:
+        host_mb = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) // (1024 * 1024)
+        floor = min(cmd_mb, max(total, int(host_mb * float(sb.get("host_memory_fraction", 0.75)))))
+    except (OSError, ValueError, AttributeError):
+        floor = cmd_mb
+    return max(total, floor)
+
+
 class SwarmOrgSandbox:
     def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any]):
         self.inputs, self.cfg = cohort_inputs, cfg
@@ -298,6 +310,7 @@ class SwarmOrgSandbox:
     def start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
         mem_mb = compute_account_memory_mb(self.cfg, self.population)
+        container_mem_mb = compute_container_memory_mb(self.cfg, self.population)
         cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
             "--label", "org.swarmorg.managed=true", "--label", f"org.swarmorg.owner-pid={os.getpid()}",
@@ -306,7 +319,7 @@ class SwarmOrgSandbox:
             "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--cap-add=FOWNER",
             "--cap-add=DAC_OVERRIDE", "--cap-add=DAC_READ_SEARCH", "--cap-add=KILL",
             "--security-opt=no-new-privileges", *_sec_opts(),
-            f"--memory={mem_mb * self.population}m",
+            f"--memory={container_mem_mb}m",
             f"--pids-limit={int(sb.get('pids_per_agent', 64)) * self.population + 128}",
             "--tmpfs", "/run/swarmorg:rw,nosuid,nodev,size=4m,mode=0700",
             "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=1m,mode=0700",
@@ -342,7 +355,7 @@ class SwarmOrgSandbox:
             self.close()
             raise RuntimeError(f"execd bootstrap failed: {boot}")
         self.startup_seconds = round(time.monotonic() - t0, 3)
-        return {"container": self.name, "image_id": self.image_id, "population": self.population, "account_memory_mb": mem_mb, "startup_seconds": self.startup_seconds}
+        return {"container": self.name, "image_id": self.image_id, "population": self.population, "account_memory_mb": mem_mb, "container_memory_mb": container_mem_mb, "startup_seconds": self.startup_seconds}
 
     def _read_loop(self) -> None:
         assert self.proc and self.proc.stdout
