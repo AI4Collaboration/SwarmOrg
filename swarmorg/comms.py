@@ -1,4 +1,5 @@
-"""Host-side O(1) MessageBus supporting public broadcast, direct messages, and self-named #channels."""
+"""Host-side messages with per-reader unread counts and chronological receipts."""
+from bisect import bisect_right
 import json
 import re
 import threading
@@ -24,7 +25,6 @@ class MessageBus:
         self.allow_channels = allow_channels
         self.max_read_chars = max_read_chars
         self._lock = threading.Lock()
-        self._seq = 0
         self._messages: list[dict[str, Any]] = []
         self._public: list[dict[str, Any]] = []
         self._chan_msgs: list[dict[str, Any]] = []
@@ -39,7 +39,7 @@ class MessageBus:
 
     @property
     def total_messages(self) -> int:
-        return self._seq
+        return len(self._messages)
 
     def unread_badge(self, actor: str) -> str:
         with self._lock:
@@ -89,8 +89,8 @@ class MessageBus:
         with self._lock:
             now_s, now_u = round(time.monotonic() - self._t0, 3), time.time()
             for scope, ch, recs in envelopes:
-                self._seq += 1
-                seq, mid = self._seq, f"m{self._seq:06d}"
+                seq = len(self._messages) + 1
+                mid = f"m{seq:06d}"
                 entry = {"seq": seq, "id": mid, "t_s": now_s, "sender": sender, "scope": scope, **({"channel": ch} if ch else {}), "recipients": recs, **({"subject": subj} if subj else {}), "body": trimmed}
                 msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj, "body_truncated": len(body) > MAX_BODY_CHARS, "_entry": entry, "_len": len(json.dumps(entry, ensure_ascii=False))}
                 self._messages.append(msg)
@@ -127,44 +127,55 @@ class MessageBus:
             return {"ok": False, "error": f"Unknown reader {reader}"}
         limit = max(1, min(100, int(limit or 30)))
         sc = (scope or "all").strip().lower()
+        if sc == "channels":
+            sc = "channel"
         with self._lock:
             seen, min_seq = self._seen[reader], (int(after_seq) if after_seq is not None else 0)
-            src = self._direct[reader] if sc == "direct" else (self._public if sc == "public" else (self._chan_msgs if sc in ("channel", "channels") else (self._by_chan.get(sc, ()) if sc.startswith("#") else self._messages)))
-            matched = [
-                m for m in src
-                if (after_seq is None or m["seq"] > min_seq)
-                and (sc != "all" or m["scope"] in ("public", "channel") or reader == m["sender"] or reader in m["recipients"])
-                and (not unread_only or (m["seq"] not in seen and m["sender"] != reader))
-            ]
-            out, used, newly = [], 0, []
-            for m in matched:
-                if len(out) >= limit or (out and used + m["_len"] > self.max_read_chars):
+            unread = self._unread[reader]
+            if sc == "all":
+                src, count = self._messages, sum(unread.values())
+            elif sc in unread:
+                src = {"direct": self._direct[reader], "public": self._public, "channel": self._chan_msgs}[sc]
+                count = unread[sc]
+            elif CHANNEL_RE.fullmatch(sc):
+                src, count = self._by_chan.get(sc, ()), self._unread_ch[reader].get(sc, 0)
+            else:
+                return {"ok": False, "error": "Use all, public, direct, channel, or #topic"}
+
+            # The common unread-only query already has an exact remaining count.
+            # For paginated/history reads count only visible matches beyond the cursor.
+            fast = unread_only and min_seq <= 0
+            matched = count if fast else 0
+            start = bisect_right(src, min_seq, key=lambda m: m["seq"]) if min_seq > 0 else 0
+            out, used = [], 0
+            for idx in range(start, len(src)):
+                if fast and (len(out) == count or len(out) == limit):
                     break
+                m = src[idx]
+                if m["scope"] == "direct" and reader != m["sender"] and reader not in m["recipients"]:
+                    continue
+                if unread_only and m["seq"] in seen:
+                    continue
+                if not fast:
+                    matched += 1
+                if len(out) >= limit or (out and used + m["_len"] > self.max_read_chars):
+                    if fast:
+                        break
+                    limit = len(out)
+                    continue
                 out.append(m["_entry"])
-                newly.append(m)
                 used += m["_len"]
-            for m in newly:
                 if m["seq"] not in seen:
                     seen.add(m["seq"])
-                    if m["sender"] != reader:
-                        ms = m["scope"]
-                        if ms == "public":
-                            self._unread[reader]["public"] = max(0, self._unread[reader]["public"] - 1)
-                        elif ms == "channel":
-                            self._unread[reader]["channel"] = max(0, self._unread[reader]["channel"] - 1)
-                            ch = m["channel"]
-                            if ch in self._unread_ch[reader]:
-                                self._unread_ch[reader][ch] -= 1
-                                if self._unread_ch[reader][ch] <= 0:
-                                    del self._unread_ch[reader][ch]
-                        elif reader in m["recipients"]:
-                            self._unread[reader]["direct"] = max(0, self._unread[reader]["direct"] - 1)
+                    unread[m["scope"]] -= 1
+                    if m["channel"]:
+                        self._unread_ch[reader][m["channel"]] -= 1
             now_s = round(time.monotonic() - self._t0, 3)
             self._receipts.append(
                 {"op": "read", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only, "messages": [{"id": x["id"], "seq": x["seq"], "sender": x["sender"], "scope": x["scope"], "channel": x.get("channel")} for x in out]}
                 if out else {"op": "read_empty", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only}
             )
-            return {"ok": True, "messages": out, "returned": len(out), "remaining_unread": len(matched) - len(out), "next_after_seq": out[-1]["seq"] if out else min_seq, "active_channels": sorted(self._channels)}
+            return {"ok": True, "messages": out, "returned": len(out), "remaining_unread": matched - len(out), "next_after_seq": out[-1]["seq"] if out else min_seq, "active_channels": sorted(self._channels)}
 
     def list_channels(self, actor: str) -> dict[str, Any]:
         with self._lock:

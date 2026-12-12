@@ -254,7 +254,6 @@ analytical arguments and empirical ratio checks here.
 }
 
 TASKS = tuple(PROBLEMS)
-ABLATION_TASKS = ("open-circle-packing", "open-ramsey-r55", "navier-stokes-3d-possible")
 
 
 def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native") -> dict:

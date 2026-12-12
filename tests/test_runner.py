@@ -1,0 +1,222 @@
+"""Cost and time regressions. No network or model credentials required."""
+import asyncio
+import gzip
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+
+from swarmorg.client import ChatClient, FatalProviderError, RunBudget
+from swarmorg.comms import MessageBus
+from swarmorg.run import build_suite_plan, execute_matrix, load_config, main, run_cohort, select_models
+
+
+def answer(*, command=None, reason="stop"):
+    message = {"role": "assistant", "content": "Done."}
+    if command:
+        message["tool_calls"] = [{"id": "call", "function": {
+            "name": "bash", "arguments": json.dumps({"command": command}),
+        }}]
+    return {
+        "choices": [{"message": message, "finish_reason": reason}],
+        "usage": {"prompt_tokens": 11, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 7}},
+    }
+
+
+class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cfg = load_config()
+        self.cfg["api_base"] = "http://localhost/v1"
+        self.model = select_models(self.cfg, custom_models=["mock"])[0]
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sandbox = self.enterContext(patch("swarmorg.run.SwarmOrgSandbox")).return_value
+        self.sandbox.start.return_value = {}
+        self.sandbox.export_final.return_value = {}
+        self.sandbox.kill_actor = AsyncMock()
+        self.sandbox.exec_command = AsyncMock()
+
+    def plan(self, suite="main", populations=None, tasks=None):
+        return build_suite_plan(suite=suite, models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg)
+
+    async def run_one(self, chat, population=1):
+        return await run_cohort(task_id="open-circle-packing", population=population, model_cfg=self.model,
+                                cfg=self.cfg, api_key="mock", out_dir=self.root / "test",
+                                client=Mock(chat_completion=chat))
+
+    def client(self, **kwargs):
+        client = ChatClient(api_base=self.cfg["api_base"], model_id="mock", api_key="mock", **kwargs)
+        self.addAsyncCleanup(client.close)
+        return client
+
+    def test_focused_and_filtered_plans(self):
+        focused = self.plan("focused")
+        full = self.plan("all")
+        self.assertEqual(len(focused), 32)
+        self.assertEqual({r["task"] for r in focused if r["population"] == 128},
+                         {"navier-stokes-3d-possible", "open-circle-packing"})
+        self.assertLess({r["cohort_id"] for r in focused}, {r["cohort_id"] for r in full})
+        self.assertEqual(len(self.plan("all", [16, 16])), 10)
+        with self.assertRaises(ValueError):
+            self.plan("ablations", [16])
+        with self.assertRaises(ValueError):
+            self.plan("main", [0])
+        self.cfg["scheduler"]["max_agents_per_model"] = 32
+        with self.assertRaises(ValueError):
+            self.plan("main", [64])
+        self.cfg["max_output_tokens"] //= 2
+        self.assertNotEqual(self.plan("focused", [1])[0]["cohort_id"], focused[0]["cohort_id"])
+
+    def test_private_messages_and_cursor(self):
+        sender, reader, third = ["Research01", "Research02", "Research03"]
+        bus = MessageBus([sender, reader, third])
+        bus.send_message(sender, "R02", "private")
+        bus.send_message(sender, "#lab", "one")
+        bus.send_message(sender, "all", "two")
+        self.assertFalse(bus.read_messages(third, scope="unknown")["ok"])
+        first = bus.read_messages(third, limit=1)
+        self.assertEqual(first["messages"][0]["body"], "one")
+        self.assertEqual(first["remaining_unread"], 1)
+        second = bus.read_messages(third, after_seq=first["next_after_seq"])
+        self.assertEqual(second["messages"][0]["body"], "two")
+        self.assertFalse(bus.unread_badge(third))
+        self.assertEqual(bus.read_messages(third, unread_only=False)["returned"], 2)
+        self.assertEqual(bus.read_messages(reader)["returned"], 3)
+
+    def test_remote_model_from_environment_needs_opt_in(self):
+        with patch.dict("os.environ", OPENAI_MODEL="org/other", OPENAI_BASE_URL="https://example.org/v1"), \
+             patch("sys.argv", ["swarmorg-run", "--execute", "--suite", "solo"]), \
+             patch("sys.stderr", new_callable=io.StringIO) as err, \
+             patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
+            main()
+        self.assertIn("--allow-paid", err.getvalue())
+        key.assert_not_called()
+
+    async def test_missing_price_stops_run_when_cap_is_enabled(self):
+        client = self.client(max_run_cost_usd=1)
+        client._client.post = AsyncMock(return_value=httpx.Response(200, json=answer()))
+        with self.assertRaisesRegex(FatalProviderError, "usage.cost"):
+            await client.chat_completion({})
+        with self.assertRaises(FatalProviderError):
+            await client.chat_completion({})
+        client._client.post.assert_awaited_once()
+
+    async def test_sandbox_closed_on_failed_start(self):
+        self.sandbox.start.side_effect = RuntimeError("startup failed")
+        with self.assertRaisesRegex(RuntimeError, "startup failed"):
+            await self.run_one(AsyncMock())
+        self.sandbox.close.assert_called_once()
+
+    async def test_length_stop_is_not_complete(self):
+        summary = await self.run_one(AsyncMock(return_value=answer(reason="length")))
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["finished"], {"Research01": "length"})
+
+    async def test_no_follow_up_after_final_answer(self):
+        chat = AsyncMock(return_value=answer())
+        summary = await self.run_one(chat, 16)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(chat.await_count, 16)
+        self.assertEqual(set(summary["finished"].values()), {"final_answer"})
+        self.assertEqual(summary["usage"]["Research01"]["tokens"], 15)
+        self.assertEqual(summary["usage"]["Research01"]["cached_tokens"], 7)
+        with self.assertRaises(FileExistsError):
+            await self.run_one(chat)
+
+    async def test_only_identical_consecutive_tool_results_stop(self):
+        self.cfg.update(max_tool_output_chars=20, max_identical_tool_turns=3)
+        chat = AsyncMock(return_value=answer(command="cat result"))
+        self.sandbox.exec_command.side_effect = [
+            {"exit_code": 0, "stdout": letter * 32} for letter in "ABCCC"
+        ]
+        summary = await self.run_one(chat)
+        self.assertEqual(summary["finished"]["Research01"], "repeated_tools")
+        self.assertEqual(chat.await_count, 5)
+        msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
+        self.assertTrue(json.loads(msgs[-1]["content"])["output_truncated"])
+
+    async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
+        self.cfg["cohort_seconds"] = 0.06
+
+        async def stalled(req):
+            if "Research01," in req["messages"][0]["content"]:
+                await asyncio.Event().wait()
+            return answer()
+
+        summary = await asyncio.wait_for(self.run_one(stalled, 2), timeout=2)
+        self.assertEqual(summary["reason"], "time_limit")
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["finished"], {"Research01": "cancelled", "Research02": "final_answer"})
+        self.assertEqual(len(list((self.root / "test/transcripts").glob("*.json.gz"))), 2)
+        self.sandbox.close.assert_called_once()
+
+    async def test_timeout_and_exhausted_transport_retries(self):
+        client = self.client(request_timeout=0.02, max_retries=1)
+
+        async def stall(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        client._client.post = AsyncMock(side_effect=stall)
+        summary = await asyncio.wait_for(self.run_one(client.chat_completion), timeout=2)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(client.stats["requests"], 1)
+        self.assertEqual(client._inflight_est, 0)
+
+    async def test_concurrent_unsupported_parameters(self):
+        client = self.client(max_retries=2)
+        barrier = asyncio.Barrier(2)
+
+        async def reply(url, content):
+            if "reasoning_effort" in json.loads(content):
+                await barrier.wait()
+                return httpx.Response(400, text="unsupported reasoning_effort")
+            return httpx.Response(200, json=answer())
+
+        client._client.post = reply
+        await asyncio.gather(*(client.chat_completion({"reasoning_effort": "medium"}) for _ in range(2)))
+        self.assertEqual(client.stats["requests"], 4)
+        self.assertEqual(client.stats["retries"], 2)
+
+    async def test_budget_checked_after_queue_and_shared_between_models(self):
+        budget = RunBudget(max_tokens=15)
+        first, second = self.client(budget=budget, max_inflight=1), self.client(budget=budget)
+        first._client.post = AsyncMock(return_value=httpx.Response(200, json=answer()))
+        second._client.post = AsyncMock()
+        results = await asyncio.gather(first.chat_completion({}), first.chat_completion({}), return_exceptions=True)
+        self.assertIsInstance(results[1], FatalProviderError)
+        with self.assertRaises(FatalProviderError):
+            await second.chat_completion({})
+        self.assertEqual(first.stats["tokens"], 15)
+        self.assertEqual(first.stats["cached_tokens"], 7)
+        first._client.post.assert_awaited_once()
+        second._client.post.assert_not_awaited()
+
+    async def test_auth_rejection_stops_queue(self):
+        self.cfg["scheduler"]["cohort_concurrency"] = 1
+        rows = self.plan("solo", tasks=["open-collatz", "open-cap-set"])
+        with patch.object(httpx.AsyncClient, "post", return_value=httpx.Response(403)) as post:
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        post.assert_awaited_once()
+        self.assertEqual({r["status"] for r in result["runs"]}, {"incomplete", "not_started"})
+        self.sandbox.start.assert_called_once()
+
+    async def test_completed_retry_skips_and_orphans_survive(self):
+        rows = self.plan("solo", tasks=["open-circle-packing"])
+        dest = self.root / "mock/n1"
+        first = dest / rows[0]["cohort_id"]
+        first.mkdir(parents=True)
+        marker = first / "summary.json"
+        marker.write_text('{"complete": false}')
+        orphan = dest / f"{first.name}-attempt-02.tar.gz"
+        orphan.write_bytes(b"partial")
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            for expected in ("archived", "skipped_archived"):
+                result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+                self.assertEqual(result["runs"][0]["status"], expected)
+                self.assertTrue(result["runs"][0]["path"].endswith("-attempt-03.tar.gz"))
+        post.assert_awaited_once()
+        self.assertFalse(json.loads(marker.read_text())["complete"])
+        self.assertEqual(orphan.read_bytes(), b"partial")

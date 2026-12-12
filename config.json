@@ -1,6 +1,15 @@
 {
   "api_base": "https://openrouter.ai/api/v1",
   "populations": [16, 64, 128],
+  "focused": {
+    "populations": [1, 16, 64],
+    "stress_population": 128,
+    "stress_tasks": ["navier-stokes-3d-possible", "open-circle-packing"]
+  },
+  "ablations": {
+    "populations": [64, 128],
+    "tasks": ["open-circle-packing", "open-ramsey-r55", "navier-stokes-3d-possible"]
+  },
   "oss_only": true,
   "models": {
     "glm-flash": { "model_id": "z-ai/glm-5.3-flash", "free_oss": true, "tpm_limit": 9000000, "max_inflight": 128 },
@@ -16,9 +25,10 @@
   "command_timeout_seconds": 30,
   "max_tool_output_chars": 24000,
   "request_timeout_seconds": 300,
-  "max_retries": 20,
-  "max_attempts": 5,
-  "max_actor_recoveries": 3,
+  "max_retries": 5,
+  "max_attempts": 1,
+  "max_identical_tool_turns": 3,
+  "max_run_tokens": 0,
   "max_run_cost_usd": 0,
   "comms": { "mode": "native", "allow_broadcast": true, "allow_channels": true, "unread_badge": true, "max_read_chars": 24000 },
   "sandbox": {
@@ -34,5 +44,5 @@
     "exports_tmpfs_mb": 1024
   },
   "scheduler": { "cohort_concurrency": 10, "max_agents_per_model": 128, "max_concurrent_agents": 512 },
-  "archiving": { "enabled": true, "remove_source": true, "hash_workers": 16, "scratch_dir": "${TMPDIR:-/tmp}/swarmorg-scratch" }
+  "archiving": { "enabled": true, "remove_source": true, "hash_workers": 16, "scratch_dir": null }
 }

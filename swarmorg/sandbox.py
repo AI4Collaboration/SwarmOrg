@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import subprocess
 import threading
@@ -319,8 +320,10 @@ class SwarmOrgSandbox:
             raise RuntimeError(f"Failed staging execd: {stage.stderr.decode('utf-8', 'replace')[-400:]}")
         self.proc = subprocess.Popen(
             ["docker", "exec", "-i", "--user", "0:0", self.name, "python3", "-I", "-u", "/run/swarmorg/execd.py"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
+        # Buffer stdout so reading a long JSONL reply doesn't issue a syscall per byte.
+        os.set_blocking(self.proc.stdin.fileno(), False)
         threading.Thread(target=self._read_loop, daemon=True).start()
         uid_base = 100_000 + secrets.randbelow(200_000) * 256
         boot = self._call_sync({
@@ -370,46 +373,63 @@ class SwarmOrgSandbox:
 
     def _send(self, payload: dict[str, Any]) -> None:
         assert self.proc and self.proc.stdin
-        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        raw = memoryview((json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
         with self._wlock:
-            self.proc.stdin.write(raw); self.proc.stdin.flush()
+            fd = self.proc.stdin.fileno()
+            deadline = time.monotonic() + 5
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT)
+            while raw:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not poller.poll(int(remaining * 1000)):
+                    # An incomplete JSON line cannot be safely retried on this pipe.
+                    self.proc.kill()
+                    raise TimeoutError("execd stopped accepting requests")
+                raw = raw[os.write(fd, raw):]
 
     def _call_sync(self, payload: dict[str, Any], *, timeout: float = 60.0) -> dict[str, Any]:
         with self._plock:
             self._seq += 1; rid = self._seq
             slot = {"event": threading.Event(), "result": None}
             self._pending[rid] = (None, slot)
-        self._send({"id": rid, **payload})
-        if not slot["event"].wait(timeout=timeout):
-            with self._plock: self._pending.pop(rid, None)
-            raise TimeoutError(f"execd op {payload.get('op')} timed out")
-        return slot["result"]
+        try:
+            self._send({"id": rid, **payload})
+            if not slot["event"].wait(timeout=timeout):
+                raise TimeoutError(f"execd op {payload.get('op')} timed out")
+            return slot["result"]
+        finally:
+            with self._plock:
+                self._pending.pop(rid, None)
+
+    async def _call(self, payload: dict, timeout: float) -> dict:
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        with self._plock:
+            self._seq += 1
+            rid = self._seq
+            self._pending[rid] = (loop, fut)
+        try:
+            async with asyncio.timeout(timeout):
+                await asyncio.to_thread(self._send, {"id": rid, **payload})
+                return await fut
+        finally:
+            with self._plock:
+                self._pending.pop(rid, None)
 
     async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0) -> dict[str, Any]:
         if "\x00" in command:
             return {"ok": True, "exit_code": 2, "stdout": "", "stderr": "NUL byte in command", "output_truncated": False}
-        sb, loop = self.cfg["sandbox"], asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        with self._plock:
-            self._seq += 1; rid = self._seq
-            self._pending[rid] = (loop, fut)
-        self._send({"id": rid, "op": "exec", "actor": actor, "command": command, "timeout": timeout, "command_memory_limit_mb": int(sb.get("command_memory_limit_mb", 2048)), "command_nproc_limit": int(sb.get("command_nproc_limit", 128))})
-        return await asyncio.wait_for(fut, timeout=timeout + 20.0)
+        sb = self.cfg["sandbox"]
+        return await self._call({
+            "op": "exec", "actor": actor, "command": command, "timeout": timeout,
+            "command_memory_limit_mb": sb["command_memory_limit_mb"],
+            "command_nproc_limit": sb["command_nproc_limit"],
+        }, timeout + 20)
 
     async def kill_actor(self, actor: str) -> dict[str, Any]:
         if self._closed or not self.proc or self.proc.poll() is not None:
             return {"ok": True, "killed": 0}
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future = loop.create_future()
-        with self._plock:
-            self._seq += 1; rid = self._seq
-            self._pending[rid] = (loop, fut)
-        try:
-            self._send({"id": rid, "op": "kill_actor", "actor": actor})
-            return await asyncio.wait_for(fut, timeout=10.0)
-        except Exception:
-            with self._plock: self._pending.pop(rid, None)
-            return {"ok": False, "killed": 0}
+        return await self._call({"op": "kill_actor", "actor": actor}, 10)
 
     def export_final(self, out_dir: Path) -> dict[str, Any]:
         res = self._call_sync({"op": "capture_final"}, timeout=120.0)

@@ -13,17 +13,19 @@ SwarmOrg studies how identical, unassigned agent swarms (up to `N = 128`) organi
 
 All study parameters are configured in `config.json`.
 
-- **Populations & Suites**: `N ∈ {16, 64, 128}` across 10 tasks (`--suite main`), `N = 1` solo baselines (`--suite solo`), `no_broadcast` and `blackboard_only` ablations on 3 flagship tasks at `N ∈ {64, 128}` (`--suite ablations`), or all 52 cohorts/model (`--suite all`).
-- **Fixed Budget**: `40` turns/agent, `1M` context (`32,768` max output tokens, `medium` reasoning, `3,600s` wall-clock ceiling).
+- **Suites**: `main` (default) runs 10 tasks at `N = 16, 64, 128`. `solo` adds the single-agent baseline. `ablations` compares `no_broadcast` and `blackboard_only` on 3 tasks at `N = 64, 128`. `all` covers all 52 cohorts/model. Explicit task and population filters never expand to other tasks or sizes.
+- **Lower-cost plan**: `focused` runs all 10 tasks at `N = 1, 16, 64` and only Navier–Stokes and circle packing at `N = 128` (32 cohorts/model, no ablations).
+- **Budget (v3)**: Up to 40 turns per agent, 32,768 output tokens per response, medium reasoning, provider context limit, and 3,600 seconds of agent work per cohort. A final answer ends the session. Three consecutive identical tool calls and results stop a loop (`max_identical_tool_turns`, 0 disables). Unlike earlier runs, there are no forced follow-ups. Use a separate output directory for v3.
 - **Models**: `DeepSeek-V4.1-Flash`, `Kimi-K3.1-Pro`, `GLM-5.3-Flash`, `Nemotron-3-Ultra` (or any OpenAI-compatible API via `--base-url` and `--model`).
 - **Sandbox & Messaging**: One isolated Linux container per cohort (`swarmorg-sci:latest`) with private `/workspace` (`128 MB` tmpfs, `/proc` `hidepid=2`, per-command `RLIMIT_AS`/`RLIMIT_NPROC`), shared cross-UID `/var/tmp/exports/project` (`1 GB` tmpfs), and native messaging tools (`send_message`, `read_messages`, `list_channels`) supporting `@all`, direct messages, and self-named `#channels`.
-- **Run & Analyze**:
+- **Run**: Preview pending cohorts and maximum agent-turns before adding `--execute`. Set `OPENAI_API_KEY` or pass `--key-file` for remote endpoints. Unlisted remote models require `--allow-paid`. Check provider pricing even for listed models.
   ```sh
-  pip install -e ".[hf]" && docker build -t swarmorg-sci:latest .
-  python3.12 -m swarmorg.run --suite all --out ../swarmorg-runs --execute
-  python3.12 -m swarmorg.analyze ../swarmorg-runs --score --json-out summary.json
+  python3.12 -m pip install -e . && docker build -t swarmorg-sci:latest .
+  python3.12 -m swarmorg.run --suite focused --models deepseek --out ../swarmorg-v3
+  python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json
   python3.12 scripts/check-ci
   ```
+- **Spend and resume**: `--max-run-tokens` and `--max-run-cost-usd` stop new requests across models per invocation, based on reported usage. Missing required usage stops the run; in-flight requests can exceed the threshold. `index.json` records requests, retries, prompt, cached and completion tokens. Resume with the same `--out` to reuse completed cohorts. Incomplete attempts are kept separately; resuming starts those cohorts from scratch.
 
 | Task ID | Domain | Primary Reference | Exact Verifier (`swarmorg/analyze.py`) |
 | --- | --- | --- | --- |

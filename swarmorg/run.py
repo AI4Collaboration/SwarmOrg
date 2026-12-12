@@ -2,6 +2,8 @@
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack
+import fcntl
 import gzip
 import hashlib
 import json
@@ -16,10 +18,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from swarmorg.analyze import analyze_cohort
-from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError
+from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RunBudget, usage_counts
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.sandbox import SwarmOrgSandbox
-from swarmorg.tasks import ABLATION_TASKS, TASKS, build_cohort_inputs
+from swarmorg.tasks import PROBLEMS, TASKS, build_cohort_inputs
 
 REPO = Path(__file__).resolve().parents[1]
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
@@ -36,7 +38,13 @@ def _expand(obj: Any) -> Any:
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
-    cfg = _expand(json.loads((Path(path) if path else REPO / "config.json").read_text()))
+    cfg = json.loads((REPO / "config.json").read_text())
+    if path is not None:
+        for key, value in json.loads(Path(path).expanduser().read_text()).items():
+            if isinstance(value, dict) and key != "models":
+                value = {**cfg.get(key, {}), **value}
+            cfg[key] = value
+    cfg = _expand(cfg)
     if os.environ.get("OPENAI_BASE_URL"):
         cfg["api_base"] = os.environ["OPENAI_BASE_URL"].strip()
     if os.environ.get("SWARMORG_DOCKER_IMAGE"):
@@ -45,33 +53,40 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
 
 
 def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
-    for cand in (key_file, os.environ.get("OPENAI_API_KEY_FILE"), os.environ.get("OPENROUTER_API_KEY_FILE")):
+    if key_file:
+        key = key_file.expanduser().read_text().strip()
+        if not key:
+            raise ValueError("Empty --key-file")
+        return key
+    if api_base and (urlparse(api_base).hostname or "").lower() in _LOCAL_HOSTS:
+        return "not-required"
+    for cand in (os.environ.get("OPENAI_API_KEY_FILE"), os.environ.get("OPENROUTER_API_KEY_FILE")):
         if cand and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
             return v
     for env in ("OPENAI_API_KEY", "OPENROUTER_API_KEY"):
         if v := os.environ.get(env, "").strip():
             return v
-    if api_base and (urlparse(api_base).hostname or "").lower() in _LOCAL_HOSTS:
-        return "not-required"
     raise RuntimeError("Missing API key. Set OPENAI_API_KEY (or OPENROUTER_API_KEY) or --key-file (optional for localhost).")
 
 
 def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_only: bool | None = None, custom_models: list[str] | None = None, model_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
     if custom_models:
         out, seen = [], set()
-        for mid in (m.strip() for m in custom_models if m.strip()):
+        for mid in dict.fromkeys(m.strip() for m in custom_models if m.strip()):
             if mid in cfg["models"]:
                 e = {"alias": mid, **cfg["models"][mid]}
                 if model_map and mid in model_map: e["model_id"] = model_map[mid]
                 out.append(e); seen.add(mid); continue
             base = re.sub(r"[^a-zA-Z0-9._-]+", "-", mid.rsplit("/", 1)[-1]).strip("-._").lower() or "model"
             al, i = base, 2
-            while al in seen: al, i = f"{base}-{i}", i + 1
+            while al in seen or al in cfg["models"]:
+                al, i = f"{base}-{i}", i + 1
             seen.add(al)
-            out.append({"alias": al, "model_id": mid, "free_oss": True, "tpm_limit": 0, "max_inflight": 128})
+            out.append({"alias": al, "model_id": mid, "free_oss": False,
+                        "tpm_limit": 0, "max_inflight": cfg["scheduler"]["max_agents_per_model"]})
         return out
     enforce = cfg.get("oss_only", True) if oss_only is None else oss_only
-    chosen = list(aliases) if aliases else list(cfg["default_models"])
+    chosen = list(dict.fromkeys(aliases or cfg["default_models"]))
     if bad := [n for n in chosen if n not in cfg["models"]]:
         raise ValueError(f"Unknown model alias(es): {bad}. Pass --model <served-id> for arbitrary models.")
     if enforce and (blocked := [n for n in chosen if not cfg["models"][n].get("free_oss")]):
@@ -79,286 +94,484 @@ def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_
     return [{"alias": n, **cfg["models"][n], **({"model_id": model_map[n]} if model_map and n in model_map else {})} for n in chosen]
 
 
-def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    def _rows(tlist: list[str], plist: list[int], cmode: str, slbl: str) -> list[dict[str, Any]]:
-        res = []
-        for pop in plist:
-            ec = "solo" if int(pop) == 1 else cmode
-            tag = "" if ec in ("native", "solo") else f"|{ec}"
-            for t in tlist:
-                for m in models:
-                    h = hashlib.sha256(f"{m['model_id']}|{t}|{pop}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}".encode()).hexdigest()[:12]
-                    res.append({"suite": slbl, "comms_mode": ec, "alias": m["alias"], "model_cfg": m, "task": t, "population": int(pop), "cohort_id": f"{t}-n{pop}-{h}"})
-        return res
+def _cohort_id(cfg, model_id, task, pop, mode):
+    # Suite names, concurrency and run-wide spend limits do not change a cell.
+    settings = {k: cfg[k] for k in (
+        "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
+        "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
+    )}
+    identity = ["swarmorg-v3", cfg["api_base"].rstrip("/"), model_id, task, PROBLEMS[task],
+                pop, {**cfg["comms"], "mode": mode}, settings]
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
+    return f"{task}-n{pop}-{digest}"
 
-    pops = list(populations) if populations is not None else list(cfg["populations"])
-    tmain = list(tasks) if tasks else list(TASKS)
-    tab = list(tasks) if tasks else list(ABLATION_TASKS)
-    cm = cfg["comms"]["mode"]
-    if suite == "main": return _rows(tmain, pops, cm, "main")
-    if suite == "solo": return _rows(tmain, [1], "solo", "solo")
-    ab_p = [p for p in pops if p >= 64] or [64, 128]
-    if suite == "ablations": return _rows(tab, ab_p, "no_broadcast", "no_broadcast") + _rows(tab, ab_p, "blackboard_only", "blackboard_only")
-    if suite == "all":
-        return _rows(tmain, [1, *[p for p in pops if p != 1]], cm, "main") + _rows(tab, ab_p, "no_broadcast", "no_broadcast") + _rows(tab, ab_p, "blackboard_only", "blackboard_only")
-    raise ValueError(f"Unknown suite: {suite}")
+
+def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    if suite not in {"main", "solo", "all", "focused", "ablations"}:
+        raise ValueError(f"Unknown suite: {suite}")
+    if not models or len({m["model_id"] for m in models}) != len(models):
+        raise ValueError("Select distinct model IDs")
+    if len({m["alias"] for m in models}) != len(models) or any(
+        not re.fullmatch(r"[\w-][\w.-]*", m["alias"]) for m in models
+    ):
+        raise ValueError("Invalid or duplicate model alias")
+    sched = cfg["scheduler"]
+    cap = min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
+    for key in ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "cohort_seconds",
+                "command_timeout_seconds", "request_timeout_seconds", "max_retries", "max_attempts"):
+        if cfg[key] <= 0:
+            raise ValueError(f"{key} must be positive")
+    if sched["cohort_concurrency"] < 1 or cfg["max_identical_tool_turns"] < 0:
+        raise ValueError("Invalid concurrency or repeated tool limit")
+    if populations and any(n < 1 for n in populations):
+        raise ValueError("Populations must be positive")
+    mode = cfg["comms"]["mode"]
+    if mode not in ("native", "blackboard_only", "no_broadcast"):
+        raise ValueError(f"Unknown communication mode: {mode}")
+    if suite in ("ablations", "all") and mode != "native":
+        raise ValueError("Select a suite or override the communication mode, not both")
+    rows = []
+
+    def add(sizes, problems, comms):
+        for n in dict.fromkeys(sizes):
+            if populations is not None and n not in populations:
+                continue
+            if not 1 <= n <= cap:
+                raise ValueError(f"N={n} outside the configured agent budget (1..{cap})")
+            effective = "solo" if n == 1 else comms
+            for task in dict.fromkeys(problems):
+                if tasks is not None and task not in tasks:
+                    continue
+                for model in models:
+                    rows.append({
+                        "suite": "main" if effective == "native" else effective,
+                        "comms_mode": effective, "alias": model["alias"], "model_cfg": model,
+                        "task": task, "population": n,
+                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, effective),
+                    })
+
+    if suite in ("solo", "all"):
+        add([1], TASKS, "solo")
+    if suite in ("main", "all"):
+        add(populations if suite == "main" and populations else cfg["populations"], TASKS, mode)
+    if suite == "focused":
+        focused = cfg["focused"]
+        add(focused["populations"], TASKS, mode)
+        add([focused["stress_population"]], focused["stress_tasks"], mode)
+    if suite in ("ablations", "all"):
+        for restriction in ("no_broadcast", "blackboard_only"):
+            add(cfg["ablations"]["populations"], cfg["ablations"]["tasks"], restriction)
+    if not rows:
+        raise ValueError("No matching cohorts; check --suite, --tasks and --populations")
+    if len({r["cohort_id"] for r in rows}) != len(rows):
+        raise ValueError("Duplicate cohorts in suite")
+    return rows
 
 
 def _bound(text: str, limit: int) -> str:
-    return text if len(text) <= limit else f"{text[:limit//2]}\n...[truncated {len(text)-limit} chars]...\n{text[-(limit//2):]}"
+    if len(text) <= limit:
+        return text
+    marker = "\n...[truncated]...\n"
+    if limit <= len(marker):
+        return text[:limit]
+    keep = limit - len(marker)
+    return text[:keep // 2] + marker + text[-(keep - keep // 2):]
 
 
 def _sha256(p: Path) -> str:
-    h = hashlib.sha256()
     with p.open("rb") as fh:
-        while c := fh.read(1048576): h.update(c)
-    return h.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _write_json(path: Path, data: Any):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
 
 
 def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_source: bool = True) -> dict[str, Any]:
     src, dest = src.resolve(), dest.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     arc, man = dest / f"{src.name}.tar.gz", dest / f"{src.name}.archive.json"
-    if arc.exists() and man.exists():
-        return json.loads(man.read_text())
+    if arc.exists() or man.exists():
+        raise FileExistsError(f"Refusing to replace archive or manifest for {src.name}")
     files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
         inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(_sha256, files))}
     tmp = dest / f".{src.name}.tar.gz.partial"
+    tmp.touch(exist_ok=False)
     if comp := (shutil.which("pigz") or shutil.which("gzip")):
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "."], check=True)
     else:
         with tarfile.open(tmp, "w:gz", compresslevel=1) as tf:
             for p in files: tf.add(p, arcname=p.relative_to(src).as_posix())
     sha = _sha256(tmp)
-    tmp.replace(arc)
+    os.link(tmp, arc)
+    tmp.unlink()
     manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": arc.stat().st_size, "archive_sha256": sha, "files": inv}
-    man.write_text(json.dumps(manifest, indent=2) + "\n")
+    _write_json(man, manifest)
     if remove_source:
         shutil.rmtree(src, ignore_errors=True)
     return manifest
 
 
+def _budget(cfg: dict) -> RunBudget:
+    return RunBudget(int(cfg.get("max_run_tokens", 0)), float(cfg.get("max_run_cost_usd", 0)))
+
+
+def _client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
+    return ChatClient(
+        api_base=cfg["api_base"], api_key=key, model_id=model["model_id"],
+        tpm_limit=model.get("tpm_limit", 0), max_inflight=model.get("max_inflight", 128),
+        max_retries=cfg["max_retries"], request_timeout=cfg["request_timeout_seconds"], budget=budget,
+    )
+
+
+def _save_gzip(path: Path, data: Any):
+    with gzip.open(path, "xt", compresslevel=1, encoding="utf-8") as gz:
+        gz.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None) -> dict[str, Any]:
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
+        raise ValueError("Turn and time limits must be positive")
+    inputs = build_cohort_inputs(task_id, population, comms_mode=cfg["comms"]["mode"])
+    out_dir.mkdir(parents=True, exist_ok=False)
+    async with AsyncExitStack() as cleanup:
+        if client is None:
+            client = _client(cfg, model_cfg, api_key, _budget(cfg))
+            cleanup.push_async_callback(client.close)
+        sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg)
+        cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
+        sb_info = await asyncio.to_thread(sandbox.start)
+        return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir)
+
+
+async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir):
     ccfg = cfg["comms"]
-    mode = "solo" if population == 1 else str(ccfg.get("mode", "native"))
-    inputs = build_cohort_inputs(task_id, population, comms_mode=mode)
+    mode, population = inputs["comms_mode"], inputs["population"]
     allow_bc = mode not in ("no_broadcast", "blackboard_only", "solo") and bool(ccfg.get("allow_broadcast", True))
     allow_ch = mode not in ("blackboard_only", "solo") and bool(ccfg.get("allow_channels", True))
     bus = MessageBus(inputs["actors"], allow_broadcast=allow_bc, allow_channels=allow_ch, max_read_chars=int(ccfg.get("max_read_chars", 24000))) if mode not in ("blackboard_only", "solo") else None
     tools = [{"type": "function", "function": t} for t in ([BASH_TOOL] + (comms_tools(allow_broadcast=allow_bc, allow_channels=allow_ch) if bus else []))]
 
-    own_client = client is None
-    if client is None:
-        client = ChatClient(api_base=cfg["api_base"], api_key=api_key, model_id=model_cfg["model_id"], tpm_limit=int(model_cfg.get("tpm_limit", 0)), max_inflight=int(model_cfg.get("max_inflight", 128)), max_retries=int(cfg.get("max_retries", 20)), request_timeout=float(cfg.get("request_timeout_seconds", 300)), max_run_cost_usd=float(cfg.get("max_run_cost_usd", 0)))
-
-    sandbox = SwarmOrgSandbox(inputs, cfg)
-    sb_info = await asyncio.to_thread(sandbox.start)
-    (out_dir / "registration.json").write_text(json.dumps({"schema": "swarmorg-v2", "task": task_id, "domain": inputs["domain"], "population": population, "comms": {"mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch}, "model_alias": model_cfg["alias"], "model": model_cfg["model_id"], "thinking_level": cfg.get("thinking_level", "medium"), "cohort_seconds": cfg["cohort_seconds"], "max_turns_per_agent": cfg["max_turns_per_agent"], "sandbox": sb_info, "opening_sha256": inputs["opening_sha256"], "initial_project_sha256": inputs["initial_project_sha256"], "started_unix": time.time()}, indent=2) + "\n")
+    repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
+    registration = {
+        "schema": "swarmorg-v3", "task": inputs["task_id"], "domain": inputs["domain"],
+        "population": population, "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
+        "comms": {**ccfg, "mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch},
+        "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
+        "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
+        "max_identical_tool_turns": repeat_limit, "max_tool_output_chars": cfg["max_tool_output_chars"],
+        "sandbox": sb_info, "opening_sha256": inputs["opening_sha256"],
+        "initial_project_sha256": inputs["initial_project_sha256"], "started_unix": time.time(),
+    }
+    (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
 
     t0, horizon = time.monotonic(), float(cfg["cohort_seconds"])
     max_turns, cmd_to, max_chars = int(cfg["max_turns_per_agent"]), float(cfg["command_timeout_seconds"]), int(cfg["max_tool_output_chars"])
-    stop_ev, stop_reason = asyncio.Event(), "all_finished"
-    usage = {a: {"responses": 0, "tools": 0, "tokens": 0} for a in inputs["actors"]}
+    reason = "all_finished"
+    usage = {a: {"responses": 0, "tools": 0, **usage_counts({})} for a in inputs["actors"]}
     finished, errors = {}, {}
     tr_dir = out_dir / "transcripts"
     tr_dir.mkdir(exist_ok=True)
     effort = None if str(cfg.get("thinking_level") or "").lower() in ("", "none", "off") else cfg["thinking_level"]
 
-    def _active() -> bool:
-        if time.monotonic() - t0 >= horizon:
-            stop_ev.set(); return False
-        return not stop_ev.is_set()
-
-    async def _dispatch(actor: str, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    async def _dispatch(actor: str, name: str, args: dict[str, Any]) -> dict:
         if name == "bash":
             cmd = args.get("command")
-            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to) if isinstance(cmd, str) else {"ok": True, "exit_code": 2, "stdout": "", "stderr": "Expected bash `command` string"}
-            pay = {"exit_code": res.get("exit_code", -1), "stdout": _bound(res.get("stdout", ""), max_chars), "stderr": _bound(res.get("stderr", "") or str(res.get("error") or ""), max_chars), "output_truncated": bool(res.get("output_truncated"))}
+            if not isinstance(cmd, str):
+                return {"exit_code": 2, "stderr": "Expected bash `command` string"}
+            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to)
+            if not res.get("ok", True):
+                raise RuntimeError(res.get("error", "Sandbox execution failed"))
+            pay = {"exit_code": res["exit_code"]}
+            for field in ("stdout", "stderr"):
+                if text := res.get(field):
+                    pay[field] = _bound(text, max_chars)
+                    if len(text) > max_chars:
+                        pay["output_truncated"] = True
+            if res.get("output_truncated"):
+                pay["output_truncated"] = True
             if bus and ccfg.get("unread_badge", True) and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
-            return res, json.dumps(pay, ensure_ascii=False)
+            return pay
         if bus and name == "send_message":
-            res = bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
-            return res, json.dumps(res, ensure_ascii=False)
+            return bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
         if bus and name == "read_messages":
-            res = bus.read_messages(actor, unread_only=bool(args.get("unread_only", True)), scope=str(args.get("scope", "all")), limit=int(args.get("limit") or 30), after_seq=args.get("after_seq"))
-            return res, json.dumps(res, ensure_ascii=False)
-        if bus and name == "list_channels":
-            res = bus.list_channels(actor)
-            return res, json.dumps(res, ensure_ascii=False)
-        err = {"ok": False, "error": f"Unknown tool: {name}"}
-        return err, json.dumps(err)
+            try:
+                return bus.read_messages(actor, unread_only=bool(args.get("unread_only", True)), scope=str(args.get("scope", "all")), limit=int(args.get("limit") or 30), after_seq=args.get("after_seq"))
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "error": "Expected integer limit and after_seq"}
+        if bus and allow_ch and name == "list_channels":
+            return bus.list_channels(actor)
+        return {"ok": False, "error": f"Unknown tool: {name}"}
+
+    async def _one(actor, tc):
+        usage[actor]["tools"] += 1
+        fn = tc["function"]
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (ValueError, TypeError):
+            args = None
+        result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
+                  else {"ok": False, "error": "Expected a JSON object"})
+        output = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        return {"role": "tool", "tool_call_id": tc["id"], "content": output}
+
+    saves = {}
 
     async def _run_actor(actor: str) -> None:
-        nonlocal stop_reason
-        msgs: list[dict[str, Any]] = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
-        seen, idle, recs = set(), 0, 0
+        msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
+        req = {"model": model_cfg["model_id"], "messages": msgs, "tools": tools,
+               "stream": False, "max_tokens": int(cfg["max_output_tokens"])}
+        if effort:
+            req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
+        previous, streak = None, 0
+        counts = usage[actor]
         try:
-            while _active():
-                if max_turns and usage[actor]["responses"] >= max_turns:
-                    finished[actor] = "turn_limit"; return
-                try:
-                    req: dict[str, Any] = {"model": model_cfg["model_id"], "messages": msgs, "tools": tools, "stream": False, "max_tokens": int(cfg["max_output_tokens"])}
-                    if effort:
-                        req["reasoning_effort"] = effort; req["reasoning"] = {"effort": effort, "summary": "auto"}
-                    try:
-                        data = await client.chat_completion(req)
-                    except ContextLengthError:
-                        finished[actor] = "context_limit"; return
-                    if not _active(): break
-                    amsg = data["choices"][0]["message"]
-                    usage[actor]["responses"] += 1
-                    usage[actor]["tokens"] += int((data.get("usage") or {}).get("total_tokens") or 0)
-                    msgs.append(amsg)
-                    tcs = amsg.get("tool_calls") or []
-                    if not tcs:
-                        if max_turns and usage[actor]["responses"] >= max_turns:
-                            finished[actor] = "turn_limit"; return
-                        idle += 1
-                        if idle > 6:
-                            finished[actor] = "quiescent"; return
-                        await asyncio.sleep(min(15.0, float(2 ** idle)))
-                        msgs.append({"role": "user", "content": "Continue your work on the task in /workspace/task.md."})
-                        continue
-                    async def _one(tc: dict[str, Any]):
-                        usage[actor]["tools"] += 1
-                        try: pa = json.loads(tc["function"].get("arguments") or "{}")
-                        except Exception: pa = {}
-                        r, s = await _dispatch(actor, tc["function"]["name"], pa if isinstance(pa, dict) else {})
-                        return tc["id"], tc["function"]["name"], pa, r, s
-                    results = await asyncio.gather(*[_one(tc) for tc in tcs]) if len(tcs) > 1 else [await _one(tcs[0])]
-                    novel = False
-                    for cid, tn, pa, r, s in results:
-                        msgs.append({"role": "tool", "tool_call_id": cid, "content": s})
-                        fp = hashlib.sha256(json.dumps([tn, pa, r.get("exit_code"), r.get("returned"), r.get("id")], sort_keys=True, default=str).encode()).hexdigest()
-                        if fp not in seen: seen.add(fp); novel = True
-                    idle = 0 if novel else idle + 1
-                    if idle > 6:
-                        finished[actor] = "quiescent"; return
-                    if max_turns and usage[actor]["responses"] >= max_turns:
-                        finished[actor] = "turn_limit"; return
-                except asyncio.CancelledError:
+            while counts["responses"] < max_turns:
+                data = await client.chat_completion(req)
+                choice = data["choices"][0]
+                msg = choice["message"]
+                msgs.append(msg)
+                counts["responses"] += 1
+                for key, value in usage_counts(data.get("usage") or {}).items():
+                    counts[key] += value
+                calls = msg.get("tool_calls") or []
+                if choice.get("finish_reason") in ("length", "content_filter"):
+                    finished[actor] = choice["finish_reason"]
                     return
-                except Exception as exc:
-                    if not isinstance(exc, FatalProviderError) and recs < int(cfg.get("max_actor_recoveries", 3)) and _active():
-                        recs += 1; await asyncio.sleep(2.0 * recs); continue
-                    errors[actor] = f"{type(exc).__name__}: {exc}"
-                    if not stop_ev.is_set():
-                        stop_reason = "provider_rejected" if isinstance(exc, FatalProviderError) else "participant_error"
-                        stop_ev.set()
+                if not calls:
+                    if not msg.get("content") and not msg.get("refusal"):
+                        raise RequestRejected("Empty assistant response")
+                    finished[actor] = "refusal" if msg.get("refusal") else "final_answer"
                     return
+                # Do not retry a partially executed turn: a sibling may already have
+                # written a file or delivered a message. Keep replies in call order.
+                async with asyncio.TaskGroup() as group:
+                    pending = [group.create_task(_one(actor, call)) for call in calls]
+                replies = [task.result() for task in pending]
+                msgs.extend(replies)
+                if repeat_limit:
+                    signature = [(c["function"], r["content"]) for c, r in zip(calls, replies)]
+                    streak = streak + 1 if signature == previous else 1
+                    previous = signature
+                    if streak >= repeat_limit:
+                        finished[actor] = "repeated_tools"
+                        return
+            finished[actor] = "turn_limit"
+        except ContextLengthError:
+            finished[actor] = "context_limit"
+        except asyncio.CancelledError:
+            finished[actor] = "cancelled"
+            raise
+        except Exception as exc:
+            errors[actor] = repr(exc)
+            raise
         finally:
-            try:
-                with gzip.open(tr_dir / f"{actor}.json.gz", "wt", compresslevel=1, encoding="utf-8") as gz:
-                    json.dump(msgs, gz, ensure_ascii=False, separators=(",", ":"))
-            except OSError: pass
-            if not stop_ev.is_set():
+            # Save each transcript as soon as its actor stops, even on cancellation.
+            saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", msgs))
+            if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 
     try:
-        tasks = [asyncio.create_task(_run_actor(a)) for a in inputs["actors"]]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # One wall clock for the entire group, including provider queues and backoff.
+        async with asyncio.timeout(horizon), asyncio.TaskGroup() as group:
+            for actor in inputs["actors"]:
+                group.create_task(_run_actor(actor))
+    except TimeoutError:
+        reason = "time_limit"
+    except ExceptionGroup as exc:
+        if exc.subgroup(FatalProviderError):
+            reason = "provider_rejected"
+        elif exc.subgroup(RequestRejected):
+            reason = "request_rejected"
+        else:
+            reason = "participant_error"
+        if not errors:
+            errors["runner"] = repr(exc)
     finally:
-        stop_ev.set()
-        final_meta = {}
-        try:
-            final_meta = await asyncio.to_thread(sandbox.export_final, out_dir)
-        except Exception as exc:
-            errors["export_final"] = str(exc)
         if bus:
-            with gzip.open(out_dir / "comms.json.gz", "wt", compresslevel=1, encoding="utf-8") as gz:
-                json.dump(bus.export(), gz, ensure_ascii=False, separators=(",", ":"))
-        await asyncio.to_thread(sandbox.close)
-        if own_client:
-            await client.close()
+            saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
+        final_meta, *saved = await asyncio.gather(
+            asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True)
+        if isinstance(final_meta, Exception):
+            errors["export_final"] = str(final_meta)
+            final_meta = {}
+        for name, result in zip(saves, saved):
+            if isinstance(result, BaseException):
+                errors[f"save_{name}"] = repr(result)
 
-    reason = "time_limit" if (time.monotonic() - t0 >= horizon and stop_reason == "all_finished") else stop_reason
-    summary = {"complete": not errors and reason in ("all_finished", "time_limit"), "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2), "population": population, "usage": usage, "finished": finished, "errors": errors, "messages": bus.total_messages if bus else 0, "final": final_meta}
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if reason == "all_finished":
+        if errors:
+            reason = "export_error"
+        elif any(v in ("length", "context_limit", "cancelled") for v in finished.values()):
+            reason = "incomplete_response"
+    summary = {
+        "complete": not errors and reason == "all_finished" and len(finished) == population,
+        "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
+        "population": population, "usage": usage, "finished": finished, "errors": errors,
+        "messages": bus.total_messages if bus else 0, "final": final_meta,
+    }
+    _write_json(out_dir / "summary.json", summary)
     return summary
+
+
+def _paths(root: Path, cfg: dict, row: dict) -> tuple[Path, Path]:
+    prefix = Path() if row["suite"] in ("main", "solo") else Path("ablations") / row["suite"]
+    rel = prefix / row["alias"] / f"n{row['population']}"
+    scratch = cfg["archiving"].get("scratch_dir")
+    if scratch and cfg["archiving"]["enabled"]:
+        # Separate independent runs even when TMPDIR is shared.
+        scope = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+        return root / rel, Path(scratch).expanduser().resolve() / scope / rel
+    return root / rel, root / rel
+
+
+def _resume_state(dest: Path, work: Path, cid: str) -> tuple[str, Path]:
+    """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
+    pattern = re.compile(rf"^\.?({re.escape(cid)}(?:-attempt-\d+)?)(?:\.tar\.gz(?:\.partial)?|\.archive\.(?:json|tmp))?$")
+    names = {match[1] for folder in {dest, work} if folder.is_dir()
+             for p in folder.iterdir() if (match := pattern.fullmatch(p.name))}
+    for name in sorted(names):
+        arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
+        if arc.is_file() and man.is_file():
+            meta = json.loads(man.read_text())
+            if meta["archive"] != arc.name or meta["archive_sha256"] != _sha256(arc):
+                raise ValueError(f"Archive checksum mismatch: {arc}")
+            return "skipped_archived", arc
+    for name in sorted(names):
+        for folder in (dest, work):
+            summary = folder / name / "summary.json"
+            if summary.is_file() and json.loads(summary.read_text()).get("complete"):
+                return "complete", summary.parent
+    attempt = 1
+    name = cid
+    while name in names:
+        attempt += 1
+        name = f"{cid}-attempt-{attempt:02d}"
+    return "pending", work / name
+
+
+def _preflight(rows, cfg, out_root):
+    _budget(cfg)
+    sched = cfg["scheduler"]
+    cap = min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
+    for row in rows:
+        dest, work = _paths(out_root, cfg, row)
+        if dest.is_relative_to(REPO) or work.is_relative_to(REPO):
+            raise ValueError("Outputs and scratch must be outside the repository")
+        if not 1 <= row["population"] <= cap or sched["cohort_concurrency"] < 1:
+            raise ValueError("Cohort exceeds configured concurrency")
+        # The previous key omitted the endpoint, task text and stopping policy.
+        # Don't silently bill for a replay or treat old scores as v3 evidence.
+        tag = "" if row["comms_mode"] in ("native", "solo") else "|" + row["comms_mode"]
+        key = f"{row['model_cfg']['model_id']}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}"
+        old = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+        if any(dest.glob(old + "*")):
+            raise ValueError(f"Earlier protocol found in {dest}; use a separate --out for v3")
+        yield _resume_state(dest, work, row["cohort_id"])
 
 
 async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path) -> dict[str, Any]:
     out_root = out_root.expanduser().resolve()
+    if out_root.is_relative_to(REPO):
+        raise ValueError("Output must be outside the repository")
     out_root.mkdir(parents=True, exist_ok=True)
+    if not rows or len({r["cohort_id"] for r in rows}) != len(rows):
+        raise ValueError("Expected a nonempty matrix of distinct cohorts")
+    fd = os.open(out_root, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        states = await asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root)))
+        return await _execute(rows, states, cfg, api_key, out_root)
+    finally:
+        os.close(fd)
+
+
+async def _execute(rows, states, cfg, api_key, out_root):
     sched, arch = cfg["scheduler"], cfg["archiving"]
-    scratch = Path(arch["scratch_dir"]).expanduser().resolve() if arch.get("scratch_dir") else None
-    if scratch: scratch.mkdir(parents=True, exist_ok=True)
-
+    budget = _budget(cfg)
     clients: dict[str, ChatClient] = {}
-    for r in rows:
-        if r["alias"] not in clients:
-            mc = r["model_cfg"]
-            clients[r["alias"]] = ChatClient(api_base=cfg["api_base"], api_key=api_key, model_id=mc["model_id"], tpm_limit=int(mc.get("tpm_limit", 0)), max_inflight=int(mc.get("max_inflight", 128)), max_retries=int(cfg.get("max_retries", 20)), request_timeout=float(cfg.get("request_timeout_seconds", 300)), max_run_cost_usd=float(cfg.get("max_run_cost_usd", 0)))
-
     cond, active_all, active_m, cohorts_m, results = asyncio.Condition(), 0, {}, {}, []
 
-    def _next_attempt(parent: Path, cid: str) -> tuple[int, Path]:
-        n = 1
-        while (cand := parent / (cid if n == 1 else f"{cid}-attempt-{n:02d}")).exists():
-            n += 1
-        return n, cand
-
-    async def _run_row(r: dict[str, Any]) -> dict[str, Any]:
+    async def _run_row(r, state):
         nonlocal active_all
-        al, pop, cid, sl = r["alias"], r["population"], r["cohort_id"], r["suite"]
-        fdir = (out_root if sl in ("main", "solo") else out_root / "ablations" / sl) / al / f"n{pop}"
-        fdir.mkdir(parents=True, exist_ok=True)
-        if (fdir / f"{cid}.tar.gz").is_file() and (fdir / f"{cid}.archive.json").is_file():
-            return {"cohort_id": cid, "status": "skipped_archived"}
+        al, pop, cid = r["alias"], r["population"], r["cohort_id"]
+        fdir, work = _paths(out_root, cfg, r)
+        status, rdir = state
+        if status != "pending":
+            return {"cohort_id": cid, "status": status, "path": str(rdir)}
         async with cond:
-            while (active_all > 0 and active_all + pop > sched["max_concurrent_agents"]) or (active_m.get(al, 0) > 0 and active_m.get(al, 0) + pop > sched["max_agents_per_model"]) or cohorts_m.get(al, 0) >= sched["cohort_concurrency"]:
+            while not budget.stopped and (
+                active_all + pop > sched["max_concurrent_agents"]
+                or active_m.get(al, 0) + pop > sched["max_agents_per_model"]
+                or cohorts_m.get(al, 0) >= sched["cohort_concurrency"]
+            ):
                 await cond.wait()
-            active_all += pop; active_m[al] = active_m.get(al, 0) + pop; cohorts_m[al] = cohorts_m.get(al, 0) + 1
+            if budget.stopped:
+                return {"cohort_id": cid, "status": "not_started", "reason": budget.stopped}
+            active_all += pop
+            active_m[al] = active_m.get(al, 0) + pop
+            cohorts_m[al] = cohorts_m.get(al, 0) + 1
         try:
+            if al not in clients:
+                clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
             rcfg = {**cfg, "comms": {**cfg["comms"], "mode": r["comms_mode"]}}
-            wpar = ((scratch / sl / al / f"n{pop}") if sl not in ("main", "solo") else (scratch / al / f"n{pop}")) if scratch else fdir
-            wpar.mkdir(parents=True, exist_ok=True)
             last = {}
-            for ti in range(1, int(cfg.get("max_attempts", 5)) + 1):
-                an, rdir = _next_attempt(wpar, cid)
-                print(f"[{time.strftime('%H:%M:%S')}] START {al} {r['task']} N={pop} (attempt {an})", flush=True)
+            for ti in range(1, cfg["max_attempts"] + 1):
+                print(f"START {al} {rdir.name}", flush=True)
                 try:
                     last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=rcfg, api_key=api_key, out_dir=rdir, client=clients[al])
                 except Exception as exc:
                     last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
                 if last.get("complete"):
                     if arch.get("enabled", True):
-                        tdir = wpar / cid
-                        if rdir != tdir and not tdir.exists(): rdir.rename(tdir)
-                        else: tdir = rdir
-                        man = await asyncio.to_thread(archive_cohort, tdir, fdir, hash_workers=int(arch.get("hash_workers", 16)), remove_source=bool(arch.get("remove_source", True)))
-                        print(f"[{time.strftime('%H:%M:%S')}] DONE  {al} {r['task']} N={pop} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
-                        return {"cohort_id": cid, "status": "archived", "archive_mb": round(man["archive_bytes"] / 1e6, 2)}
-                    return {"cohort_id": cid, "status": "complete"}
-                if last.get("reason") == "provider_rejected":
+                        man = await asyncio.to_thread(archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"], remove_source=arch["remove_source"])
+                        print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
+                        return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
+                    return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
+                # A startup failure can be retried, but never replay a paid partial cohort.
+                if budget.stopped or last["reason"] != "runner_exception" or (rdir / "registration.json").exists():
                     break
-                if ti < int(cfg.get("max_attempts", 5)):
+                if ti < cfg["max_attempts"]:
                     await asyncio.sleep(min(60.0, 15.0 * ti))
-            return {"cohort_id": cid, "status": "incomplete", "summary": last}
+                    if budget.stopped:
+                        break
+                    _, rdir = _resume_state(fdir, work, cid)
+            return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
         finally:
             async with cond:
-                active_all -= pop; active_m[al] = max(0, active_m.get(al, 0) - pop); cohorts_m[al] = max(0, cohorts_m.get(al, 0) - 1); cond.notify_all()
+                active_all -= pop
+                active_m[al] -= pop
+                cohorts_m[al] -= 1
+                cond.notify_all()
 
+    tasks = [asyncio.create_task(_run_row(r, s)) for r, s in zip(rows, states)]
     try:
-        for fut in asyncio.as_completed([asyncio.create_task(_run_row(r)) for r in rows]):
+        for fut in asyncio.as_completed(tasks):
             results.append(await fut)
-            (out_root / "index.json").write_text(json.dumps({"total": len(rows), "completed": len(results), "runs": results}, indent=2) + "\n")
+            index = {"total": len(rows), "completed": len(results), "runs": results,
+                     "usage": {alias: c.stats for alias, c in clients.items()}, "stop": budget.stopped}
+            _write_json(out_root / "index.json", index)
     finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
-    return {"total": len(rows), "runs": results}
+    return index
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run SwarmOrg agent swarm sweeps against any OpenAI-compatible API.")
     ap.add_argument("--config", type=Path, default=None, help="Config JSON path (default: config.json)")
     ap.add_argument("--base-url", default=None, help="Any OpenAI-compatible API base URL")
-    ap.add_argument("--model", nargs="+", default=None, help="Arbitrary served model ID(s) (also reads OPENAI_MODEL)")
-    ap.add_argument("--models", nargs="+", default=None, help="Catalog model aliases from config.json")
+    selection = ap.add_mutually_exclusive_group()
+    selection.add_argument("--model", nargs="+", help="Served model ID(s) (also reads OPENAI_MODEL)")
+    selection.add_argument("--models", nargs="+", help="Catalog model aliases from config.json")
     ap.add_argument("--model-map", type=Path, default=None, help="JSON mapping catalog aliases to served model IDs")
-    ap.add_argument("--suite", choices=("main", "solo", "ablations", "all"), default="main")
+    ap.add_argument("--suite", choices=("main", "solo", "ablations", "all", "focused"), default="main")
     ap.add_argument("--tasks", nargs="+", choices=TASKS, default=None)
     ap.add_argument("--populations", nargs="+", type=int, default=None)
     ap.add_argument("--max-turns", type=int, default=None)
@@ -366,7 +579,8 @@ def main() -> int:
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
     ap.add_argument("--comms-mode", choices=("native", "no_broadcast", "blackboard_only"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
-    ap.add_argument("--allow-paid", action="store_true")
+    ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
+    ap.add_argument("--allow-paid", action="store_true", help="Allow remote models not marked free_oss in config.json")
     ap.add_argument("--key-file", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path("../swarmorg-runs"))
     ap.add_argument("--no-analyze", action="store_true")
@@ -380,23 +594,48 @@ def main() -> int:
     if args.thinking_level is not None: cfg["thinking_level"] = args.thinking_level
     if args.comms_mode is not None: cfg["comms"]["mode"] = args.comms_mode
     if args.max_run_cost_usd is not None: cfg["max_run_cost_usd"] = args.max_run_cost_usd
+    if args.max_run_tokens is not None: cfg["max_run_tokens"] = args.max_run_tokens
 
     mmap = json.loads(args.model_map.expanduser().read_text()) if args.model_map else None
     custom = args.model or ([x.strip() for x in os.environ.get("OPENAI_MODEL", "").split(",") if x.strip()] if not args.models else None)
-    models = select_models(cfg, args.models, oss_only=False if (args.allow_paid or custom) else cfg.get("oss_only", True), custom_models=custom, model_map=mmap)
-    rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg)
-
-    if not args.execute:
-        print(json.dumps({"api_base": cfg["api_base"], "suite": args.suite, "total_cohorts": len(rows), "models": [{"alias": m["alias"], "model_id": m["model_id"]} for m in models], "rows": [{k: v for k, v in r.items() if k != "model_cfg"} for r in rows]}, indent=2))
-        return 0
-
     out = args.out.expanduser().resolve()
     if out.is_relative_to(REPO):
-        raise SystemExit("--out must be outside the repository")
+        ap.error("--out must be outside the repository")
+    try:
+        models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
+        rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg)
+        free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss")}
+        remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS
+        requires_opt_in = remote and any(m["model_id"] not in free for m in models)
+        _budget(cfg)
+    except ValueError as exc:
+        ap.error(str(exc))
+
+    if not args.execute:
+        states = list(_preflight(rows, cfg, out))
+        pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
+        print(json.dumps({
+            "api_base": cfg["api_base"], "suite": args.suite, "total_cohorts": len(rows),
+            "pending_cohorts": len(pending),
+            "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
+            "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
+            "requires_allow_paid": requires_opt_in,
+            "models": [{"alias": m["alias"], "model_id": m["model_id"]} for m in models],
+            "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
+                     for r, (status, _) in zip(rows, states)],
+        }, indent=2))
+        return 0
+
+    if requires_opt_in and not args.allow_paid:
+        ap.error("Remote model not marked free_oss; explicitly pass --allow-paid to execute")
     api_key = resolve_api_key(args.key_file, api_base=cfg["api_base"])
     res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out))
     bad = sum(1 for r in res["runs"] if r.get("status") not in ("archived", "complete", "skipped_archived"))
-    print(f"Completed {len(res['runs'])}/{res['total']} cohorts ({bad} incomplete)", flush=True)
+    print(f"Completed or reused {res['total'] - bad}/{res['total']} cohorts ({bad} incomplete)", flush=True)
+    if res["stop"]:
+        print(res["stop"], flush=True)
+    for alias, stats in res["usage"].items():
+        print(f"{alias}: {stats['requests']} requests, {stats['tokens']} tokens ({stats['cached_tokens']} cached)")
     if not args.no_analyze:
         arcs = sorted(p for p in out.rglob("*.tar.gz") if p.name != "project.tar.gz" and p.with_name(p.name[:-7] + ".archive.json").is_file())
         if arcs:
