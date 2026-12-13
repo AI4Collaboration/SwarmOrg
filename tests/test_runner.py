@@ -219,7 +219,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             waiting.set()
             await asyncio.Future()
 
-        with patch.object(httpx.AsyncClient, "post", side_effect=stalled):
+        with patch.object(httpx.AsyncClient, "send", side_effect=stalled):
             task = asyncio.create_task(execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root))
             await asyncio.wait_for(waiting.wait(), 3)
             task.cancel()
@@ -344,7 +344,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         async def stall(*args, **kwargs):
             await asyncio.Event().wait()
 
-        client._client.post = AsyncMock(side_effect=stall)
+        client._client.send = AsyncMock(side_effect=stall)
         summary = await asyncio.wait_for(self.run_one(client.chat_completion), timeout=2)
         self.assertFalse(summary["complete"])
         self.assertEqual(client.stats["requests"], 1)
@@ -382,9 +382,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_auth_rejection_stops_queue(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
         rows = self.plan("solo", tasks=["open-collatz", "open-cap-set"])
-        with patch.object(httpx.AsyncClient, "post", return_value=httpx.Response(403)) as post:
+        with patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(403)) as send:
             result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
-        post.assert_awaited_once()
+        send.assert_awaited_once()
         self.assertEqual({r["status"] for r in result["runs"]}, {"incomplete", "not_started"})
         self.sandbox.start.assert_called_once()
 

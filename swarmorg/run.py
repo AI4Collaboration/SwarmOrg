@@ -178,6 +178,8 @@ def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[st
             raise ValueError("max_inflight must be a positive integer")
         if type(model.get("tpm_limit", 0)) is not int or model.get("tpm_limit", 0) < 0:
             raise ValueError("tpm_limit must be a non-negative integer")
+        if type(model.get("rpm_limit", 0)) is not int or model.get("rpm_limit", 0) < 0:
+            raise ValueError("rpm_limit must be a non-negative integer")
     if not models or len({m["model_id"] for m in models}) != len(models):
         raise ValueError("Select distinct model IDs")
     if len({m["alias"] for m in models}) != len(models) or any(
@@ -301,7 +303,8 @@ def _budget(cfg: dict) -> RunBudget:
 def _client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
     return ChatClient(
         api_base=cfg["api_base"], api_key=key, model_id=model["model_id"],
-        tpm_limit=model.get("tpm_limit", 0), max_inflight=model.get("max_inflight", 128),
+        tpm_limit=model.get("tpm_limit", 0), rpm_limit=model.get("rpm_limit", 0),
+        max_inflight=model.get("max_inflight", 128),
         max_retries=cfg["max_retries"], request_timeout=cfg["request_timeout_seconds"], budget=budget,
     )
 
@@ -418,7 +421,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     async def _run_actor(actor: str) -> None:
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         req = {"model": model_cfg["model_id"], "messages": msgs, "tools": tools,
-               "stream": False, "max_tokens": int(cfg["max_output_tokens"])}
+               "stream": True, "stream_options": {"include_usage": True}, "max_tokens": int(cfg["max_output_tokens"])}
         if effort:
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
         previous, streak = None, 0

@@ -126,6 +126,100 @@ def _parse_reset(val: str | None) -> float | None:
     return _nonnegative(val)
 
 
+async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
+    """Reassemble OpenAI-compatible SSE chunks into a chat.completion object."""
+    rid, model, role, finish = "", "", "assistant", None
+    content: list[str] = []
+    reasoning: list[str] = []
+    reasoning_content: list[str] = []
+    refusal: list[str] = []
+    reasoning_details: list[Any] = []
+    tcs: dict[int, dict[str, Any]] = {}
+    usage = None
+    error = None
+    saw_chunk = False
+    async for line in resp.aiter_lines():
+        if not line or not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload:
+            continue
+        if payload == "[DONE]":
+            break
+        chunk = json.loads(payload)
+        if not isinstance(chunk, dict):
+            continue
+        saw_chunk = True
+        if chunk.get("id"):
+            rid = str(chunk["id"])
+        if chunk.get("model"):
+            model = str(chunk["model"])
+        if chunk.get("usage") is not None:
+            usage = chunk["usage"]
+        if chunk.get("error") is not None:
+            error = chunk["error"]
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            continue
+        c0 = choices[0]
+        if c0.get("finish_reason"):
+            finish = c0["finish_reason"]
+        delta = c0.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        if delta.get("role"):
+            role = delta["role"]
+        if isinstance(delta.get("content"), str) and delta["content"]:
+            content.append(delta["content"])
+        if isinstance(delta.get("reasoning"), str) and delta["reasoning"]:
+            reasoning.append(delta["reasoning"])
+        if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
+            reasoning_content.append(delta["reasoning_content"])
+        if isinstance(delta.get("refusal"), str) and delta["refusal"]:
+            refusal.append(delta["refusal"])
+        if isinstance(delta.get("reasoning_details"), list):
+            reasoning_details.extend(delta["reasoning_details"])
+        for tc in delta.get("tool_calls") or ():
+            if not isinstance(tc, dict):
+                continue
+            idx = tc.get("index", len(tcs))
+            cur = tcs.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            for k, v in tc.items():
+                if k == "index":
+                    continue
+                if k == "function" and isinstance(v, dict):
+                    if isinstance(v.get("name"), str) and v["name"]:
+                        cur["function"]["name"] += v["name"]
+                    if isinstance(v.get("arguments"), str) and v["arguments"]:
+                        cur["function"]["arguments"] += v["arguments"]
+                elif k == "id" and isinstance(v, str) and v:
+                    cur["id"] += v
+                elif k == "type" and v:
+                    cur["type"] = v
+                elif v is not None:
+                    cur[k] = v
+    if not saw_chunk:
+        raise json.JSONDecodeError("Empty SSE stream", "", 0)
+    msg: dict[str, Any] = {"role": role, "content": "".join(content) if content else (None if tcs else "")}
+    if reasoning:
+        msg["reasoning"] = "".join(reasoning)
+    if reasoning_content:
+        msg["reasoning_content"] = "".join(reasoning_content)
+    if refusal:
+        msg["refusal"] = "".join(refusal)
+    if reasoning_details:
+        msg["reasoning_details"] = reasoning_details
+    if tcs:
+        msg["tool_calls"] = [tcs[i] for i in sorted(tcs)]
+    out: dict[str, Any] = {"id": rid, "object": "chat.completion", "model": model,
+                           "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
+    if usage is not None:
+        out["usage"] = usage
+    if error is not None:
+        out["error"] = error
+    return out
+
+
 class ChatClient:
     def __init__(
         self,
@@ -134,6 +228,7 @@ class ChatClient:
         api_key: str,
         model_id: str,
         tpm_limit: int = 0,
+        rpm_limit: int = 0,
         max_inflight: int = 128,
         max_retries: int = 5,
         request_timeout: float = 300.0,
@@ -142,9 +237,9 @@ class ChatClient:
     ):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
-        self.tpm_limit, inflight, retries = map(_count, (tpm_limit, max_inflight, max_retries))
-        if None in (self.tpm_limit, inflight, retries):
-            raise ValueError("TPM, concurrency and retry limits must be finite non-negative integers")
+        self.tpm_limit, self.rpm_limit, inflight, retries = map(_count, (tpm_limit, rpm_limit, max_inflight, max_retries))
+        if None in (self.tpm_limit, self.rpm_limit, inflight, retries):
+            raise ValueError("TPM, RPM, concurrency and retry limits must be finite non-negative integers")
         self.max_retries = max(1, retries)
         self.budget = budget or RunBudget(max_cost_usd=max_run_cost_usd)
         self.request_timeout = _nonnegative(request_timeout)
@@ -152,12 +247,14 @@ class ChatClient:
             raise ValueError("Request timeout must be finite and positive")
         self._sem = asyncio.Semaphore(max(1, inflight))
         self._window: deque[tuple[float, int]] = deque()
+        self._rpm_window: deque[float] = deque()
         self._win_tok = 0
         self._inflight_est = 0
         self._cooldown = 0.0
         self._drop_reasoning = "openrouter.ai" not in self.api_base.lower()
         self._drop_effort = False
         self._use_mct = False
+        self._drop_stream_options = False
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, **usage_counts({})}
         self._client = httpx.AsyncClient(
             http2=False,
@@ -174,6 +271,8 @@ class ChatClient:
             body.pop("reasoning_effort", None)
         if self._use_mct and "max_tokens" in body:
             body["max_completion_tokens"] = body.pop("max_tokens")
+        if self._drop_stream_options:
+            body.pop("stream_options", None)
         return body
 
     def _learn_400(self, low: str, sent: dict) -> bool:
@@ -189,12 +288,20 @@ class ChatClient:
         if "max_tokens" in sent and "max_completion_tokens" in low and "max_tokens" in low:
             self._use_mct = True
             changed = True
+        if "stream_options" in sent and "stream_options" in low:
+            self._drop_stream_options = True
+            changed = True
         return changed
 
     def _delay(self, est: int) -> float:
         now = time.monotonic()
         if now < self._cooldown:
             return self._cooldown - now
+        if self.rpm_limit:
+            while self._rpm_window and now - self._rpm_window[0] >= 60.0:
+                self._rpm_window.popleft()
+            if len(self._rpm_window) >= self.rpm_limit:
+                return max(0.05, 60.0 - (now - self._rpm_window[0]))
         if self.tpm_limit:
             while self._window and now - self._window[0][0] >= 60.0:
                 _, old = self._window.popleft()
@@ -206,15 +313,24 @@ class ChatClient:
                 return 1.0
         return 0.0
 
-    async def _post(self, url: str, raw: bytes, est: int, attempt: int) -> httpx.Response:
+    async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool = False) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
         self._inflight_est += est
         self.stats["requests"] += 1
         if attempt > 1:
             self.stats["retries"] += 1
+        if self.rpm_limit:
+            self._rpm_window.append(time.monotonic())
         try:
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
-                return await self._client.post(url, content=raw)
+                if stream:
+                    async with self._client.stream("POST", url, content=raw) as resp:
+                        ct = (resp.headers.get("content-type") or "").lower()
+                        if resp.status_code == 200 and "text/event-stream" in ct:
+                            return 200, resp.headers, await _parse_sse(resp), b""
+                        return resp.status_code, resp.headers, None, await resp.aread()
+                resp = await self._client.post(url, content=raw)
+                return resp.status_code, resp.headers, None, resp.content
         finally:
             self._inflight_est -= est
 
@@ -256,17 +372,17 @@ class ChatClient:
                         if not (delay := self._delay(est)):
                             break
                         await self.budget._wait(delay)
-                    resp = await self._post(url, raw, est, attempt)
-                self._note_headers(resp.headers)
-                status = resp.status_code
-                retry_after = _parse_reset(resp.headers.get("retry-after"))
-                try:
-                    data = resp.json()
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    if status == 200:
-                        self._record({}, est)
-                        raise
-                    data = None
+                    status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
+                self._note_headers(headers)
+                retry_after = _parse_reset(headers.get("retry-after"))
+                if data is None:
+                    try:
+                        data = json.loads(raw_resp)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        if status == 200:
+                            self._record({}, est)
+                            raise
+                        data = None
                 usage = data.get("usage") if isinstance(data, dict) else None
                 error = data.get("error") if isinstance(data, dict) else None
                 if usage or (status == 200 and not error):
@@ -289,7 +405,7 @@ class ChatClient:
                             status = int(code)
                         detail = str(error)
                 else:
-                    detail = resp.text
+                    detail = raw_resp.decode("utf-8", "replace")
             except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 detail = f"{type(exc).__name__}: {exc}"
                 status = None
@@ -306,12 +422,14 @@ class ChatClient:
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
             delay = retry_after if retry_after is not None else min(45.0, 1.5 * 1.8 ** (attempt - 1))
             delay += random.uniform(0, 0.5)
+            shared_cooldown = status in (429, 503)
             if status == 429:
                 self.stats["rate_limits"] += 1
+            if shared_cooldown:
                 self._cooldown = max(self._cooldown, time.monotonic() + delay)
             if attempt == self.max_retries:
                 raise RuntimeError(f"Request failed after {attempt} attempts ({status}): {detail[:400]}")
-            if status != 429:  # All callers observe 429 cooldowns at dispatch.
+            if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
                 await self.budget._wait(delay)
 
     async def close(self) -> None:

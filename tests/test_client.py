@@ -134,7 +134,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client._win_tok, 5)
 
     async def test_invalid_header_uses_bounded_backoff_and_reuses_bytes(self):
-        client = self.client(httpx.Response(503, headers={"retry-after": "Infinity"}), answer({}), max_retries=2)
+        client = self.client(httpx.Response(502, headers={"retry-after": "Infinity"}), answer({}), max_retries=2)
         client.budget._wait = AsyncMock()
         with patch("swarmorg.client.random.uniform", return_value=0):
             await client.chat_completion({"messages": [{"content": "π"}]})
@@ -142,3 +142,57 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         first, retry = client._client.post.await_args_list
         self.assertIs(first.kwargs["content"], retry.kwargs["content"])
         self.assertEqual((client.stats["requests"], client.stats["retries"]), (2, 1))
+
+    async def test_sse_stream_reassembles_tool_calls_extra_content_and_usage(self):
+        events = [
+            ": keep-alive",
+            'data: {"id":"g1","model":"gemini-4-neon","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"think "}}]}',
+            'data: {"id":"g1","choices":[{"index":0,"delta":{"reasoning":"more","tool_calls":[{"index":0,"id":"c1","type":"function","extra_content":{"google":{"thought_signature":"sig"}},"function":{"name":"bash","arguments":"{\\"command\\":"}}]}}]}',
+            'data: {"id":"g1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"echo hi\\"}"}}]},"finish_reason":"tool_calls"}]}',
+            'data: {"id":"g1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":20}}',
+            "data: [DONE]",
+        ]
+        sse_bytes = ("\n\n".join(events) + "\n\n").encode()
+        seen_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            seen_bodies.append(body)
+            if "stream_options" in body:
+                return httpx.Response(400, text="unknown parameter: stream_options")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_bytes)
+
+        client = ChatClient(api_base="https://example.invalid/v1", api_key="mock", model_id="m", max_retries=2)
+        await client.close()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self.addAsyncCleanup(client.close)
+        res = await client.chat_completion({"model": "m", "messages": [], "stream": True, "stream_options": {"include_usage": True}})
+        self.assertEqual(len(seen_bodies), 2)
+        self.assertNotIn("stream_options", seen_bodies[1])
+        msg = res["choices"][0]["message"]
+        self.assertEqual(msg["reasoning"], "think more")
+        self.assertEqual(msg["tool_calls"][0]["function"], {"name": "bash", "arguments": '{"command":"echo hi"}'})
+        self.assertEqual(msg["tool_calls"][0]["extra_content"], {"google": {"thought_signature": "sig"}})
+        self.assertEqual(client.stats["tokens"], 20)
+
+    async def test_503_capacity_sets_shared_cooldown_and_rpm_limit_paces(self):
+        client = self.client(
+            httpx.Response(503, text="at capacity"),
+            answer({"total_tokens": 5}),
+            answer({"total_tokens": 5}),
+            max_retries=2, rpm_limit=2,
+        )
+        waits = []
+        with patch("swarmorg.client.time") as clock, patch("swarmorg.client.random.uniform", return_value=0):
+            clock.monotonic.return_value = 100.0
+
+            async def advance(delay):
+                waits.append(round(delay, 2))
+                clock.monotonic.return_value += delay
+
+            client.budget._wait = advance
+            await client.chat_completion({})
+            self.assertGreater(client._cooldown, 100.0)
+            await client.chat_completion({})
+        # First wait: 1.5s shared 503 cooldown; second wait: ~58.5s for 2-RPM window after 2 requests.
+        self.assertEqual(waits, [1.5, 58.5])

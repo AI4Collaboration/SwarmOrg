@@ -19,7 +19,7 @@
   },
   "default_models": ["glm-flash", "kimi", "deepseek", "nemotron"],
   "thinking_level": "none",
-  "max_output_tokens": 32768,
+  "max_output_tokens": 65536,
   "max_turns_per_agent": 40,
   "cohort_seconds": 3600,
   "command_timeout_seconds": 30,
