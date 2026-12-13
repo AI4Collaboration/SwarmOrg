@@ -15,7 +15,7 @@ import httpx
 from swarmorg.client import ChatClient, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
 from swarmorg.run import (
-    _cohort_id, _preflight, archive_cohort, build_suite_plan, execute_matrix,
+    PROTOCOL, _matrix_digest, _preflight, archive_cohort, build_suite_plan, execute_matrix,
     load_config, main, resolve_api_key, run_cohort, select_models,
 )
 
@@ -87,19 +87,39 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Settings changed"):
             list(_preflight(rows, self.cfg, self.root))
 
-    def test_other_task_and_alias_cannot_mix_old_protocol_into_v4(self):
+    def test_unverified_inputs_cannot_mix_with_the_same_protocol(self):
         row = self.plan(tasks=["open-cap-set"])[0]
-        old = _cohort_id(self.cfg, "other", "open-collatz", 64, "native", schema="swarmorg-v3")
-        src = self.root / "other/n64" / old
+        src = self.root / "other/n64/open-collatz-n64-123456789abc"
         src.mkdir(parents=True)
-        (src / "registration.json").write_text('{"schema":"swarmorg-v3"}')
+        (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL}))
         for kind in ("raw", "old manifest"):
             if kind == "old manifest":
-                manifest = archive_cohort(src, src.parent)
-                manifest.pop("protocol")
-                src.with_suffix(".archive.json").write_text(json.dumps(manifest))
+                archive_cohort(src, src.parent)
             with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "separate --out"):
                 list(_preflight([row], self.cfg, self.root))
+
+    def test_matrix_identity_allows_subsets_but_not_mixed_deployments_or_inputs(self):
+        cfg = load_config()
+        cfg["api_base"] = "https://gateway.invalid/v1"
+        full = build_suite_plan(cfg=cfg, models=select_models(cfg))
+        subset = build_suite_plan(cfg=cfg, models=select_models(cfg, ["haiku"]), populations=[16], repeats=1)
+        self.assertEqual(subset, [r for r in full if r["alias"] == "haiku" and r["population"] == 16 and r["repeat"] == 1])
+        src = self.root / "haiku/n16" / subset[0]["cohort_id"]
+        src.mkdir(parents=True)
+        (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL, "matrix_sha256": _matrix_digest(cfg)}))
+        (src / "summary.json").write_text('{"complete":true}')
+        archive_cohort(src, src.parent)
+        cfg["scheduler"]["cohort_concurrency"] = 1
+        self.assertEqual(next(_preflight(full, cfg, self.root))[0], "skipped_archived")
+        for change in ({"model_map": {"neon": "gateway/neon"}}, {"api_base": "https://other.invalid/v1"},
+                       {"command_timeout_seconds": 31}):
+            other = {**cfg, **change}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "separate --out"):
+                rows = build_suite_plan(cfg=other, models=select_models(other, ["sonnet"]))
+                list(_preflight(rows, other, self.root))
+        with patch("swarmorg.run.BASH_TOOL", {"name": "bash", "description": "changed"}), \
+             self.assertRaisesRegex(ValueError, "separate --out"):
+            list(_preflight(subset, cfg, self.root))
 
     def test_alias_change_cannot_replay_existing_attempt(self):
         row = self.plan()[0]
@@ -195,7 +215,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             select_models(cfg, ["other/chat"])
         for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"neon": "google/gemini-4-hydrogen"}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
-                select_models(cfg, model_map=mapping)
+                select_models({**cfg, "model_map": mapping})
 
     def test_pacing_overrides_preserve_catalog_and_reject_retired_settings(self):
         path = self.root / "config.json"

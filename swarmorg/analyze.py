@@ -754,6 +754,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
     sc = score_project_tar(reg["task"], proj_bytes) if (include_scores and proj_bytes) else {}
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}
+           if "matrix_sha256" in reg else {}),
         "complete": bool(summ.get("complete")),
         "protocol": reg.get("schema"), "reason": summ.get("reason"),
         "stop_counts": dict(Counter(summ.get("finished", {}).values())),

@@ -24,7 +24,7 @@ from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RunBudget, usage_counts
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.sandbox import SwarmOrgSandbox
-from swarmorg.tasks import PROBLEMS, TASKS, build_cohort_inputs
+from swarmorg.tasks import TASKS, build_cohort_inputs
 
 REPO = Path(__file__).resolve().parents[1]
 PROTOCOL = "swarmorg-v4"
@@ -90,7 +90,7 @@ def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
     raise RuntimeError("Set OPENAI_API_KEY, OPENAI_API_KEY_FILE or --key-file for the gateway.")
 
 
-def select_models(cfg: dict, aliases: list[str] | None = None, *, model_map: dict[str, str] | None = None) -> list[dict]:
+def select_models(cfg: dict, aliases: list[str] | None = None) -> list[dict]:
     """The catalog is the roster. CLI filters cannot add or silently substitute models."""
     catalog = cfg["models"]
     if not isinstance(catalog, dict) or not catalog:
@@ -98,8 +98,7 @@ def select_models(cfg: dict, aliases: list[str] | None = None, *, model_map: dic
     by_id = {entry["model_id"]: name for name, entry in catalog.items()}
     if len(by_id) != len(catalog):
         raise ValueError("Duplicate model IDs in config.json")
-    if model_map is None:
-        model_map = {}
+    model_map = cfg.get("model_map", {})
     if not isinstance(model_map, dict) or model_map.keys() - catalog.keys():
         raise ValueError("--model-map must map known catalog aliases to gateway IDs")
     served = {name: model_map.get(name, m["model_id"]) for name, m in catalog.items()}
@@ -122,15 +121,22 @@ def _requires_opt_in(cfg, models):
     return cfg["oss_only"] and any(m["model_id"] not in free for m in models)
 
 
-def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = PROTOCOL):
-    # Model selection, scheduling and run-wide spend limits do not change a cell.
+def _matrix_digest(cfg):
+    """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     settings = {k: cfg[k] for k in (
+        "default_suite", "focused", "repeats", "comms",
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
-    identity = [schema, cfg["api_base"].rstrip("/"), model_id, task, PROBLEMS[task],
-                pop, {**cfg["comms"], "mode": mode}, settings]
-    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
+    catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
+    identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, settings,
+                _sha256(Path(__file__).with_name("tasks.py")), BASH_TOOL, comms_tools()]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _cohort_id(matrix_digest, model_id, task, pop, repeat):
+    identity = [matrix_digest, model_id, task, pop]
+    digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:12]
     return f"{task}-n{pop}-{digest}" if repeat == 1 else f"{task}-n{pop}-{digest}-r{repeat}"
 
 
@@ -205,6 +211,7 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
     mode = cfg["comms"]["mode"]
     if mode != "native":
         raise ValueError("The focused matrix requires native messaging")
+    matrix_digest = _matrix_digest(cfg)
     rows = []
     for repeat in range(1, repeats + 1):
         for n in sizes:
@@ -220,7 +227,7 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
                     rows.append({
                         "suite": suite, "comms_mode": mode, "alias": model["alias"], "model_cfg": model,
                         "task": task, "population": n, "repeat": repeat,
-                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, mode, repeat),
+                        "cohort_id": _cohort_id(matrix_digest, model["model_id"], task, n, repeat),
                     })
     if not rows:
         raise ValueError("No matching cohorts; check --suite, --tasks and --populations")
@@ -272,7 +279,9 @@ def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_sour
     manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": tmp.stat().st_size,
                 "archive_sha256": _sha256(tmp), "files": inv}
     if "registration.json" in inv:
-        manifest["protocol"] = json.loads((src / "registration.json").read_bytes()).get("schema")
+        registration = json.loads((src / "registration.json").read_bytes())
+        manifest["protocol"] = registration.get("schema")
+        manifest["matrix_sha256"] = registration.get("matrix_sha256")
     # Write both files before publishing either. An out-of-space error must not
     # leave an unpaired final archive that blocks recovery of the complete source.
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{src.name}.archive.", suffix=".tmp", delete=False) as f:
@@ -294,12 +303,19 @@ def _budget(cfg: dict) -> RunBudget:
     return RunBudget(tokens, cost)
 
 
+def _pacing(cfg: dict, model: dict) -> dict:
+    return {
+        "tpm_limit": model.get("tpm_limit", 0),
+        "rpm_limit": model.get("rpm_limit", 0),
+        "max_inflight": model.get("max_inflight", cfg["scheduler"]["max_agents_per_model"]),
+    }
+
+
 def _client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
     return ChatClient(
         api_base=cfg["api_base"], api_key=key, model_id=model["model_id"],
-        tpm_limit=model.get("tpm_limit", 0), rpm_limit=model.get("rpm_limit", 0),
-        max_inflight=model.get("max_inflight", 128),
         max_retries=cfg["max_retries"], request_timeout=cfg["request_timeout_seconds"], budget=budget,
+        **_pacing(cfg, model),
     )
 
 
@@ -346,6 +362,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
         "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
+        "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+        "pacing": _pacing(cfg, model_cfg), "scheduler": cfg["scheduler"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
         "catalog_id": model_cfg.get("catalog_id", model_cfg["model_id"]),
         "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
@@ -540,40 +558,31 @@ _ATTEMPT = re.compile(
 )
 
 
-def _check_protocol(path, name):
-    if path.name.endswith(".archive.json"):
-        protocol = json.loads(path.read_bytes()).get("protocol")
-        if not protocol:
-            # Manifests predating protocol metadata require the sealed registration.
-            arc = path.with_name(f"{name}.tar.gz")
-            if not arc.is_file():
-                return
-            with tarfile.open(arc, "r|gz") as tf:
-                for member in tf:
-                    if member.name.removeprefix("./") == "registration.json":
-                        protocol = json.load(tf.extractfile(member)).get("schema")
-                        break
-    elif path.name == name and (reg := path / "registration.json").is_file():
-        protocol = json.loads(reg.read_bytes()).get("schema")
-    else:
-        return
-    if protocol != PROTOCOL:
-        raise ValueError(f"Earlier or unknown protocol found in {path}; use a separate --out for {PROTOCOL}")
+def _check_protocol(path, matrix_digest):
+    meta = json.loads(path.read_bytes())
+    protocol = meta.get("schema") if path.name == "registration.json" else meta.get("protocol")
+    if protocol != PROTOCOL or meta.get("matrix_sha256") != matrix_digest:
+        raise ValueError(f"Different or unverified experiment in {path}; use a separate --out")
 
 
-def _inventory(roots):
+def _inventory(roots, matrix_digest):
     """Index each run directory once, including retries and orphaned files."""
     attempts = defaultdict(set)
     for root in roots:
-        for pattern in ("*/n[0-9]*", "ablations/*/*/n[0-9]*"):
-            for folder in root.glob(pattern):
-                if not folder.is_dir():
-                    continue
-                for path in folder.iterdir():
-                    if not (match := _ATTEMPT.fullmatch(path.name)):
-                        continue
+        if not root.exists():
+            continue
+        if (root / "index.json").is_file():
+            _check_protocol(root / "index.json", matrix_digest)
+        for folder, dirs, files in root.walk():
+            # Analysis discovers seals recursively, even outside selected models.
+            for name in files:
+                if name == "registration.json" or name.endswith(".archive.json"):
+                    _check_protocol(folder / name, matrix_digest)
+            if not re.fullmatch(r"n\d+", folder.name):
+                continue
+            for name in (*dirs, *files):
+                if match := _ATTEMPT.fullmatch(name):
                     attempts[match[2]].add(folder / match[1])
-                    _check_protocol(path, match[1])
     return attempts
 
 
@@ -604,23 +613,20 @@ def _preflight(rows, cfg, out_root):
     roots = {out_root, _scratch_root(out_root, cfg)}
     if any(root.is_relative_to(REPO) for root in roots):
         raise ValueError("Outputs and scratch must be outside the repository")
-    attempts = _inventory(roots)
+    matrix_digest = _matrix_digest(cfg)
+    attempts = _inventory(roots, matrix_digest)
+    deployments = {m["alias"]: m["model_id"] for m in select_models(cfg)}
     for row in rows:
         dest, work = _paths(out_root, cfg, row)
-        if not 1 <= row["population"] <= cap:
+        if not 2 <= row["population"] <= cap:
             raise ValueError("Cohort exceeds configured concurrency")
         cid = row["cohort_id"]
         model = row["model_cfg"]["model_id"]
-        if row["alias"] != row["model_cfg"]["alias"]:
-            raise ValueError(f"Model alias changed after planning {cid}")
-        if cid != _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], row["repeat"]):
+        if row["alias"] != row["model_cfg"]["alias"] or deployments.get(row["alias"]) != model:
+            raise ValueError(f"Model deployment changed after planning {cid}")
+        if (row["suite"] != cfg["default_suite"] or row["comms_mode"] != cfg["comms"]["mode"]
+                or cid != _cohort_id(matrix_digest, model, row["task"], row["population"], row["repeat"])):
             raise ValueError(f"Settings changed after planning {cid}; rebuild the plan")
-        # Also recognize abandoned legacy attempts without any registration.
-        key = f"{model}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}"
-        old_v2 = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
-        old_v3 = _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], schema="swarmorg-v3")
-        if old_v2 in attempts or old_v3 in attempts:
-            raise ValueError(f"Earlier protocol found in {dest}; use a separate --out for v4")
         paths = attempts.get(cid, ())
         if any(path.parent not in (dest, work) for path in paths):
             raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
@@ -683,7 +689,8 @@ async def _execute(rows, states, cfg, api_key, out_root):
         else:
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
-    index = {"total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
+    index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+             "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
     if not queues:
         return index
     index_path = out_root / "index.json"
@@ -825,7 +832,8 @@ def main() -> int:
 
     try:
         cfg = load_config(args.config)
-        mmap = json.loads(args.model_map.expanduser().read_bytes()) if args.model_map else None
+        if args.model_map:
+            cfg["model_map"] = json.loads(args.model_map.expanduser().read_bytes())
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     if args.base_url is not None: cfg["api_base"] = args.base_url.strip()
@@ -840,7 +848,7 @@ def main() -> int:
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
-        models = select_models(cfg, args.models, model_map=mmap)
+        models = select_models(cfg, args.models)
         for m in models:
             if args.rpm_limit is not None:
                 m["rpm_limit"] = args.rpm_limit
@@ -856,13 +864,15 @@ def main() -> int:
     if not args.execute:
         pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
         print(json.dumps({
-            "protocol": PROTOCOL, "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"],
+            "protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg),
+            "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "requires_allow_paid": requires_opt_in,
-            "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"]} for m in models],
+            "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
+                        "pacing": _pacing(cfg, m)} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
                      for r, (status, _) in zip(rows, states)],
         }, indent=2))

@@ -310,13 +310,19 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
         try:
             cfg = load_config()
             cfg.update({"api_base": f"http://127.0.0.1:{srv.server_port}/v1", "max_turns_per_agent": 2, "thinking_level": "none", "cohort_seconds": 120})
+            cfg["models"] = {"fixture": {"model_id": "test-model", "max_inflight": 16}}
+            cfg["model_map"] = {"fixture": "test-deployment"}
             with tempfile.TemporaryDirectory() as td:
                 run_dir, arc_dir = Path(td) / "run", Path(td) / "arc"
-                summ = asyncio.run(run_cohort(task_id="open-circle-packing", population=16, model_cfg={"alias": "mock", "model_id": "mock", "tpm_limit": 0, "max_inflight": 16}, cfg=cfg, api_key="k", out_dir=run_dir))
+                summ = asyncio.run(run_cohort(task_id="open-circle-packing", population=16, model_cfg=select_models(cfg)[0],
+                                              cfg=cfg, api_key="k", out_dir=run_dir))
                 self.assertTrue(summ["complete"])
                 self.assertEqual(summ["messages"], 16)
                 man = archive_cohort(run_dir, arc_dir)
                 rep = analyze_cohort(arc_dir / man["archive"], include_scores=True)
+                self.assertEqual(rep["matrix_sha256"], man["matrix_sha256"])
+                self.assertEqual((rep["model"], rep["catalog_id"], rep["model_id"]),
+                                 ("fixture", "test-model", "test-deployment"))
                 self.assertEqual(rep["N"], 16)
                 self.assertEqual(rep["channels_created"], 1)
                 self.assertEqual(rep["proj_new"], 16)
