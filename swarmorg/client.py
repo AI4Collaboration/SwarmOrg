@@ -296,7 +296,8 @@ class ChatClient:
     def _delay(self, est: int) -> float:
         now = time.monotonic()
         if now < self._cooldown:
-            return self._cooldown - now
+            # Stagger concurrent callers so 64-128 actors do not wake in a thundering herd.
+            return (self._cooldown - now) + random.uniform(0, 1.5)
         if self.rpm_limit:
             while self._rpm_window and now - self._rpm_window[0] >= 60.0:
                 self._rpm_window.popleft()
@@ -420,9 +421,15 @@ class ChatClient:
                 continue
             if status is not None and status not in RETRYABLE:
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
-            delay = retry_after if retry_after is not None else min(45.0, 1.5 * 1.8 ** (attempt - 1))
-            delay += random.uniform(0, 0.5)
             shared_cooldown = status in (429, 503)
+            if retry_after is not None:
+                delay = retry_after
+            elif shared_cooldown:
+                # Span a 60s upstream RPM/capacity window instead of burning all retries in ~18s.
+                delay = min(60.0, 3.0 * 2.0 ** (attempt - 1))
+            else:
+                delay = min(45.0, 1.5 * 1.8 ** (attempt - 1))
+            delay += random.uniform(0, 0.5)
             if status == 429:
                 self.stats["rate_limits"] += 1
             if shared_cooldown:

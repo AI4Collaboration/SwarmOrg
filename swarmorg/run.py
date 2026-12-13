@@ -819,6 +819,8 @@ def main() -> int:
     ap.add_argument("--comms-mode", choices=("native", "no_broadcast", "blackboard_only"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
     ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
+    ap.add_argument("--rpm-limit", type=int, default=None, help="Override per-model requests-per-minute pacing cap")
+    ap.add_argument("--max-inflight", type=int, default=None, help="Override per-model concurrent HTTP request cap")
     ap.add_argument("--allow-paid", action="store_true", help="Allow remote models not marked free_oss in config.json")
     ap.add_argument("--key-file", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path("../swarmorg-runs"))
@@ -842,6 +844,11 @@ def main() -> int:
         ap.error("--out must be outside the repository")
     try:
         models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
+        for m in models:
+            if args.rpm_limit is not None:
+                m["rpm_limit"] = args.rpm_limit
+            if args.max_inflight is not None:
+                m["max_inflight"] = args.max_inflight
         rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
         free = _free_models(cfg)
         remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS

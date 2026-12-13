@@ -194,5 +194,5 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await client.chat_completion({})
             self.assertGreater(client._cooldown, 100.0)
             await client.chat_completion({})
-        # First wait: 1.5s shared 503 cooldown; second wait: ~58.5s for 2-RPM window after 2 requests.
-        self.assertEqual(waits, [1.5, 58.5])
+        # First wait: 3.0s shared 503 cooldown; second wait: 57.0s for 2-RPM window after 2 requests.
+        self.assertEqual(waits, [3.0, 57.0])
