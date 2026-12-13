@@ -148,7 +148,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             ": keep-alive",
             'data: {"id":"g1","model":"gemini-4-neon","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"think "}}]}',
             'data: {"id":"g1","choices":[{"index":0,"delta":{"reasoning":"more","tool_calls":[{"index":0,"id":"c1","type":"function","extra_content":{"google":{"thought_signature":"sig"}},"function":{"name":"bash","arguments":"{\\"command\\":"}}]}}]}',
-            'data: {"id":"g1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"echo hi\\"}"}}]},"finish_reason":"tool_calls"}]}',
+            'data: {"id":"g1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"arguments":"\\"echo hi\\"}"}}]},"finish_reason":"tool_calls"}]}',
             'data: {"id":"g1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":20}}',
             "data: [DONE]",
         ]
@@ -171,6 +171,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("stream_options", seen_bodies[1])
         msg = res["choices"][0]["message"]
         self.assertEqual(msg["reasoning"], "think more")
+        self.assertEqual(msg["tool_calls"][0]["id"], "c1")
         self.assertEqual(msg["tool_calls"][0]["function"], {"name": "bash", "arguments": '{"command":"echo hi"}'})
         self.assertEqual(msg["tool_calls"][0]["extra_content"], {"google": {"thought_signature": "sig"}})
         self.assertEqual(client.stats["tokens"], 20)

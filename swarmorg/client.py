@@ -182,7 +182,12 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         for tc in delta.get("tool_calls") or ():
             if not isinstance(tc, dict):
                 continue
-            idx = tc.get("index", len(tcs))
+            if "index" in tc:
+                idx = tc["index"]
+            elif tc.get("id") or not tcs:
+                idx = len(tcs)
+            else:
+                idx = max(tcs)
             cur = tcs.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
             for k, v in tc.items():
                 if k == "index":
@@ -193,7 +198,8 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                     if isinstance(v.get("arguments"), str) and v["arguments"]:
                         cur["function"]["arguments"] += v["arguments"]
                 elif k == "id" and isinstance(v, str) and v:
-                    cur["id"] += v
+                    if not cur["id"]:
+                        cur["id"] = v
                 elif k == "type" and v:
                     cur["type"] = v
                 elif v is not None:
