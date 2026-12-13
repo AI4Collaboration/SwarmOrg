@@ -375,3 +375,121 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(24):
             await client.chat_completion({})
         self.assertEqual(client.pacing.limit, 8)
+
+    async def test_mid_stream_timeout_fail_closes_spend_caps_and_paces_tpm(self):
+        class HangingStream(httpx.AsyncByteStream):
+            def __init__(self, started: asyncio.Event | None = None):
+                self.started = started
+
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"role":"assistant","content":"partial"}}]}\n\n'
+                if self.started:
+                    self.started.set()
+                await asyncio.Event().wait()
+
+        for cap in ({"max_tokens": 1000}, {"max_cost_usd": 0.25}):
+            with self.subTest(cap=cap):
+                budget = RunBudget(**cap)
+                budget._wait = AsyncMock()
+                client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="mock",
+                                    request_timeout=0.02, max_retries=2, tpm_limit=50000, budget=budget)
+                await client.close()
+                client._client = httpx.AsyncClient(transport=httpx.MockTransport(
+                    lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=HangingStream())
+                ))
+                self.addAsyncCleanup(client.close)
+                with self.assertRaises(FatalProviderError):
+                    await client.chat_completion({"stream": True})
+                self.assertEqual((client.stats["requests"], client.stats["retries"]), (1, 0))
+                self.assertEqual(client.stats["missing_usage_responses"], 1)
+                self.assertGreater(client.pacing.window_tokens, 0)
+                self.assertTrue(budget.stopped)
+
+        # Without a hard spend cap, retries proceed while TPM and missing-usage telemetry record the timeout.
+        budget = RunBudget()
+        budget._wait = AsyncMock()
+        client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="mock",
+                            request_timeout=0.02, max_retries=2, tpm_limit=50000, budget=budget)
+        await client.close()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=HangingStream())
+        ))
+        self.addAsyncCleanup(client.close)
+        with self.assertRaisesRegex(RuntimeError, "TimeoutError"):
+            await client.chat_completion({"stream": True})
+        self.assertEqual((client.stats["requests"], client.stats["retries"], client.stats["missing_usage_responses"]), (2, 1, 2))
+        self.assertGreater(client.pacing.window_tokens, 0)
+        self.assertEqual(budget.stopped, "")
+
+        # External task cancellation must not stop the shared budget.
+        started = asyncio.Event()
+        budget = RunBudget(max_tokens=1000)
+        client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="mock",
+                            request_timeout=5.0, max_retries=2, budget=budget)
+        await client.close()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=HangingStream(started))
+        ))
+        self.addAsyncCleanup(client.close)
+        task = asyncio.create_task(client.chat_completion({"stream": True}))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(budget.stopped, "")
+        self.assertEqual(client.pacing.inflight_estimate, 0)
+
+    async def test_concurrency_recovery_immediately_wakes_queued_waiter(self):
+        window = RequestWindow(max_inflight=4)
+        window.overload(0, 0.0)
+        self.assertEqual(window.limit, 2)
+        hold_a, hold_b = asyncio.Event(), asyncio.Event()
+        entered = []
+
+        async def worker(name, gate):
+            async with window as gen:
+                entered.append(name)
+                await gate.wait()
+            return gen
+
+        t1 = asyncio.create_task(worker("a", hold_a))
+        t2 = asyncio.create_task(worker("b", hold_b))
+        while len(entered) < 2:
+            await asyncio.sleep(0)
+        t3 = asyncio.create_task(worker("c", hold_b))
+        t4 = asyncio.create_task(worker("d", hold_b))
+        await asyncio.sleep(0)
+        self.assertEqual(entered, ["a", "b"])
+        hold_a.set()
+        gen = await t1
+        # Waiter c enters the freed slot (2 active: b, c); waiter d is still blocked.
+        while len(entered) < 3:
+            await asyncio.sleep(0)
+        self.assertEqual(entered, ["a", "b", "c"])
+        await window.success(gen)
+        await window.success(gen)
+        # Expanding limit from 2 -> 3 must wake waiter d immediately even while b and c are held.
+        self.assertEqual(window.limit, 3)
+        async with asyncio.timeout(1):
+            while len(entered) < 4:
+                await asyncio.sleep(0)
+        hold_b.set()
+        await asyncio.gather(t2, t3, t4)
+
+    async def test_dropped_stream_options_without_usage_is_tracked(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            if "stream_options" in body:
+                return httpx.Response(400, text="unknown parameter: stream_options")
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"},
+                content=b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            )
+
+        client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="m", max_retries=2)
+        await client.close()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self.addAsyncCleanup(client.close)
+        await client.chat_completion({"stream": True, "stream_options": {"include_usage": True}})
+        await client.chat_completion({"stream": True, "stream_options": {"include_usage": True}})
+        self.assertEqual((client.stats["tokens"], client.stats["missing_usage_responses"]), (0, 2))

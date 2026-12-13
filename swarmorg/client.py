@@ -143,7 +143,7 @@ class RequestWindow:
         self.limit = max(1, self.limit // 2)
         self.stats.update(current_limit=self.limit, backoffs=self.generation)
 
-    def success(self, generation: int):
+    async def success(self, generation: int):
         if generation != self.generation or self.limit == self.ceiling:
             return
         self._successes += 1
@@ -152,6 +152,8 @@ class RequestWindow:
             self._successes = 0
             self.limit = min(self.ceiling, self.limit + (self.limit + 3) // 4)
             self.stats["current_limit"] = self.limit
+            async with self._available:
+                self._available.notify(max(0, self.limit - self._leased))
 
 
 @dataclass
@@ -398,7 +400,7 @@ class ChatClient:
         self._use_mct = False
         self._drop_stream_options = False
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
-                      "concurrency": self.pacing.stats, **usage_counts({})}
+                      "missing_usage_responses": 0, "concurrency": self.pacing.stats, **usage_counts({})}
         self._client = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
@@ -442,22 +444,25 @@ class ChatClient:
         self.stats["requests"] += 1
         if attempt > 1:
             self.stats["retries"] += 1
+        saw_200 = False
         try:
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
                 if stream:
                     async with self._client.stream("POST", url, content=raw) as resp:
                         ct = (resp.headers.get("content-type") or "").lower()
-                        if resp.status_code == 200 and "text/event-stream" in ct:
-                            try:
+                        if resp.status_code == 200:
+                            saw_200 = True
+                            if "text/event-stream" in ct:
                                 return 200, resp.headers, await _parse_sse(resp), b""
-                            except (httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError):
-                                # As with unreadable JSON, do not retry unknown spend under a hard cap.
-                                self._record({}, est)
-                                raise
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw)
                 return resp.status_code, resp.headers, None, resp.content
+        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError):
+            if saw_200:
+                # As with unreadable JSON, do not retry unknown spend under a hard cap.
+                self._record({}, est)
+            raise
         finally:
             self.gateway.finish(est)
             self.pacing.finish(est)
@@ -466,6 +471,8 @@ class ChatClient:
         counts = usage_counts(usage)
         for key, value in counts.items():
             self.stats[key] += value
+        if not counts["tokens"]:
+            self.stats["missing_usage_responses"] += 1
         # Missing usage still consumes pacing capacity, never reported usage.
         self.pacing.record(counts["tokens"] or est)
         self.gateway.record(counts["tokens"] or est)
@@ -502,7 +509,8 @@ class ChatClient:
                         self.budget.check()
                         # Recheck after queuing: another actor may have changed the wire
                         # format, consumed the last RPM slot, or reduced the model window.
-                        if (generation != self.pacing.generation or self._adapt(request_body) != adapted
+                        if (generation != self.pacing.generation or shared_generation != self.gateway.generation
+                                or self._adapt(request_body) != adapted
                                 or self.pacing.delay(est) or self.gateway.delay(est)):
                             continue
                         status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
@@ -545,8 +553,8 @@ class ChatClient:
                             ):
                                 raise _IncompleteStream("Incomplete streamed tool call")
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
-                            self.pacing.success(generation)
-                            self.gateway.success(shared_generation)
+                            await self.pacing.success(generation)
+                            await self.gateway.success(shared_generation)
                             return data
                         detail, status = "Empty assistant message", None
                     else:
