@@ -5,12 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "swarmorg"
 version = "1.0.0"
-description = "Emergent organization benchmark for agent swarms on open research problems"
+description = "Run and score agent swarms on open-ended research tasks"
 requires-python = ">=3.12"
 dependencies = ["httpx>=0.27"]
-
-[project.optional-dependencies]
-hf = ["huggingface_hub>=2.7.0", "hf-xet>=1.8.2"]
 
 [project.scripts]
 swarmorg-run = "swarmorg.run:main"

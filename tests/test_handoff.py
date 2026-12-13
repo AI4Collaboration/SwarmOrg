@@ -1,0 +1,48 @@
+"""Keep the published run instructions in sync with the packaged defaults."""
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from swarmorg.run import load_config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class HandoffTests(unittest.TestCase):
+    def test_documented_roster_and_preview_commands(self):
+        text = (ROOT / "README.md").read_text()
+        config = json.loads((ROOT / "config.json").read_bytes())
+        self.assertEqual(config["models"], load_config()["models"])
+        roster = re.findall(r"^\| [^|]+ \| `([^`]+)` \| `([^`]+)` \|$", text, re.M)
+        self.assertEqual(roster, [(name, model["model_id"]) for name, model in config["models"].items()])
+        examples = re.findall(r"^python3\.12 -m swarmorg\.run .+$", text, re.M)
+        self.assertEqual(len(examples), 2)
+        with tempfile.TemporaryDirectory() as folder:
+            env = {"PYTHONPATH": str(ROOT), "OPENAI_BASE_URL": "https://gateway.invalid/v1"}
+            work = Path(folder) / "work"
+            work.mkdir()
+            fingerprints = set()
+            for command, count in zip(examples, (792, 1)):
+                args = shlex.split(command)[1:]
+                self.assertNotIn("--execute", args)
+                result = subprocess.check_output([sys.executable, "-B", *args], cwd=work, env=env)
+                plan = json.loads(result)
+                fingerprints.add(plan["matrix_sha256"])
+                self.assertEqual(plan["total_cohorts"], count)
+                self.assertEqual(plan["pending_cohorts"], count)
+                self.assertTrue(plan["requires_allow_paid"])
+                if count == 792:
+                    self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
+                    self.assertIn(f"{count} rollouts", text)
+                    self.assertIn(f"{plan['max_agent_turns']:,} agent-turns", text)
+                    for n, runs in Counter(r["population"] for r in plan["rows"]).items():
+                        self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
+            self.assertEqual(len(fingerprints), 1)
+            self.assertEqual(list(Path(folder).iterdir()), [work])
