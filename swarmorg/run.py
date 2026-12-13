@@ -327,7 +327,11 @@ async def _finish_io(awaitable):
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
-    inputs = build_cohort_inputs(task_id, population, comms_mode=cfg["comms"]["mode"], max_turns=int(cfg["max_turns_per_agent"]))
+    inputs = build_cohort_inputs(
+        task_id, population, comms_mode=cfg["comms"]["mode"],
+        max_turns=int(cfg["max_turns_per_agent"]),
+        command_timeout=cfg["command_timeout_seconds"],
+    )
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
         if client is None:

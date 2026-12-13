@@ -321,7 +321,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(last_tool["output_truncated"])
         self.assertEqual(last_tool["turn"], "5/40")
         from swarmorg.tasks import build_cohort_inputs
-        self.assertIn("up to 40 turns", build_cohort_inputs("open-circle-packing", 1, max_turns=40)["startup"]["Research01"]["/workspace/environment.txt"])
+        env_txt = build_cohort_inputs("open-circle-packing", 1, max_turns=40, command_timeout=30)["startup"]["Research01"]["/workspace/environment.txt"]
+        self.assertIn("up to 40 turns", env_txt)
+        self.assertIn("times out after 30 seconds", env_txt)
 
     async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
         self.cfg["cohort_seconds"] = 0.06
