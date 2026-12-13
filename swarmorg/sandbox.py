@@ -373,10 +373,12 @@ def _sec_opts() -> list[str]:
 def compute_account_memory_mb(cfg: dict[str, Any], population: int) -> int:
     sb = cfg["sandbox"]
     default_mb, min_mb = int(sb.get("account_memory_default_mb", 512)), int(sb.get("account_memory_min_mb", 64))
-    if population > 32:
+    sched_cap = int((cfg.get("scheduler") or {}).get("max_concurrent_agents", population))
+    divisor = max(population, sched_cap)
+    if divisor > 32:
         try:
             host_mb = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) // (1024 * 1024)
-            return max(min_mb, min(default_mb, int(host_mb * float(sb.get("host_memory_fraction", 0.75))) // population))
+            return max(min_mb, min(default_mb, int(host_mb * float(sb.get("host_memory_fraction", 0.75))) // divisor))
         except (OSError, ValueError, AttributeError):
             pass
     return default_mb
@@ -407,6 +409,10 @@ def _export_file(path: Path):
 
 
 class SwarmOrgSandbox:
+    @staticmethod
+    def resolve_image(cfg: dict[str, Any]) -> str:
+        return resolve_docker_image(cfg["sandbox"]["image"])
+
     def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any]):
         self.inputs, self.cfg = cohort_inputs, cfg
         self.population = int(cohort_inputs["population"])

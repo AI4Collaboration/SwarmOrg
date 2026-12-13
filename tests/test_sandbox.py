@@ -142,6 +142,22 @@ class SandboxTests(unittest.TestCase):
             self.assertIsNotNone(producer.returncode)
             self.assertTrue(producer.stdout.closed)
 
+    def test_multi_container_memory_scaling_respects_scheduler_concurrency(self):
+        cfg = load_config()
+        # Simulate a 64 GiB host (4 KiB pages * 16,777,216 pages).
+        def fake_sysconf(name):
+            return 4096 if name == "SC_PAGE_SIZE" else 16 * 1024 * 1024
+
+        with patch.object(sandbox.os, "sysconf", side_effect=fake_sysconf):
+            # 4 concurrent N=128 cohorts fit inside 0.75 * 64 GiB = 49,152 MiB.
+            per_128 = sandbox.compute_container_memory_mb(cfg, 128)
+            self.assertEqual(per_128, 12288)
+            self.assertLessEqual(per_128 * 4, 49152)
+            self.assertEqual(sandbox.compute_container_memory_mb(cfg, 16), 2048)
+            # Lowering scheduler cap to 128 grants the full 75% share to a single N=128 container.
+            single = {**cfg, "scheduler": {**cfg["scheduler"], "max_concurrent_agents": 128}}
+            self.assertEqual(sandbox.compute_container_memory_mb(single, 128), 49152)
+
 
 class SandboxDockerTests(unittest.TestCase):
     def test_private_startup_redirected_deadline_and_final_capture(self):

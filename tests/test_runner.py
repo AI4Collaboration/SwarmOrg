@@ -4,7 +4,9 @@ from collections import Counter
 import gzip
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import unittest
@@ -12,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
-from swarmorg.client import ChatClient, FatalProviderError, RunBudget
+from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
 from swarmorg.progress import JOURNAL, score_progress
 from swarmorg.run import (
@@ -466,10 +468,154 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index["peak_active_agents"], 16)
         self.assertEqual(events, [(op, r["cohort_id"]) for r in rows for op in ("start", "finish")])
 
-    async def test_length_stop_is_not_complete(self):
-        summary = await self.run_one(AsyncMock(return_value=answer(reason="length")))
-        self.assertFalse(summary["complete"])
-        self.assertEqual(summary["finished"], {"Research01": "length", "Research02": "length"})
+    async def test_length_and_context_limits_stop_only_that_actor_and_keep_cohort_complete(self):
+        async def reply(req):
+            if "Research01," in req["messages"][0]["content"]:
+                return {**answer(command="echo truncated", reason="length"), "model": "gateway/served-v1"}
+            if "Research02," in req["messages"][0]["content"]:
+                raise ContextLengthError("context_length_exceeded")
+            return {**answer(), "model": "gateway/served-v1"}
+
+        summary = await self.run_one(reply, population=3)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["reason"], "all_finished")
+        self.assertEqual(summary["finished"], {
+            "Research01": "length", "Research02": "context_limit", "Research03": "final_answer",
+        })
+        self.assertEqual(summary["served_models"], {"gateway/served-v1": 2})
+        self.sandbox.exec_command.assert_not_awaited()  # Truncated tool calls are never executed.
+
+    async def test_unpaired_archive_recovery_and_manifest_link_rollback(self):
+        rows = self.plan(tasks=["open-circle-packing"])
+        src = self.root / "direct_src"
+        src.mkdir()
+        (src / "summary.json").write_text('{"complete": true}')
+        real_link = os.link
+        calls = 0
+
+        def fail_second_link(a, b):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("ENOSPC on manifest")
+            return real_link(a, b)
+
+        with patch("swarmorg.run.os.link", side_effect=fail_second_link):
+            with self.assertRaisesRegex(OSError, "ENOSPC"):
+                archive_cohort(src, self.root / "direct_dest")
+        self.assertFalse((self.root / "direct_dest/direct_src.tar.gz").exists())
+        self.assertFalse((self.root / "direct_dest/direct_src.archive.json").exists())
+
+        # Simulate a hard kill leaving an unpaired .tar.gz alongside a complete cohort directory.
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            self.cfg["archiving"]["enabled"] = False
+            first = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(first["completed"], 1)
+            cid = rows[0]["cohort_id"]
+            orphan = self.root / "mock/n16" / f"{cid}.tar.gz"
+            orphan.write_bytes(b"unpaired-orphan")
+            self.cfg["archiving"]["enabled"] = True
+            recovered = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(recovered["completed"], 1)
+            self.assertEqual(recovered["runs"][0]["status"], "archived")
+            self.assertTrue(recovered["runs"][0]["path"].endswith("-attempt-02.tar.gz"))
+            self.assertEqual(orphan.read_bytes(), b"unpaired-orphan")
+            skipped = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(skipped["runs"][0]["status"], "skipped_archived")
+            self.assertEqual(post.await_count, 16)
+
+    async def test_scratch_dir_change_recovers_completed_runs_and_blocks_missing_unarchived_scratch(self):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg["archiving"]["scratch_dir"] = str(scratch)
+        rows = self.plan(tasks=["open-circle-packing"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            with patch("swarmorg.run.archive_cohort", side_effect=OSError("disk full")):
+                failed = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(failed["runs"][0]["status"], "archive_error")
+            # Switching back to scratch_dir=None must still find and seal the completed scratch run.
+            self.cfg["archiving"]["scratch_dir"] = None
+            sealed = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(sealed["runs"][0]["status"], "archived")
+            self.assertEqual(post.await_count, 16)
+
+        # If an unarchived completed run's scratch directory disappeared, fail closed instead of re-running.
+        out2 = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        missing_scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg2 = {**self.cfg, "archiving": {**self.cfg["archiving"], "scratch_dir": str(missing_scratch)}}
+        rows2 = build_suite_plan(models=[self.model], tasks=["open-collatz"], populations=[16], cfg=cfg2, repeats=1)
+        with patch.object(ChatClient, "chat_completion", return_value=answer()):
+            with patch("swarmorg.run.archive_cohort", side_effect=OSError("disk full")):
+                await execute_matrix(rows=rows2, cfg=cfg2, api_key="mock", out_root=out2)
+        shutil.rmtree(missing_scratch)
+        cfg2["archiving"]["scratch_dir"] = None
+        with self.assertRaisesRegex(ValueError, "missing unarchived cohort"):
+            list(_preflight(rows2, cfg2, out2))
+
+    async def test_sandbox_image_digest_change_blocks_resume(self):
+        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
+        with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:image-v1"):
+            self.sandbox.start.return_value = {"image_id": "sha256:image-v1"}
+            with patch.object(ChatClient, "chat_completion", return_value=answer()):
+                res = await execute_matrix(rows=rows[:1], cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(res["runs"][0]["status"], "archived")
+        with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:image-v2"):
+            with self.assertRaisesRegex(ValueError, "Sandbox image changed"):
+                await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+
+    async def test_startup_retry_releases_slots_during_backoff_and_seal_burst_does_not_stall(self):
+        cfg = self.cfg
+        cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b")}
+        cfg["scheduler"].update(max_concurrent_agents=128, max_agents_per_model=128, cohort_concurrency=1)
+        cfg["archiving"]["enabled"] = False
+        rows = build_suite_plan(cfg=cfg, models=select_models(cfg), tasks=["open-collatz"], populations=[128], repeats=1)
+        backoff_entered, b_ran = asyncio.Event(), asyncio.Event()
+        attempts_a = 0
+
+        async def run(*, model_cfg, **kwargs):
+            nonlocal attempts_a
+            if model_cfg["alias"] == "a":
+                attempts_a += 1
+                if attempts_a == 1:
+                    raise TimeoutError("docker start flake")
+                return {"complete": True}
+            await asyncio.wait_for(backoff_entered.wait(), 2)
+            b_ran.set()
+            return {"complete": True}
+
+        async def wait(self_budget, delay):
+            backoff_entered.set()
+            await asyncio.wait_for(b_ran.wait(), 2)
+
+        with patch("swarmorg.run.run_cohort", side_effect=run), patch.object(RunBudget, "_wait", wait):
+            index = await asyncio.wait_for(execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root), timeout=3)
+        self.assertEqual(index["completed"], 2)
+        self.assertTrue(b_ran.is_set())
+
+        # Four completed runs queued behind two slow seals must not block the fifth cohort.
+        out2 = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg2 = load_config()
+        cfg2["api_base"] = "http://localhost/v1"
+        cfg2["models"] = {f"m{i}": {"model_id": f"m{i}", "free_oss": True} for i in range(6)}
+        cfg2["scheduler"].update(max_concurrent_agents=96, max_agents_per_model=96, cohort_concurrency=2)
+        cfg2["archiving"].update(enabled=True, concurrency=2)
+        rows2 = build_suite_plan(cfg=cfg2, models=select_models(cfg2), tasks=["open-collatz"], populations=[16], repeats=1)
+        release_seals = threading.Event()
+        started_runs = []
+
+        async def fast_run(*, model_cfg, **kwargs):
+            started_runs.append(model_cfg["alias"])
+            if len(started_runs) == 6:
+                release_seals.set()
+            return {"complete": True}
+
+        def slow_seal(src, dest, **kwargs):
+            release_seals.wait(3)
+            return {"archive": src.name + ".tar.gz", "archive_bytes": 1}
+
+        with patch("swarmorg.run.run_cohort", side_effect=fast_run), patch("swarmorg.run.archive_cohort", side_effect=slow_seal):
+            index2 = await asyncio.wait_for(execute_matrix(rows=rows2, cfg=cfg2, api_key="mock", out_root=out2), timeout=4)
+        self.assertEqual(index2["completed"], 6)
+        self.assertEqual(len(started_runs), 6)
 
     async def test_no_follow_up_after_final_answer(self):
         chat = AsyncMock(return_value=answer())

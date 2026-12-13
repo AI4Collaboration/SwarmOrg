@@ -260,19 +260,20 @@ def _write_json(path: Path, data: Any):
     tmp.replace(path)
 
 
-def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_source: bool = True) -> dict[str, Any]:
+def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, hash_workers: int = 16, remove_source: bool = True) -> dict[str, Any]:
     src, dest = src.resolve(), dest.resolve()
     if dest.is_relative_to(src):
         raise ValueError("Archive destination must be outside the source directory")
     dest.mkdir(parents=True, exist_ok=True)
-    arc, man = dest / f"{src.name}.tar.gz", dest / f"{src.name}.archive.json"
+    stem = archive_name or src.name
+    arc, man = dest / f"{stem}.tar.gz", dest / f"{stem}.archive.json"
     if arc.exists() or man.exists():
-        raise FileExistsError(f"Refusing to replace archive or manifest for {src.name}")
+        raise FileExistsError(f"Refusing to replace archive or manifest for {stem}")
     files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
         inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(_sha256, files))}
     # A previous compressor may have left a partial file. Never truncate it.
-    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{src.name}.tar.gz.", suffix=".partial", delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)
     if comp := (shutil.which("pigz") or shutil.which("gzip")):
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "."], check=True)
@@ -285,14 +286,23 @@ def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_sour
         registration = json.loads((src / "registration.json").read_bytes())
         manifest["protocol"] = registration.get("schema")
         manifest["matrix_sha256"] = registration.get("matrix_sha256")
-    # Write both files before publishing either. An out-of-space error must not
-    # leave an unpaired final archive that blocks recovery of the complete source.
-    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{src.name}.archive.", suffix=".tmp", delete=False) as f:
+        if image_id := (registration.get("sandbox") or {}).get("image_id"):
+            manifest["sandbox_image_id"] = image_id
+    # Write both files before publishing either, and roll back the archive link
+    # if publishing the manifest fails (e.g. ENOSPC).
+    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.archive.", suffix=".tmp", delete=False) as f:
         f.write(json.dumps(manifest, indent=2).encode() + b"\n")
+        f.flush()
+        os.fsync(f.fileno())
+        man_tmp = Path(f.name)
     os.link(tmp, arc)
-    os.link(f.name, man)
+    try:
+        os.link(man_tmp, man)
+    except OSError:
+        arc.unlink(missing_ok=True)
+        raise
     tmp.unlink()
-    os.unlink(f.name)
+    man_tmp.unlink()
     if remove_source:
         shutil.rmtree(src, ignore_errors=True)
     return manifest
@@ -389,7 +399,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     progress = ProgressLog(journal, inputs["task_id"], t0)
     max_turns, cmd_to, max_chars = int(cfg["max_turns_per_agent"]), float(cfg["command_timeout_seconds"]), int(cfg["max_tool_output_chars"])
     reason = "all_finished"
-    usage = {a: {"responses": 0, "tools": 0, **usage_counts({})} for a in inputs["actors"]}
+    usage = {a: {"responses": 0, "tools": 0, "missing_usage_responses": 0, **usage_counts({})} for a in inputs["actors"]}
+    served_models: Counter[str] = Counter()
     finished, errors = {}, {}
     tr_dir = out_dir / "transcripts"
     tr_dir.mkdir(exist_ok=True)
@@ -452,11 +463,15 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         try:
             while counts["responses"] < max_turns:
                 data = await client.chat_completion(req)
+                if model_name := data.get("model"):
+                    served_models[str(model_name)] += 1
                 choice = data["choices"][0]
                 msg = choice["message"]
                 msgs.append(msg)
                 counts["responses"] += 1
                 delta = usage_counts(data.get("usage") or {})
+                if not delta["tokens"]:
+                    counts["missing_usage_responses"] += 1
                 progress.response(actor, counts["responses"], delta["tokens"])
                 for key, value in delta.items():
                     counts[key] += value
@@ -537,12 +552,13 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     if reason == "all_finished":
         if errors:
             reason = "export_error"
-        elif any(v in ("length", "context_limit", "cancelled") for v in finished.values()):
+        elif any(v == "cancelled" for v in finished.values()):
             reason = "incomplete_response"
     summary = {
         "complete": not errors and reason == "all_finished" and len(finished) == population,
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
+        "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
     }
     _write_json(out_dir / "summary.json", summary)
@@ -571,26 +587,57 @@ _ATTEMPT = re.compile(
 )
 
 
-def _check_protocol(path, matrix_digest):
+_SCRATCH_LEDGER = ".swarmorg-scratch.json"
+
+
+def _recorded_scratch_roots(out_root: Path) -> list[Path]:
+    found = []
+    ledger = out_root / _SCRATCH_LEDGER
+    if ledger.is_file():
+        found.extend(json.loads(ledger.read_bytes()))
+    invocations = sorted((out_root / "invocations").glob("*.json")) if (out_root / "invocations").is_dir() else []
+    for path in (out_root / "index.json", *invocations):
+        if path.is_file():
+            found.extend(json.loads(path.read_bytes()).get("scratch_roots") or ())
+    return [Path(p) for p in dict.fromkeys(found) if isinstance(p, str) and p]
+
+
+def _remember_scratch_root(out_root: Path, scratch_root: Path) -> list[str]:
+    recorded = [str(p) for p in _recorded_scratch_roots(out_root)]
+    if scratch_root != out_root and str(scratch_root) not in recorded:
+        recorded.append(str(scratch_root))
+        _write_json(out_root / _SCRATCH_LEDGER, recorded)
+    return recorded
+
+
+def _check_protocol(path, matrix_digest, *, image_id: str | None = None) -> str | None:
     meta = json.loads(path.read_bytes())
     protocol = meta.get("schema") if path.name == "registration.json" else meta.get("protocol")
     if protocol != PROTOCOL or meta.get("matrix_sha256") != matrix_digest:
         raise ValueError(f"Different or unverified experiment in {path}; use a separate --out")
+    recorded = (meta.get("sandbox") or {}).get("image_id") if path.name == "registration.json" else meta.get("sandbox_image_id")
+    recorded = recorded if isinstance(recorded, str) and recorded else None
+    if image_id and recorded and recorded != image_id:
+        raise ValueError(f"Sandbox image changed in {path} ({recorded} != {image_id}); use a separate --out")
+    return recorded
 
 
-def _inventory(roots, matrix_digest):
+def _inventory(roots, matrix_digest, *, image_id: str | None = None):
     """Index each run directory once, including retries and orphaned files."""
     attempts = defaultdict(set)
+    seen_image = image_id
     for root in roots:
         if not root.exists():
             continue
         if (root / "index.json").is_file():
-            _check_protocol(root / "index.json", matrix_digest)
+            if img := _check_protocol(root / "index.json", matrix_digest, image_id=seen_image):
+                seen_image = img
         for folder, dirs, files in root.walk():
             # Analysis discovers seals recursively, even outside selected models.
             for name in files:
                 if name == "registration.json" or name.endswith(".archive.json"):
-                    _check_protocol(folder / name, matrix_digest)
+                    if img := _check_protocol(folder / name, matrix_digest, image_id=seen_image):
+                        seen_image = img
             if not re.fullmatch(r"n\d+", folder.name):
                 continue
             for name in (*dirs, *files):
@@ -599,15 +646,17 @@ def _inventory(roots, matrix_digest):
     return attempts
 
 
-def _resume_state(dest: Path, work: Path, cid: str, names: set[str]) -> tuple[str, Path]:
+def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
+                  search_dirs: list[Path] | None = None) -> tuple[str, Path]:
     """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
+    folders = list(dict.fromkeys(search_dirs or [dest, work]))
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
             verified_archive_digest(arc)
             return "skipped_archived", arc
     for name in sorted(names):
-        for folder in (dest, work):
+        for folder in folders:
             summary = folder / name / "summary.json"
             if summary.is_file() and json.loads(summary.read_bytes()).get("complete") is True:
                 if not (summary.parent / "registration.json").is_file():
@@ -621,13 +670,40 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str]) -> tuple[st
     return "pending", work / name
 
 
-def _preflight(rows, cfg, out_root):
+def _free_archive_stem(dest: Path, cid: str, preferred: str, extra_dirs: tuple[Path, ...] = ()) -> str:
+    if not (dest / f"{preferred}.tar.gz").exists() and not (dest / f"{preferred}.archive.json").exists():
+        return preferred
+    existing = {
+        m[1] for folder in {dest, *extra_dirs} if folder.is_dir() for item in folder.iterdir()
+        if (m := _ATTEMPT.fullmatch(item.name)) and m[2] == cid
+    }
+    attempt = 2
+    while (stem := f"{cid}-attempt-{attempt:02d}") in existing or (
+        (dest / f"{stem}.tar.gz").exists() or (dest / f"{stem}.archive.json").exists()
+    ):
+        attempt += 1
+    return stem
+
+
+def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
     cap = _validate_limits(cfg)
-    roots = {out_root, _scratch_root(out_root, cfg)}
+    recorded_scratch = _recorded_scratch_roots(out_root)
+    current_scratch = _scratch_root(out_root, cfg)
+    roots = list(dict.fromkeys([out_root, current_scratch, *(p for p in recorded_scratch if p.exists())]))
     if any(root.is_relative_to(REPO) for root in roots):
         raise ValueError("Outputs and scratch must be outside the repository")
     matrix_digest = _matrix_digest(cfg)
-    attempts = _inventory(roots, matrix_digest)
+    attempts = _inventory(roots, matrix_digest, image_id=image_id)
+    missing_scratch = [p for p in recorded_scratch if not p.exists()]
+    unarchived: dict[str, Path] = {}
+    if missing_scratch:
+        invocations = sorted((out_root / "invocations").glob("*.json")) if (out_root / "invocations").is_dir() else []
+        for idx_path in (out_root / "index.json", *invocations):
+            if not idx_path.is_file():
+                continue
+            for entry in json.loads(idx_path.read_bytes()).get("runs") or ():
+                if entry.get("status") in ("complete", "pending_archive", "archive_error") and entry.get("path"):
+                    unarchived[entry["cohort_id"]] = Path(entry["path"])
     deployments = {m["alias"]: m["model_id"] for m in select_models(cfg)}
     for row in rows:
         dest, work = _paths(out_root, cfg, row)
@@ -640,21 +716,29 @@ def _preflight(rows, cfg, out_root):
         if (row["suite"] != cfg["default_suite"] or row["comms_mode"] != cfg["comms"]["mode"]
                 or cid != _cohort_id(matrix_digest, model, row["task"], row["population"], row["repeat"])):
             raise ValueError(f"Settings changed after planning {cid}; rebuild the plan")
+        rel = Path(row["alias"]) / f"n{row['population']}"
+        search_dirs = [root / rel for root in roots]
         paths = attempts.get(cid, ())
-        if any(path.parent not in (dest, work) for path in paths):
+        if any(path.parent not in search_dirs for path in paths):
             raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
-        yield _resume_state(dest, work, cid, {path.name for path in paths})
+        state = _resume_state(dest, work, cid, {path.name for path in paths}, search_dirs=search_dirs)
+        if state[0] == "pending" and (old_path := unarchived.get(cid)):
+            if any(old_path.is_relative_to(m) for m in missing_scratch):
+                raise ValueError(f"Recorded scratch directory is missing unarchived cohort {cid}: {old_path}")
+        yield state
 
 
 def _startup_retry(root, cfg, row):
     """The root is already locked and preflighted. Other cohorts may be sealing concurrently."""
     dest, work = _paths(root, cfg, row)
+    rel = Path(row["alias"]) / f"n{row['population']}"
+    search_dirs = list(dict.fromkeys([dest, work, *(p / rel for p in _recorded_scratch_roots(root) if p.exists())]))
     cid = row["cohort_id"]
     names = {
-        match[1] for folder in {dest, work} if folder.is_dir() for item in folder.iterdir()
+        match[1] for folder in search_dirs if folder.is_dir() for item in folder.iterdir()
         if (match := _ATTEMPT.fullmatch(item.name)) and match[2] == cid
     }
-    return _resume_state(dest, work, cid, names)
+    return _resume_state(dest, work, cid, names, search_dirs=search_dirs)
 
 
 def _analyze_archives(root: Path):
@@ -697,7 +781,13 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         states = await _finish_io(asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root))))
-        result = await _execute(rows, states, cfg, api_key, out_root)
+        image_id = None
+        if any(status == "pending" for status, _ in states):
+            resolved = await asyncio.to_thread(SwarmOrgSandbox.resolve_image, cfg)
+            if isinstance(resolved, str) and resolved:
+                image_id = resolved
+                states = await _finish_io(asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root, image_id=image_id))))
+        result = await _execute(rows, states, cfg, api_key, out_root, image_id=image_id)
         if analyze:
             await _finish_io(asyncio.to_thread(_analyze_archives, out_root))
         return result
@@ -705,7 +795,7 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         os.close(fd)
 
 
-async def _execute(rows, states, cfg, api_key, out_root):
+async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None = None):
     sched, arch = cfg["scheduler"], cfg["archiving"]
     budget = _budget(cfg)
     clients: dict[str, ChatClient] = {}
@@ -714,13 +804,18 @@ async def _execute(rows, states, cfg, api_key, out_root):
     results = []
     for row, (status, path) in zip(rows, states, strict=True):
         if status == "pending":
-            queues[row["alias"]].append((row, path))
+            queues[row["alias"]].append((row, path, 1))
         elif status == "complete" and arch["enabled"]:
             to_seal.append((row, path, False))  # recovery never deletes the existing source
         else:
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
+    scratch_roots = _remember_scratch_root(out_root, _scratch_root(out_root, cfg)) if queues else [
+        str(p) for p in _recorded_scratch_roots(out_root)
+    ]
     index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+             **({"sandbox_image_id": image_id} if image_id else {}),
+             **({"scratch_roots": scratch_roots} if scratch_roots else {}),
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
              "scheduler": sched, "peak_active_agents": 0,
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
@@ -735,51 +830,59 @@ async def _execute(rows, states, cfg, api_key, out_root):
         if not snapshot.exists():
             os.link(index_path, snapshot)
 
-    async def _run_row(r, rdir):
+    async def _run_row(r, rdir, attempt):
         al, pop, cid = r["alias"], r["population"], r["cohort_id"]
         if al not in clients:
             clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
             index["usage"][al] = clients[al].stats
-        for ti in range(1, cfg["max_attempts"] + 1):
-            print(f"START {al} {rdir.name}", flush=True)
-            try:
-                last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg,
-                                        api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
-            except Exception as exc:
-                last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
-                if rdir.is_dir() and not (rdir / "summary.json").exists():
-                    _write_json(rdir / "summary.json", last)
-            if last.get("complete"):
-                return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
-            # Retry startup only. A registered attempt may already have spent tokens.
-            if (budget.stopped or ti == cfg["max_attempts"] or last["reason"] != "runner_exception"
-                    or (rdir / "registration.json").exists()):
-                break
-            try:
-                await budget._wait(min(60.0, 15.0 * ti))
-            except FatalProviderError:
-                break
-            status, rdir = await asyncio.to_thread(_startup_retry, out_root, cfg, r)
-            if status != "pending":
-                return {"cohort_id": cid, "status": status, "path": str(rdir)}
+        print(f"START {al} {rdir.name}", flush=True)
+        try:
+            last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg,
+                                    api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
+        except Exception as exc:
+            last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
+            if rdir.is_dir() and not (rdir / "summary.json").exists():
+                _write_json(rdir / "summary.json", last)
+        if last.get("complete"):
+            return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
+        # Retry startup only. A registered attempt may already have spent tokens.
+        if (not budget.stopped and attempt < cfg["max_attempts"]
+                and last["reason"] == "runner_exception" and not (rdir / "registration.json").exists()):
+            return {"cohort_id": cid, "status": "retry_startup", "path": str(rdir), "attempt": attempt, "summary": last}
         return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+
+    async def _backoff_startup(r, rdir, attempt, last):
+        cid = r["cohort_id"]
+        try:
+            await budget._wait(min(60.0, 15.0 * attempt))
+        except FatalProviderError:
+            return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+        status, next_dir = await asyncio.to_thread(_startup_retry, out_root, cfg, r)
+        if status != "pending":
+            return {"cohort_id": cid, "status": status, "path": str(next_dir)}
+        if budget.stopped:
+            return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+        return {"cohort_id": cid, "status": "requeue", "path": str(next_dir), "attempt": attempt + 1, "summary": last}
 
     async def _seal(r, rdir, remove_source):
         al, cid = r["alias"], r["cohort_id"]
-        fdir, _ = _paths(out_root, cfg, r)
+        fdir, wdir = _paths(out_root, cfg, r)
+        stem = _free_archive_stem(fdir, cid, rdir.name, (wdir, rdir.parent))
         try:
             man = await _finish_io(asyncio.to_thread(
-                archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"], remove_source=remove_source))
+                archive_cohort, rdir, fdir, archive_name=stem,
+                hash_workers=arch["hash_workers"], remove_source=remove_source))
         except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
             budget.stop(f"Archive failed: {exc}")
             return {"cohort_id": cid, "status": "archive_error", "path": str(rdir), "reason": str(exc)}
-        print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
+        print(f"DONE  {al} {stem} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
         return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
 
     # Compression uses a separate bounded queue. Free all agent slots as soon
     # as a sandbox closes, without letting a disk backlog grow unchecked.
-    active, sealing = {}, {}
+    active, sealing, retrying = {}, {}, {}
     archive_failed = False
+    max_pending_seals = max(arch["concurrency"] * 4, 8)
     agents, cohorts = Counter(), Counter()
     total_agents = 0
 
@@ -789,15 +892,15 @@ async def _execute(rows, states, cfg, api_key, out_root):
             index["completed"] += 1
 
     try:
-        while queues or active or to_seal or sealing:
+        while queues or active or retrying or to_seal or sealing:
             while to_seal and not archive_failed and len(sealing) < arch["concurrency"]:
                 row, path, remove = to_seal.popleft()
                 sealing[asyncio.create_task(_seal(row, path, remove))] = row
-            while queues and not budget.stopped and len(to_seal) < arch["concurrency"]:
+            while queues and not budget.stopped and len(to_seal) < max_pending_seals:
                 admitted = False
                 # Keep each model FIFO, fit larger ready swarms first, rotate ties.
                 for al in sorted(queues, key=lambda a: -queues[a][0][0]["population"]):
-                    row, path = queues[al][0]
+                    row, path, attempt = queues[al][0]
                     pop = row["population"]
                     if (total_agents + pop > sched["max_concurrent_agents"]
                             or agents[al] + pop > sched["max_agents_per_model"]
@@ -807,7 +910,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
                     queue.popleft()
                     if queue:
                         queues[al] = queue  # Next round starts with models that could not run.
-                    active[asyncio.create_task(_run_row(row, path))] = row
+                    active[asyncio.create_task(_run_row(row, path, attempt))] = row
                     total_agents += pop
                     index["peak_active_agents"] = max(index["peak_active_agents"], total_agents)
                     agents[al] += pop
@@ -815,9 +918,9 @@ async def _execute(rows, states, cfg, api_key, out_root):
                     admitted = True
                 if not admitted:
                     break
-            if not active and not sealing:
+            if not active and not sealing and not retrying:
                 break
-            done, _ = await asyncio.wait((*active, *sealing), return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait((*active, *sealing, *retrying), return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 result = task.result()
                 if task in sealing:
@@ -825,33 +928,52 @@ async def _execute(rows, states, cfg, api_key, out_root):
                     archive_failed |= result["status"] == "archive_error"
                     record(result)
                     continue
+                if task in retrying:
+                    row = retrying.pop(task)
+                    if result["status"] == "requeue" and not budget.stopped:
+                        queues[row["alias"]].appendleft((row, Path(result["path"]), result["attempt"]))
+                    elif result["status"] == "requeue":
+                        record({"cohort_id": row["cohort_id"], "status": "incomplete",
+                                "path": result["path"], "summary": result["summary"]})
+                    elif result["status"] == "complete" and arch["enabled"]:
+                        to_seal.append((row, Path(result["path"]), False))
+                    else:
+                        record(result)
+                    continue
                 row = active.pop(task)
                 total_agents -= row["population"]
                 agents[row["alias"]] -= row["population"]
                 cohorts[row["alias"]] -= 1
-                if result["status"] == "complete" and arch["enabled"]:
+                if result["status"] == "retry_startup":
+                    retrying[asyncio.create_task(_backoff_startup(
+                        row, Path(result["path"]), result["attempt"], result["summary"]
+                    ))] = row
+                elif result["status"] == "complete" and arch["enabled"]:
                     to_seal.append((row, Path(result["path"]), arch["remove_source"]))
                 else:
                     record(result)
             index["stop"] = budget.stopped
-            if not budget.stopped and (active or queues or to_seal or sealing):
+            if not budget.stopped and (active or retrying or queues or to_seal or sealing):
                 _write_json(index_path, index)
     finally:
-        for task in active:
+        for task in (*active, *retrying):
             task.cancel()
         # Let already-started archive writers finish before releasing the output lock.
-        remaining = await asyncio.gather(*active, *sealing, return_exceptions=True)
-        for row, result in zip((*active.values(), *sealing.values()), remaining):
+        remaining = await asyncio.gather(*active, *retrying, *sealing, return_exceptions=True)
+        for row, result in zip((*active.values(), *retrying.values(), *sealing.values()), remaining):
             if isinstance(result, BaseException):
                 result = {"cohort_id": row["cohort_id"], "status": "incomplete", "reason": repr(result)}
             elif result["status"] == "complete" and arch["enabled"]:
                 result["status"] = "pending_archive"
+            elif result["status"] in ("retry_startup", "requeue"):
+                result = {"cohort_id": row["cohort_id"], "status": "incomplete",
+                          "path": result["path"], "summary": result["summary"]}
             record(result)
-        index["stop"] = budget.stopped or ("interrupted" if active or queues or to_seal or sealing else "")
+        index["stop"] = budget.stopped or ("interrupted" if active or retrying or queues or to_seal or sealing else "")
         for row, path, _ in to_seal:
             record({"cohort_id": row["cohort_id"], "status": "pending_archive", "path": str(path)})
         for queue in queues.values():
-            for row, _ in queue:
+            for row, _, _ in queue:
                 record({"cohort_id": row["cohort_id"], "status": "not_started", "reason": index["stop"]})
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
         _write_json(index_path, index)
