@@ -135,6 +135,7 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     refusal: list[str] = []
     reasoning_details: list[Any] = []
     tcs: dict[int, dict[str, Any]] = {}
+    call_indexes: dict[str, int] = {}
     usage = None
     error = None
     saw_chunk = False
@@ -181,25 +182,36 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
             reasoning_details.extend(delta["reasoning_details"])
         for tc in delta.get("tool_calls") or ():
             if not isinstance(tc, dict):
-                continue
-            if "index" in tc:
-                idx = tc["index"]
-            elif tc.get("id") or not tcs:
-                idx = len(tcs)
-            else:
-                idx = max(tcs)
+                raise RequestRejected("Malformed streamed tool call")
+            call_id = tc.get("id") or ""
+            idx = tc.get("index")
+            if not isinstance(call_id, str):
+                raise RequestRejected("Invalid streamed tool ID")
+            if idx is None:
+                if call_id:
+                    idx = call_indexes.get(call_id, max(tcs, default=-1) + 1)
+                elif len(tcs) <= 1:
+                    idx = next(iter(tcs), 0)
+                else:
+                    raise RequestRejected("Ambiguous tool fragment without an index or ID")
+            if type(idx) is not int or idx < 0:
+                raise RequestRejected("Invalid streamed tool index")
             cur = tcs.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            if call_id:
+                if call_indexes.setdefault(call_id, idx) != idx or cur["id"] not in ("", call_id):
+                    raise RequestRejected("Conflicting streamed tool IDs and indexes")
+                cur["id"] = call_id
             for k, v in tc.items():
-                if k == "index":
+                if k in ("index", "id"):
                     continue
                 if k == "function" and isinstance(v, dict):
-                    if isinstance(v.get("name"), str) and v["name"]:
+                    if isinstance(v.get("name"), str) and v["name"] and v["name"] != cur["function"]["name"]:
                         cur["function"]["name"] += v["name"]
                     if isinstance(v.get("arguments"), str) and v["arguments"]:
                         cur["function"]["arguments"] += v["arguments"]
-                elif k == "id" and isinstance(v, str) and v:
-                    if not cur["id"]:
-                        cur["id"] = v
+                elif k == "function":
+                    if v is not None:
+                        raise RequestRejected("Malformed streamed tool function")
                 elif k == "type" and v:
                     cur["type"] = v
                 elif v is not None:
@@ -382,6 +394,7 @@ class ChatClient:
                     status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
                 self._note_headers(headers)
                 retry_after = _parse_reset(headers.get("retry-after"))
+                streamed = data is not None
                 if data is None:
                     try:
                         data = json.loads(raw_resp)
@@ -401,6 +414,19 @@ class ChatClient:
                         choices = data.get("choices")
                         if isinstance(choices, list) and choices and isinstance(choices[0], dict) and isinstance(choices[0].get("message"), dict):
                             msg = choices[0]["message"]
+                            # A proxy may close a stream cleanly in the middle of an answer.
+                            # Account for reported usage above, but never dispatch partial calls.
+                            if streamed:
+                                finish = choices[0].get("finish_reason")
+                                if not finish:
+                                    raise RequestRejected("Incomplete stream without finish_reason")
+                                calls = msg.get("tool_calls") or []
+                                if finish == "tool_calls" and not calls:
+                                    raise RequestRejected("Stream finished without its tool calls")
+                                if finish not in ("length", "content_filter") and any(
+                                    not c["id"] or not c["function"]["name"] for c in calls
+                                ):
+                                    raise RequestRejected("Incomplete streamed tool call")
                             if msg.get("tool_calls") or msg.get("content") or msg.get("refusal") or choices[0].get("finish_reason") in ("length", "content_filter"):
                                 return data
                             detail, status = "Empty assistant message", None

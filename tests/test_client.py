@@ -176,6 +176,40 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["tool_calls"][0]["extra_content"], {"google": {"thought_signature": "sig"}})
         self.assertEqual(client.stats["tokens"], 20)
 
+    async def test_streamed_calls_without_indexes_are_matched_by_id(self):
+        chunks = []
+        for cid, args in (("a", '{"value":'), ("b", '{"value":'), ("b", "2}"), ("a", "1}")):
+            call = {"id": cid, "function": {"name": "test", "arguments": args}}
+            chunks.append({"choices": [{"delta": {"tool_calls": [call]}}]})
+        chunks.append({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"total_tokens": 14}})
+        data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        client = self.client()
+        client._client.send = AsyncMock(return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=data))
+        response = await client.chat_completion({"stream": True})
+        calls = response["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([(c["id"], c["function"]) for c in calls], [
+            ("a", {"name": "test", "arguments": '{"value":1}'}),
+            ("b", {"name": "test", "arguments": '{"value":2}'}),
+        ])
+
+    async def test_gateway_eof_never_counts_as_a_final_answer_or_dispatchable_tool(self):
+        for choice in (
+            {"delta": {"content": "partial"}},
+            {"delta": {"tool_calls": [{"id": "c", "function": {"name": "bash", "arguments": "{}"}}]}},
+            {"delta": {"tool_calls": [{"index": 0, "function": {"name": "bash"}}]}, "finish_reason": "tool_calls"},
+            {"delta": {}, "finish_reason": "tool_calls"},
+        ):
+            with self.subTest(choice=choice):
+                client = self.client()
+                data = json.dumps({"choices": [choice], "usage": {"total_tokens": 7}})
+                client._client.send = AsyncMock(return_value=httpx.Response(
+                    200, headers={"content-type": "text/event-stream"}, content=f"data: {data}\n\n"))
+                with self.assertRaises(RequestRejected):
+                    await client.chat_completion({"stream": True})
+                client._client.send.assert_awaited_once()
+                self.assertEqual(client.budget.tokens, 7)
+
     async def test_503_capacity_sets_shared_cooldown_and_rpm_limit_paces(self):
         client = self.client(
             httpx.Response(503, text="at capacity"),
