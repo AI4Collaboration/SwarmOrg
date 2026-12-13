@@ -1,4 +1,4 @@
-"""Analyze SwarmOrg archives and check candidate constructions without executing agent code."""
+"""Analyze communications and replay candidate evidence without executing participant code."""
 import argparse
 from collections import Counter, defaultdict
 from fractions import Fraction
@@ -12,6 +12,9 @@ from pathlib import Path
 import re
 import tarfile
 from typing import Any
+
+from swarmorg.objectives import OBJECTIVES
+from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, score_progress
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
 AUDIT_RE = re.compile(r"(?:audit|check|verif|test|crosscheck|correct|confirm|review|validate|referee|falsif|critique|bug|errata|retract|supersed)", re.I)
@@ -241,8 +244,8 @@ def verify_matmul_scheme(U_raw: Any, V_raw: Any, W_raw: Any, n: int, m: int, p: 
     return None
 
 
-SCORED = {"open-circle-packing", "open-erdos-autocorrelation", "open-cap-set",
-          "open-ramsey-r55", "open-matmul-tensor-rank"}
+LEGACY_PROJECT_TASKS = {"open-circle-packing", "open-erdos-autocorrelation", "open-cap-set",
+                        "open-ramsey-r55", "open-matmul-tensor-rank"}
 _NUM_TOK = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$|^\d+/\d+$")
 _SCALE_RE = re.compile(
     r"\b(?:units?(?:\s+of|\s*[:=])?|scale\s*[:=])\s*(?:10\^-\s*|1e-)(\d+)\b"
@@ -636,7 +639,8 @@ def _scheme(obj):
 
 
 def score_project_tar(task_id: str, data: bytes) -> dict[str, Any]:
-    if not data or task_id not in SCORED:
+    """Historical project-only scoring. Never apply these heuristics to fixed objectives."""
+    if not data or task_id not in LEGACY_PROJECT_TASKS:
         return {}
     scores, best, areas, ranks = {}, {}, {}, {}
     for name, obj in _artifacts(task_id, data):
@@ -683,15 +687,33 @@ def score_project_tar(task_id: str, data: bytes) -> dict[str, Any]:
     return scores
 
 
-def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any]:
-    reg = summ = final = comms = proj_bytes = None
+def _legacy_scores(path: Path, task: str) -> dict:
+    if task not in LEGACY_PROJECT_TASKS:
+        return {}
+    if path.is_dir():
+        project = path / "project.tar.gz"
+        return score_project_tar(task, project.read_bytes()) if project.is_file() else {}
+    with tarfile.open(path, "r|gz") as tf:
+        for m in tf:
+            if m.name.lstrip("./") == "project.tar.gz":
+                return score_project_tar(task, tf.extractfile(m).read())
+    return {}
+
+
+def analyze_cohort(path: Path, *, include_scores: bool = False,
+                   reviews: ReviewPackets | None = None) -> dict[str, Any]:
+    reg = summ = final = comms = progress = digest = None
+    if reviews is not None and (path.is_dir() or not include_scores):
+        raise ValueError("Proof reviews require --score and sealed archives")
     if path.is_dir():
         reg, summ = json.loads((path / "registration.json").read_text()), json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()))
         if (path / "comms.json.gz").is_file(): comms = json.loads(gzip.decompress((path / "comms.json.gz").read_bytes()))
-        if include_scores and reg["task"] in SCORED and (path / "project.tar.gz").is_file():
-            proj_bytes = (path / "project.tar.gz").read_bytes()
+        if include_scores and (path / JOURNAL).is_file():
+            with (path / JOURNAL).open("rb") as log:
+                progress = score_progress(log)
     else:
+        digest = verified_archive_digest(path)
         with tarfile.open(path, "r|gz") as tf:
             for m in tf:
                 n = m.name.lstrip("./")
@@ -699,8 +721,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
                 elif n == "summary.json": summ = json.loads(tf.extractfile(m).read())
                 elif n == "final_state.json.gz": final = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
-                elif include_scores and n == "project.tar.gz" and (not reg or reg["task"] in SCORED):
-                    proj_bytes = tf.extractfile(m).read()
+                elif include_scores and n == JOURNAL:
+                    progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
     if not reg or not summ or final is None:
         raise ValueError(f"Incomplete cohort evidence: {path}")
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
@@ -751,9 +773,22 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
     owners = Counter(proj[f].get("owner") for f in nfiles)
     uvals = list(summ.get("usage", {}).values())
     tresp = sum(v.get("responses", 0) for v in uvals)
-    sc = score_project_tar(reg["task"], proj_bytes) if (include_scores and proj_bytes) else {}
+    sc = {}
+    if include_scores:
+        if reg.get("schema") == PROTOCOL:
+            if (not progress or progress["task"] != reg["task"]
+                    or reg.get("objective") != OBJECTIVES[reg["task"]].metadata()
+                    or progress["responses"] != tresp
+                    or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
+                raise ValueError(f"Missing or inconsistent progress evidence: {path}")
+        elif progress is not None or reg.get("objective") is not None:
+            raise ValueError(f"Unrecognized objective protocol: {path}")
+        else:
+            sc = _legacy_scores(path, reg["task"])
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        **({"archive_sha256": digest} if digest else {}),
+        **({"progress": progress} if progress is not None else {}),
         **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}
            if "matrix_sha256" in reg else {}),
         "complete": bool(summ.get("complete")),
@@ -791,11 +826,19 @@ def verified_archive_digest(archive: Path) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Analyze SwarmOrg cohort archives and optionally check constructions.")
+    ap = argparse.ArgumentParser(description="Analyze SwarmOrg archives and replay research progress offline.")
     ap.add_argument("root", type=Path)
     ap.add_argument("--json-out", type=Path, default=None)
-    ap.add_argument("--score", action="store_true")
+    ap.add_argument("--score", action="store_true", help="Compute constructions and apply independent proof reviews")
+    ap.add_argument("--at-tokens", type=int, help="Also compare at a common reported response-token budget")
+    review = ap.add_mutually_exclusive_group()
+    review.add_argument("--export-reviews", type=Path, help="Write proof packets to a new operator directory")
+    review.add_argument("--reviews", type=Path, help="Apply decisions from a trusted operator directory")
     args = ap.parse_args()
+    if not args.score and (args.reviews or args.export_reviews or args.at_tokens is not None):
+        ap.error("Review and checkpoint options require --score")
+    if args.at_tokens is not None and args.at_tokens <= 0:
+        ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
     if root.is_file() or (root / "summary.json").is_file():
         targets = [root]
@@ -804,21 +847,38 @@ def main() -> None:
                          for p in root.rglob("*.archive.json"))
     if not targets:
         ap.error(f"No sealed cohorts found in {root}")
-    rows = []
-    for path in targets:
-        if path.is_dir():
-            rows.append(analyze_cohort(path, include_scores=args.score))
-            continue
-        digest = verified_archive_digest(path)
-        rows.append({**analyze_cohort(path, include_scores=args.score), "archive_sha256": digest})
+    try:
+        packets = None
+        if directory := args.export_reviews or args.reviews:
+            if root.is_dir() and (root / "summary.json").is_file():
+                ap.error("Proof reviews require sealed archives")
+            packets = ReviewPackets(directory.expanduser(), export=bool(args.export_reviews))
+        rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]
+    except (OSError, ValueError, tarfile.TarError) as exc:
+        ap.error(str(exc))
+    if args.at_tokens is not None:
+        for row in rows:
+            if progress := row.get("progress"):
+                progress["at_tokens"] = at_tokens(progress, args.at_tokens)
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
-    print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |")
-    print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    extra = " Best | Pending |" if args.score else ""
+    if args.at_tokens is not None:
+        extra += f" At {args.at_tokens} tokens |"
+    print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |" + extra)
+    print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" + " --- |" * extra.count("|"))
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
+        values = ""
+        if args.score:
+            p = r.get("progress", {})
+            value = p["best"]["value"] if p.get("best") else ("—" if p else "legacy")
+            values = f" {value} | {p.get('counts', {}).get('pending', 0)} |"
+            if args.at_tokens is not None:
+                cp = p.get("at_tokens", {"status": "legacy"})
+                values += f" {cp['best']['value'] if cp['status'] == 'scored' else cp['status']} |"
         print(f"| {r['model']} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
               f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
-              f"{r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |")
+              f"{r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
 
 
 if __name__ == "__main__":

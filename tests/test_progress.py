@@ -1,0 +1,168 @@
+"""Evidence replay and adjudication fixtures, not claims about mathematical results."""
+import gzip
+import io
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from swarmorg.analyze import analyze_cohort, main
+from swarmorg.objectives import OBJECTIVES
+from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, ReviewPackets, at_tokens, score_progress
+from swarmorg.run import archive_cohort
+from swarmorg.tasks import TASKS, build_cohort_inputs
+from tests.test_objectives import constructions
+from tests.test_swarmorg import _tar_files
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def cohort(self, task, results, *, legacy=False):
+        src = self.root / task
+        src.mkdir()
+        reg = {"schema": "swarmorg-v4" if legacy else PROTOCOL,
+               "model_alias": "fixture", "population": 2, "task": task}
+        if not legacy:
+            reg["objective"] = OBJECTIVES[task].metadata()
+            with (src / JOURNAL).open("xb") as f:
+                log = ProgressLog(f, task, time.monotonic())
+                for turn, obj in enumerate(results, 1):
+                    log.response("A", turn, 10)
+                    log.observe("A", turn, {"candidate": json.dumps(obj)})
+                log.response("B", 1, 15)
+        usage = {"A": {"responses": len(results), "tokens": 10 * len(results)}, "B": {"responses": 1, "tokens": 15}}
+        (src / "registration.json").write_text(json.dumps(reg))
+        (src / "summary.json").write_text(json.dumps({"complete": True, "usage": usage}))
+        (src / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+        return src
+
+    def seal(self, src):
+        dest = self.root / "sealed"
+        return dest / archive_cohort(src, dest)["archive"]
+
+    def test_same_problem_for_all_sizes_and_all_ten_have_an_evidence_path(self):
+        fixtures = constructions()
+        for task in TASKS:
+            with self.subTest(task=task):
+                spec = OBJECTIVES[task]
+                for n in (16, 64, 128):
+                    inputs = build_cohort_inputs(task, n)
+                    self.assertEqual(inputs["objective"], spec.metadata())
+                    self.assertEqual({x["/workspace/task.md"] for x in inputs["startup"].values()}, {spec.task})
+                item = fixtures.get(task, {"bound": 1, "proof": "review fixture"})
+                arc = self.seal(self.cohort(task, [item]))
+                packets = self.root / "reviews" / task
+                p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets, export=True))["progress"]
+                self.assertEqual(p["tokens"], 25)
+                if task in fixtures:
+                    self.assertEqual(p["counts"], {"computed": 1})
+                    self.assertFalse(list(packets.iterdir()))
+                else:
+                    self.assertIsNone(p["best"])
+                    self.assertEqual(p["counts"], {"pending": 1})
+                    self.assertNotIn("value", p["candidates"][0])
+                    packet, = packets.iterdir()
+                    review = json.loads(packet.read_bytes())
+                    for field in ("actor", "model", "population", "repeat"):
+                        self.assertNotIn(field, review)
+                    review.update(decision="accepted", reviewer="fixture", reason="test only")
+                    packet.write_text(json.dumps(review))
+                    p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))["progress"]
+                    self.assertEqual(p["counts"], {"accepted": 1})
+                self.assertEqual(len(p["best_so_far"]), 1)
+                self.assertEqual(p["best"]["tokens"], 10)
+                self.assertEqual(p["best"]["actor"], "A")
+
+    def test_interleaved_collective_curve_includes_spend_by_non_submitters(self):
+        s = io.BytesIO()
+        with patch("swarmorg.progress.time.monotonic", side_effect=range(100, 120)):
+            log = ProgressLog(s, "open-erdos-autocorrelation", 100)
+            first = {"candidate": json.dumps({"weights": [1]*100 + [0]*100})}
+            better = {"candidate": json.dumps({"weights": [1]*200})}
+            log.response("A", 1, 50)
+            log.response("B", 1, 100)
+            log.observe("A", 1, first)
+            log.observe("B", 1, first)
+            log.response("A", 2, 20)
+            log.observe("A", 2, better)
+            log.response("B", 2, 30)
+            log.observe("B", 2, {"candidate": "not json"})
+            log.response("A", 3, 10)
+            log.observe("A", 3, {"candidate": json.dumps({"weights": [1]*160+[0]*40})})
+        s.seek(0)
+        p = score_progress(s)
+        self.assertEqual(p["counts"], {"computed": 3, "duplicate": 1, "invalid": 1})
+        self.assertEqual([(e["value"], e["responses"], e["tokens"], e["elapsed_ms"]) for e in p["best_so_far"]],
+                         [(4, 2, 150, 3000), (2, 3, 170, 6000)])
+        self.assertEqual(p["best"]["value"], 2)
+        self.assertEqual(at_tokens(p, 149)["status"], "no_result")
+        self.assertEqual(at_tokens(p, 150)["best"]["value"], 4)
+        self.assertEqual(at_tokens(p, 170)["best"]["value"], 2)
+        self.assertEqual(at_tokens(p, 211)["status"], "not_reached")
+
+    def test_missing_usage_never_imputed_as_free_progress(self):
+        s = io.BytesIO()
+        log = ProgressLog(s, "open-circle-packing", time.monotonic())
+        log.response("A", 1, 0)
+        log.observe("A", 1, {"candidate_error": "Oversized candidate"})
+        log.response("B", 1, 22)
+        log.observe("B", 1, {"candidate": json.dumps(constructions()["open-circle-packing"])})
+        s.seek(0)
+        p = score_progress(s)
+        self.assertEqual(p["counts"], {"invalid": 1, "computed": 1})
+        self.assertIsNone(p["best"]["tokens"])
+        self.assertEqual(at_tokens(p, 10)["status"], "unknown_usage")
+
+    def test_review_binds_proof_task_value_and_archive_and_replays_in_submission_order(self):
+        task = "open-splay-optimality"
+        src = self.cohort(task, [{"bound": x, "proof": "fixture"} for x in (9, 4, 7, 2)])
+        packets = self.root / "packets"
+        with self.assertRaisesRegex(ValueError, "sealed"):
+            analyze_cohort(src, include_scores=True, reviews=ReviewPackets(self.root))
+        arc = self.seal(src)
+
+        def cli(*extra):
+            args = ["swarmorg-analyze", str(arc), "--score", "--at-tokens", "25", *map(str, extra)]
+            with patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO):
+                main()
+
+        cli("--export-reviews", packets)
+        with self.assertRaises(FileExistsError):
+            ReviewPackets(packets, export=True)
+        for path in sorted(packets.iterdir(), reverse=True):
+            original = json.loads(path.read_bytes())
+            verdict = "rejected" if original["bound"] == "2" else "accepted"
+            path.write_text(json.dumps({**original, "decision": verdict, "reviewer": "ref", "reason": "test"}))
+        report = self.root / "summary.json"
+        cli("--reviews", packets, "--json-out", report)
+        progress = json.loads(report.read_bytes())[0]["progress"]
+        self.assertEqual([c["value"] for c in progress["best_so_far"]], [9, 4])
+        self.assertEqual(progress["at_tokens"]["best"]["value"], 4)
+        self.assertEqual(progress["counts"], {"accepted": 3, "rejected": 1})
+        self.assertIsNone(analyze_cohort(arc, include_scores=True)["progress"]["best"])
+        good = json.loads(path.read_bytes())
+        for field in ("task", "statement", "bound", "proof", "candidate_sha256", "archive_sha256", "reviewer", "reason"):
+            path.write_text(json.dumps({**good, field: ""}))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))
+
+    def test_no_project_fallback_or_fabricated_historical_timeline(self):
+        task = "open-erdos-autocorrelation"
+        data = _tar_files({"project/candidate.json": '{"weights":[1,1,1,1]}'})
+        old = self.cohort(task, [], legacy=True)
+        (old / "project.tar.gz").write_bytes(data)
+        row = analyze_cohort(self.seal(old), include_scores=True)
+        self.assertEqual(row["scores"]["verified_c1_upper"], 2)
+        self.assertNotIn("progress", row)
+        new = self.cohort(task, [])
+        (new / "project.tar.gz").write_bytes(data)
+        row = analyze_cohort(new, include_scores=True)
+        self.assertIsNone(row["progress"]["best"])
+        self.assertNotIn("scores", row)
+        (new / JOURNAL).unlink()
+        with self.assertRaisesRegex(ValueError, "progress evidence"):
+            analyze_cohort(new, include_scores=True)

@@ -27,6 +27,7 @@ from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
 from swarmorg.tasks import TASKS, build_cohort_inputs
+from tests.test_objectives import constructions
 
 
 def _tar_files(files: dict[str, str]) -> bytes:
@@ -62,7 +63,9 @@ class SwarmOrgUnitTests(unittest.TestCase):
         expected = set(itertools.product(
             [m["model_id"] for m in models], TASKS, (16, 64), (1, 2, 3)
         )) | set(itertools.product(
-            [m["model_id"] for m in models], ("navier-stokes-3d-possible", "open-circle-packing"), (128,), (1, 2, 3)
+            [m["model_id"] for m in models],
+            ("navier-stokes-3d-possible", "open-collatz", "open-circle-packing", "open-erdos-autocorrelation"),
+            (128,), (1, 2, 3)
         ))
         self.assertEqual(actual, expected)
         self.assertEqual(len(rows), len(expected))
@@ -286,6 +289,8 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
     def test_e2e_n16_cohort_with_retries_archiving_and_analysis(self):
         calls = {"n": 0}
         lock = threading.Lock()
+        packed = json.dumps(constructions()["open-circle-packing"])
+        command = f"echo hi > /var/tmp/exports/project/note_$(id -u).md; echo '{packed}' > candidate.json"
 
         class MockAPI(BaseHTTPRequestHandler):
             def log_message(self, *args): pass
@@ -300,7 +305,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 turn = sum(1 for m in msgs if m.get("role") == "assistant")
                 if turn == 0:
                     amsg = {"role": "assistant", "content": None, "tool_calls": [
-                        {"id": f"c_{idx}_1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "echo hi > /var/tmp/exports/project/note_$(id -u).md"})}},
+                        {"id": f"c_{idx}_1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}},
                         {"id": f"c_{idx}_2", "type": "function", "function": {"name": "send_message", "arguments": json.dumps({"to": "#verify", "body": "posted note"})}},
                     ]}
                 else:
@@ -332,6 +337,10 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertTrue((arc_dir / man["archive"]).is_file())
                 self.assertEqual(rep["usage"]["responses"], 32)
                 self.assertEqual(rep["stop_counts"], {"final_answer": 16})
+                self.assertEqual(rep["progress"]["tokens"], 1600)
+                self.assertEqual(rep["progress"]["counts"], {"computed": 1, "duplicate": 15})
+                self.assertEqual(rep["progress"]["best"]["value"], 2)
+                self.assertIn("progress.jsonl", man["files"])
                 with patch("swarmorg.run.analyze_cohort", wraps=analyze_cohort) as score:
                     _analyze_archives(arc_dir)
                     _analyze_archives(arc_dir)

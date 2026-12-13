@@ -5,7 +5,10 @@
   "focused": {
     "populations": [16, 64],
     "stress_population": 128,
-    "stress_tasks": ["navier-stokes-3d-possible", "open-circle-packing"]
+    "stress_tasks": [
+      "navier-stokes-3d-possible", "open-collatz",
+      "open-circle-packing", "open-erdos-autocorrelation"
+    ]
   },
   "oss_only": true,
   "models": {

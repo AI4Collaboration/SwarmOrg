@@ -13,14 +13,18 @@ import threading
 import time
 from typing import Any
 
+from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES
+
+
 EXECD_PY = r'''#!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-import gzip, hashlib, json, os, select, signal, subprocess, sys, threading, time
+import gzip, hashlib, json, os, select, signal, stat, subprocess, sys, threading, time
 from pathlib import Path
 
 PROJECT = Path("/var/tmp/exports/project")
 WRITE_LOCK, PROCS_LOCK = threading.Lock(), threading.Lock()
 NS_PIDS: dict[str, tuple[int, int]] = {}
+LAST_CAPTURE = {}
 ANCHORS: list[subprocess.Popen] = []
 ACTIVE_PROCS: set[subprocess.Popen] = set()
 STOPPING = threading.Event()
@@ -119,6 +123,37 @@ def handle_bootstrap(msg: dict) -> dict:
 def _kill_group(proc):
     try: os.killpg(proc.pid, signal.SIGKILL)
     except OSError: pass
+
+def capture_candidate(msg):
+    """Only inspect the caller's fixed, top-level private result file."""
+    actor = msg["actor"]
+    uid, pid = NS_PIDS[actor]
+    path = f"/proc/{pid}/root" + msg["candidate_path"]
+    limit = msg["candidate_bytes"]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                return {"candidate_error": "Expected a private regular file"}
+            if st.st_size > limit:
+                return {"candidate_error": "Oversized candidate"}
+            data = os.read(fd, limit + 1)
+            end = os.fstat(fd)
+            if len(data) != st.st_size or end.st_ctime_ns != st.st_ctime_ns:
+                return {"candidate_error": "Candidate changed during capture"}
+        finally:
+            os.close(fd)
+        text = data.decode("utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as exc:
+        return {"candidate_error": f"Cannot read candidate: {type(exc).__name__}"}
+    digest = hashlib.sha256(data).digest()
+    if LAST_CAPTURE.get(actor) == digest:
+        return {}
+    LAST_CAPTURE[actor] = digest
+    return {"candidate": text}
 
 def handle_exec(msg: dict) -> dict:
     if STOPPING.is_set():
@@ -264,6 +299,8 @@ def main() -> None:
                 res = handle_bootstrap(m)
             elif op == "exec":
                 res = handle_exec(m)
+                if res["ok"]:
+                    res.update(capture_candidate(m))
             elif op == "kill_actor" and m["actor"] in NS_PIDS:
                 res = {"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})}
             elif op == "capture_final":
@@ -546,6 +583,7 @@ class SwarmOrgSandbox:
         sb = self.cfg["sandbox"]
         return await self._call({
             "op": "exec", "actor": actor, "command": command, "timeout": timeout,
+            "candidate_path": CANDIDATE_PATH, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
         }, timeout + 20)

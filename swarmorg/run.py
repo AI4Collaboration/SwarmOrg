@@ -23,11 +23,12 @@ from urllib.parse import urlparse
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RunBudget, usage_counts
 from swarmorg.comms import MessageBus, comms_tools
+from swarmorg.objectives import OBJECTIVES
+from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog
 from swarmorg.sandbox import SwarmOrgSandbox
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
 REPO = Path(__file__).resolve().parents[1]
-PROTOCOL = "swarmorg-v4"
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
@@ -129,8 +130,8 @@ def _matrix_digest(cfg):
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
-    identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, settings,
-                _sha256(Path(__file__).with_name("tasks.py")), BASH_TOOL, comms_tools()]
+    inputs = [_sha256(Path(__file__).with_name(f)) for f in ("tasks.py", "objectives.py", "sandbox.py")]
+    identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, settings, inputs, BASH_TOOL, comms_tools()]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -350,10 +351,11 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg)
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await _finish_io(asyncio.to_thread(sandbox.start))
-        return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, repeat=repeat)
+        with (out_dir / JOURNAL).open("xb") as journal:
+            return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, journal, repeat=repeat)
 
 
-async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, *, repeat: int = 1):
+async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, journal, *, repeat: int = 1):
     ccfg = cfg["comms"]
     population = inputs["population"]
     bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"])
@@ -362,6 +364,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
         "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
+        "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": _pacing(cfg, model_cfg), "scheduler": cfg["scheduler"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
@@ -381,6 +384,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
 
     t0, horizon = time.monotonic(), float(cfg["cohort_seconds"])
+    progress = ProgressLog(journal, inputs["task_id"], t0)
     max_turns, cmd_to, max_chars = int(cfg["max_turns_per_agent"]), float(cfg["command_timeout_seconds"]), int(cfg["max_tool_output_chars"])
     reason = "all_finished"
     usage = {a: {"responses": 0, "tools": 0, **usage_counts({})} for a in inputs["actors"]}
@@ -397,6 +401,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             res = await sandbox.exec_command(actor, cmd, timeout=cmd_to)
             if not res.get("ok", True):
                 raise RuntimeError(res.get("error", "Sandbox execution failed"))
+            # The snapshot is private evidence, not part of the tool result or a shared board.
+            progress.observe(actor, usage[actor]["responses"], res)
             pay = {"exit_code": res["exit_code"]}
             for field in ("stdout", "stderr"):
                 if text := res.get(field):
@@ -448,7 +454,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                 msg = choice["message"]
                 msgs.append(msg)
                 counts["responses"] += 1
-                for key, value in usage_counts(data.get("usage") or {}).items():
+                delta = usage_counts(data.get("usage") or {})
+                progress.response(actor, counts["responses"], delta["tokens"])
+                for key, value in delta.items():
                     counts[key] += value
                 calls = msg.get("tool_calls") or []
                 if choice.get("finish_reason") in ("length", "content_filter"):
@@ -470,7 +478,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                     paired = [task.result() for task in pending]
                 msgs.extend(reply for _, reply in paired)
                 if repeat_limit:
-                    signature = [(c["function"], raw) for c, (raw, _) in zip(calls, paired)]
+                    # A silent optimizer may produce a different candidate on every invocation.
+                    signature = ([(c["function"], raw) for c, (raw, _) in zip(calls, paired)],
+                                 progress.last.get(actor))
                     streak = streak + 1 if signature == previous else 1
                     previous = signature
                     if streak >= repeat_limit:
@@ -511,6 +521,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         if not errors:
             errors["runner"] = repr(exc)
     finally:
+        saves["progress"] = asyncio.to_thread(journal.flush)
         saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
         final_meta, *saved = await _finish_io(asyncio.gather(
             asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True))
@@ -636,7 +647,8 @@ def _preflight(rows, cfg, out_root):
 def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
-    version = _sha256(Path(__file__).with_name("analyze.py"))
+    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py")
+    version = hashlib.sha256("".join(_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
     rows = []
@@ -644,11 +656,14 @@ def _analyze_archives(root: Path):
         arc = path.with_name(path.name.removesuffix(".archive.json") + ".tar.gz")
         if not arc.is_file():
             continue
-        digest = verified_archive_digest(arc)
-        if digest not in cached:
-            cached[digest] = {**analyze_cohort(arc, include_scores=True),
-                              "archive_sha256": digest, "analyzer_sha256": version}
-        rows.append(cached[digest])
+        digest = json.loads(path.read_bytes())["archive_sha256"]
+        if digest in cached:
+            rows.append(cached[verified_archive_digest(arc)])
+        else:
+            # analyze_cohort verifies the archive before reading any of its evidence.
+            row = {**analyze_cohort(arc, include_scores=True), "analyzer_sha256": version}
+            cached[row["archive_sha256"]] = row
+            rows.append(row)
     if rows != previous:
         _write_json(output, rows)
 
@@ -825,7 +840,7 @@ def main() -> int:
     ap.add_argument("--max-inflight", type=int, default=None, help="Override per-model concurrent HTTP request cap")
     ap.add_argument("--allow-paid", action="store_true", help="Acknowledge that gateway inference may be billed")
     ap.add_argument("--key-file", type=Path, default=None)
-    ap.add_argument("--out", type=Path, default=Path("../swarmorg-v4"))
+    ap.add_argument("--out", type=Path, default=Path(f"../{PROTOCOL}"))
     ap.add_argument("--no-analyze", action="store_true")
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
@@ -871,6 +886,7 @@ def main() -> int:
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "requires_allow_paid": requires_opt_in,
+            "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},
             "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
                         "pacing": _pacing(cfg, m)} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}

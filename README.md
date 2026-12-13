@@ -4,13 +4,13 @@ SwarmOrg studies how agents organize on open-ended research tasks without assign
 
 ## Experiment
 
-[config.json](config.json) defines one `focused` matrix: **14 models from 6 families, 3 independent repetitions, 924 rollouts**. Each model runs 22 task–size combinations three times. Repetitions are separate runs, not API seed values.
+[config.json](config.json) defines one `focused` matrix: **14 models from 6 families, 3 independent repetitions, 1,008 rollouts**. Each model runs 24 task–size combinations three times. Repetitions are separate runs, not API seed values.
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
 | 16 | All 10 | 420 |
 | 64 | All 10 | 420 |
-| 128 | `navier-stokes-3d-possible` and `open-circle-packing` only | 84 |
+| 128 | `navier-stokes-3d-possible`, `open-collatz`, `open-circle-packing`, `open-erdos-autocorrelation` | 168 |
 
 | Family | CLI alias | Model ID |
 | --- | --- | --- |
@@ -31,6 +31,25 @@ SwarmOrg studies how agents organize on open-ended research tasks without assign
 
 Agents run concurrently in an isolated, offline Linux container. Each has a private workspace, a shared project directory and messaging tools for broadcasts, direct messages and public topic channels. The [runner](swarmorg/run.py) leaves reasoning effort at the model's native default. Each agent gets up to 40 turns and each request allows up to 65,536 output tokens. A bash command has 30 seconds; the swarm has 3,600 seconds including API queues and backoff. A final answer or three consecutive identical tool turns with unchanged results stops an agent.
 
+## What counts as progress
+
+Each [task](swarmorg/objectives.py) has one fixed target across models, swarm sizes and repetitions. There are no difficulty levels, score feedback, synchronized rounds or thresholds that stop a search. Proof and construction tasks each account for 504 rollouts.
+
+| Task ID | Objective | Evidence |
+| --- | --- | --- |
+| `navier-stokes-3d-possible` | Maximize the sufficient global regularity radius R for all smooth mean-zero solenoidal data with ‖∇u₀‖₂ < Rν on the unit torus | Proof |
+| `open-euler-3d-blowup` | Maximize the guaranteed smooth lifespan for the [fixed periodic initial field](https://arxiv.org/abs/1310.5642) | Proof |
+| `open-collatz` | Maximize the [lower-bound exponent](https://arxiv.org/abs/math/0205002) for the count of positive integers reaching 1 | Proof |
+| `open-erdos-straus` | Maximize the certified fraction of reduced [residue classes](https://arxiv.org/abs/1107.1010) above the six square classes mod 840 | Proof |
+| `open-splay-optimality` | Minimize the uniform Splay/OPT factor on 255 keys with [subtree costs](https://arxiv.org/abs/1907.06310) | Proof |
+| `open-circle-packing` | Maximize the sum of radii of 40 disjoint disks in the unit square | Disk coordinates |
+| `open-heilbronn-triangle` | Maximize the smallest triangle area among 18 points in the unit square | Point coordinates |
+| `open-erdos-autocorrelation` | Minimize the [autoconvolution peak](https://arxiv.org/abs/0907.1379) on 200 equal bins | Masses |
+| `open-erdos-minimum-overlap` | Minimize [maximum overlap](https://arxiv.org/abs/2201.05704) with the complement on 200 equal bins | Relative heights |
+| `open-distance-ratio-3d` | Maximize the minimum/maximum pairwise distance ratio among 24 points in the unit cube | Point coordinates |
+
+The task file specifies the JSON format. At bash completion the runner snapshots changes to each participant's private `/workspace/candidate.json` (128 KiB maximum) into the host's `progress.jsonl`. Only these snapshots count. Intermediate writes within one command, private drafts elsewhere and unsubmitted project files are not scored. The actor is the submitter, not necessarily the sole author. The [construction checks](swarmorg/scoring.py) use exact decimal input and rational comparisons, including squared distances. A proof submission is **pending**, not a result, until independently accepted. A stronger bound on a stated subproblem is not a percentage of a conjecture solved or a claim of novelty.
+
 ## Run the matrix
 
 Use Python 3.12 on Linux with Docker and one OpenAI-compatible gateway for all models. It must support `/chat/completions`, tool calls, streaming and usage reporting. Set `OPENAI_BASE_URL` to the supplied API base, including its version path, and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` on the host. These are client conventions, not a model selection. Alternatively pass `--base-url` and `--key-file`. Keep credentials and output outside the repository.
@@ -43,13 +62,13 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-ci
 
 # Preview the full matrix without submitting requests.
-python3.12 -m swarmorg.run --out ../swarmorg-v4
+python3.12 -m swarmorg.run --out ../swarmorg-v5
 
 # Preview a single cell.
-python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v4
+python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5
 ```
 
-Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before execution. The full matrix allows **1,774,080 agent-turns**; this is not a token or price estimate. Open weights do not imply free gateway access. To execute, repeat the intended preview command with **both** `--execute --allow-paid`.
+Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before execution. The full matrix allows **2,204,160 agent-turns**; this is not a token or price estimate. Open weights do not imply free gateway access. To execute, repeat the intended preview command with **both** `--execute --allow-paid`.
 
 - `--models`, `--tasks`, `--populations` and `--repeats` select subsets. `--repeats 1` selects the first repetition; the default selects all three.
 - If the gateway uses different deployment names for the same models, pass `--model-map /path/to/map.json`, for example `{"neon":"gateway/neon-deployment"}`. Check `catalog_id` and `model_id` in the preview.
@@ -62,10 +81,20 @@ Use a fresh `--out` for the study. Resume with the same gateway, deployment mapp
 
 Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/` and `analysis.json`. Do not include credentials. The index records usage for the latest invocation; retain earlier indexes to account for retries.
 
-To [rescore](swarmorg/analyze.py) sealed archives offline without executing participant code:
+## Offline scoring and proof review
+
+Collection requires no reviewer. The default `analysis.json` includes construction scores and pending proof claims. To [rescore](swarmorg/analyze.py) sealed archives without executing participant code:
 
 ```sh
-python3.12 -m swarmorg.analyze ../swarmorg-v4 --score --json-out ../summary.json
+python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --export-reviews ../proofs --json-out ../before-review.json
+# After independent review:
+python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --reviews ../proofs --at-tokens 1000000 --json-out ../reviewed.json
 ```
 
-Communication metrics describe messages and reads. `targeted_lcc` includes mutual reads through public topic channels, not just private exchanges. File counts and filename matches do not establish research progress or peer review. The five task-specific verifiers check candidate constructions in the final project, not optimality.
+`--export-reviews` creates a new private directory of proof packets without model, N or timing labels. Have an independent subject expert check the exact statement, hypotheses, reasoning and claimed numerical bound. Change only `decision` (`accepted`, `rejected` or `pending`), `reviewer` and `reason`; both text fields are required for a decision. Use only trusted operator files with `--reviews`. Decisions are bound to the sealed archive and original candidate, not read from the swarm. Missing decisions stay pending. Neither automatic checks nor expert review establish optimality.
+
+`progress.best_so_far` records strict improvements at their original observation time, with cumulative responses and tokens across **all** participants. `progress.best` is the strongest computed or accepted submission, even if overwritten later. No result is `null`, not zero. Inspect `progress.counts` for pending, invalid, rejected and duplicate entries. A result is provisional while reviews are outstanding.
+
+Compare only like tasks under the same protocol. For a three-size comparison use the four common tasks. The per-agent turn cap gives larger swarms more total resources. `--at-tokens` adds a common checkpoint using gateway-reported total tokens of returned responses, including cached tokens, excluding in-flight calls and HTTP retries. Missing usage or an unreached checkpoint is flagged, not extrapolated. Use the invocation ledger for billing. Earlier archives retain only their historical project scores, never an inferred progress curve.
+
+Communication metrics describe messages and reads. `targeted_lcc` includes mutual reads through public topic channels, not just private exchanges. File counts and filename matches do not establish research progress or peer review.

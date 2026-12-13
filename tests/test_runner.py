@@ -14,6 +14,7 @@ import httpx
 
 from swarmorg.client import ChatClient, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
+from swarmorg.progress import JOURNAL, score_progress
 from swarmorg.run import (
     PROTOCOL, _matrix_digest, _preflight, archive_cohort, build_suite_plan, execute_matrix,
     load_config, main, resolve_api_key, run_cohort, select_models,
@@ -60,16 +61,18 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_focused_and_filtered_plans(self):
         focused = self.plan(None)
-        self.assertEqual(len(focused), 22)
+        self.assertEqual(len(focused), 24)
         self.assertEqual({r["population"] for r in focused}, {16, 64, 128})
         self.assertEqual({r["task"] for r in focused if r["population"] == 128},
-                         {"navier-stokes-3d-possible", "open-circle-packing"})
+                         {"navier-stokes-3d-possible", "open-collatz", "open-circle-packing", "open-erdos-autocorrelation"})
         self.assertEqual(self.plan([16, 16]), focused[:10])
         for sizes in ([1], [16, 32], [0]):
             with self.subTest(sizes=sizes), self.assertRaises(ValueError):
                 self.plan(sizes)
         with self.assertRaisesRegex(ValueError, "No matching"):
-            self.plan([128], tasks=["open-collatz"])
+            self.plan([128], tasks=["open-splay-optimality"])
+        with self.assertRaisesRegex(ValueError, "Unknown task"):
+            self.plan([16], tasks=["open-cap-set"])
         self.cfg["scheduler"]["max_agents_per_model"] = 32
         with self.assertRaises(ValueError):
             self.plan([64])
@@ -88,7 +91,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight(rows, self.cfg, self.root))
 
     def test_unverified_inputs_cannot_mix_with_the_same_protocol(self):
-        row = self.plan(tasks=["open-cap-set"])[0]
+        row = self.plan(tasks=["open-erdos-straus"])[0]
         src = self.root / "other/n64/open-collatz-n64-123456789abc"
         src.mkdir(parents=True)
         (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL}))
@@ -153,15 +156,17 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 924))
-        self.assertEqual(plan["max_agent_turns"], 1_774_080)
-        self.assertEqual(plan["pending_cohorts"], 924)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 1008))
+        self.assertEqual(plan["max_agent_turns"], 2_204_160)
+        self.assertEqual(plan["pending_cohorts"], 1008)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 924)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 420, 64: 420, 128: 84})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 308, 2: 308, 3: 308})
-        self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 66 for name in load_config()["models"]})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 1008)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 420, 64: 420, 128: 168})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 336, 2: 336, 3: 336})
+        self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 72 for name in load_config()["models"]})
+        self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
+                         {"independent_review": 504, "construction": 504})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_both_gateway_and_spend_consent(self):
@@ -319,7 +324,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg["scheduler"].update(max_agents_per_model=128, max_concurrent_agents=192, cohort_concurrency=2)
         cfg["archiving"]["enabled"] = False
         rows = build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=2,
-                                tasks=["open-collatz", "open-cap-set", "open-circle-packing"])
+                                tasks=["open-collatz", "open-erdos-straus", "open-circle-packing"])
         running = {"a": [], "b": []}
         seen = {"a": [], "b": []}
         peak = 0
@@ -374,7 +379,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["finished"]["Research01"], "repeated_tools")
         self.assertEqual(chat.await_count, 6)
         reg = json.loads((self.root / "test/registration.json").read_text())
-        self.assertEqual(reg["schema"], "swarmorg-v4")
+        self.assertEqual(reg["schema"], "swarmorg-v5")
         msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
         last_tool = json.loads(msgs[-1]["content"])
         self.assertTrue(last_tool["output_truncated"])
@@ -383,6 +388,28 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         env_txt = build_cohort_inputs("open-circle-packing", 16, max_turns=40, command_timeout=30)["startup"]["Research01"]["/workspace/environment.txt"]
         self.assertIn("up to 40 turns", env_txt)
         self.assertIn("times out after 30 seconds", env_txt)
+
+    async def test_silent_optimizer_keeps_earlier_results_without_score_feedback(self):
+        self.cfg.update(max_turns_per_agent=5)
+        def reply(req):
+            return answer(command="python search.py") if "Research01," in req["messages"][0]["content"] else answer()
+
+        self.sandbox.exec_command.side_effect = [
+            {"exit_code": 0, "candidate": json.dumps({
+                "disks": [[(i % 8 + 1)/10, (i // 8 + 1)/10, r] for i in range(40)]
+            })} for r in (.02, .03, .04, .05, .01)
+        ]
+        summary = await self.run_one(AsyncMock(side_effect=reply))
+        self.assertEqual(summary["finished"]["Research01"], "turn_limit")
+        with (self.root / "test" / JOURNAL).open("rb") as f:
+            p = score_progress(f)
+        self.assertEqual([c["value"] for c in p["best_so_far"]], [.8, 1.2, 1.6, 2])
+        self.assertEqual(p["best"]["turn"], 4)
+        self.assertEqual(p["tokens"], 6 * 15)
+        transcript = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
+        for m in transcript:
+            if m["role"] == "tool":
+                self.assertEqual(json.loads(m["content"]).keys(), {"exit_code", "turn"})
 
     async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
         self.cfg["cohort_seconds"] = 0.06
@@ -442,7 +469,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auth_rejection_stops_queue(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
-        rows = self.plan(tasks=["open-collatz", "open-cap-set"])
+        rows = self.plan(tasks=["open-collatz", "open-erdos-straus"])
         with patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(403)) as send:
             result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         send.assert_awaited_once()

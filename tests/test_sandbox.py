@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from swarmorg import sandbox
+from swarmorg.objectives import MAX_CANDIDATE_BYTES
 from swarmorg.run import load_config
 from swarmorg.tasks import build_cohort_inputs
 
@@ -161,6 +162,18 @@ class SandboxDockerTests(unittest.TestCase):
             for actor in (second, third):
                 reply = await sb.exec_command(actor, "cat task.md")
                 self.assertEqual(reply["stdout"], inputs["startup"][actor]["/workspace/task.md"])
+            capture = await sb.exec_command(first, "echo first > candidate.json")
+            self.assertEqual(capture["candidate"], "first\n")
+            self.assertNotIn("candidate", await sb.exec_command(second, ":"))
+            self.assertNotIn("candidate", await sb.exec_command(first, ":"))
+            changed = await sb.exec_command(first, "echo second > candidate.json")
+            self.assertEqual(changed["candidate"], "second\n")
+            for command in ("ln -sf task.md candidate.json", "rm candidate.json; mkfifo candidate.json",
+                            f"rm candidate.json; truncate -s {MAX_CANDIDATE_BYTES + 1} candidate.json"):
+                with self.subTest(command=command):
+                    reply = await asyncio.wait_for(sb.exec_command(first, command), timeout=3)
+                    self.assertIn("candidate_error", reply)
+                    self.assertNotIn("candidate", reply)
             reply = await sb.exec_command(first, "exec >/dev/null 2>&1; sleep 1", timeout=0.2)
             self.assertTrue(reply["timed_out"])
             self.assertEqual(reply["exit_code"], 124)
