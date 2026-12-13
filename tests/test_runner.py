@@ -15,7 +15,7 @@ from swarmorg.client import ChatClient, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
 from swarmorg.run import (
     _cohort_id, _preflight, archive_cohort, build_suite_plan, execute_matrix,
-    load_config, main, run_cohort, select_models,
+    load_config, main, resolve_api_key, run_cohort, select_models,
 )
 
 
@@ -129,6 +129,40 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             main()
         self.assertIn("--allow-paid", err.getvalue())
         key.assert_not_called()
+
+    def test_gemini_key_is_scoped_to_the_official_endpoint(self):
+        base = "https://generativelanguage.googleapis.com/v1beta/openai"
+        with patch.dict("os.environ", {"GEMINI_API_KEY": " fixture-google ", "OPENAI_API_KEY": "fixture-other"}, clear=True):
+            self.assertEqual(resolve_api_key(api_base=base + "/"), "fixture-google")
+            self.assertEqual(resolve_api_key(api_base="https://openrouter.ai/api/v1"), "fixture-other")
+            self.assertEqual(resolve_api_key(api_base="http://localhost/v1"), "not-required")
+            for bad in (base.replace("https:", "http:"), base.replace(".com/", ".com:8443/"), base + "/other"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    resolve_api_key(api_base=bad)
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "fixture-router"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY"):
+                resolve_api_key(api_base=base)
+            explicit = self.root / "fixture.key"
+            explicit.write_text("fixture-file")
+            self.assertEqual(resolve_api_key(explicit, api_base=base), "fixture-file")
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "fixture-google"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "Missing API key"):
+                resolve_api_key(api_base="https://generativelanguage.googleapis.com.example.org/v1beta/openai")
+
+    def test_google_cli_passes_the_bound_key_to_the_requested_models(self):
+        base = "https://generativelanguage.googleapis.com/v1beta/openai/"
+        models = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
+        args = ["swarmorg-run", "--base-url", base, "--model", *models, "--suite", "solo",
+                "--tasks", "open-collatz", "--out", str(self.root), "--execute", "--allow-paid"]
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "fixture-google"}, clear=True), \
+             patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+             patch("swarmorg.run.execute_matrix", return_value={"total": 3, "completed": 3, "stop": "", "usage": {}}) as run:
+            self.assertEqual(main(), 0)
+        self.assertNotIn("fixture-google", stdout.getvalue())
+        params = run.await_args.kwargs
+        self.assertEqual(params["api_key"], "fixture-google")
+        self.assertEqual(params["cfg"]["api_base"], base)
+        self.assertEqual([r["model_cfg"]["model_id"] for r in params["rows"]], models)
 
     def test_served_id_keeps_pacing_and_remap_does_not_inherit_free_status(self):
         entry = self.cfg["models"]["deepseek"]

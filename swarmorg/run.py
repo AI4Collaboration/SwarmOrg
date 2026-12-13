@@ -31,6 +31,7 @@ PROTOCOL = "swarmorg-v4"
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_GEMINI_HOST = "generativelanguage.googleapis.com"
 
 
 def _expand(obj: Any) -> Any:
@@ -57,13 +58,23 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
 
 
 def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
+    url = urlparse(api_base)
+    gemini = url.hostname == _GEMINI_HOST
+    if gemini and (url.scheme != "https" or url.netloc.lower() not in (_GEMINI_HOST, f"{_GEMINI_HOST}:443")
+                   or url.path.rstrip("/") != "/v1beta/openai" or url.params or url.query or url.fragment):
+        raise ValueError("Use https://generativelanguage.googleapis.com/v1beta/openai/ for Gemini")
     if key_file:
         key = key_file.expanduser().read_text().strip()
         if not key:
             raise ValueError("Empty --key-file")
         return key
-    if api_base and (urlparse(api_base).hostname or "").lower() in _LOCAL_HOSTS:
+    if url.hostname in _LOCAL_HOSTS:
         return "not-required"
+    if gemini:
+        # Do not fall back to another provider's credentials, or vice versa.
+        if key := os.environ.get("GEMINI_API_KEY", "").strip():
+            return key
+        raise RuntimeError("Missing Gemini API key. Set GEMINI_API_KEY or pass --key-file.")
     for cand in (os.environ.get("OPENAI_API_KEY_FILE"), os.environ.get("OPENROUTER_API_KEY_FILE")):
         if cand and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
             return v
