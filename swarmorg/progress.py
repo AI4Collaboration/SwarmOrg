@@ -99,7 +99,7 @@ def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, ar
     counts = Counter()
     events, curve, seen = [], [], set()
     best_key = None
-    tokens = responses = elapsed = 0
+    tokens = known_tokens = missing_usage = responses = elapsed = 0
     for line in stream:
         row = json.loads(line)
         actor, turn = row["actor"], row["turn"]
@@ -112,7 +112,12 @@ def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, ar
                 raise ValueError("Missing or out-of-order response")
             responses += 1
             delta = row["response_tokens"]
-            tokens = tokens + delta if tokens is not None and delta is not None else None
+            if delta is None:
+                missing_usage += 1
+                tokens = None
+            elif tokens is not None:
+                tokens += delta
+                known_tokens = tokens
             continue
         if not turn or turn != turns[actor]:
             raise ValueError("Candidate without matching response")
@@ -152,18 +157,27 @@ def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, ar
             curve.append(event)
     return {
         "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
+        "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
         "counts": dict(counts), "candidates": events, "best_so_far": curve,
         "best": curve[-1] if curve else None,
     }
 
 
 def at_tokens(progress: dict, budget: int) -> dict:
-    """Only compare reached checkpoints with complete reported usage."""
+    """Only compare reached checkpoints with complete reported usage up through budget."""
     checkpoint = {"tokens": budget, "best": None}
-    if progress["tokens"] is None:
-        return {**checkpoint, "status": "unknown_usage"}
-    if progress["tokens"] < budget:
+    total = progress["tokens"]
+    if total is None:
+        known = progress.get("known_tokens", 0)
+        has_post_gap = any(c["tokens"] is None for c in progress["candidates"])
+        if budget > known or (budget == known and has_post_gap):
+            return {**checkpoint, "status": "unknown_usage"}
+    elif total < budget:
         return {**checkpoint, "status": "not_reached"}
-    pending = any(c["tokens"] <= budget and c["status"] == "pending" for c in progress["candidates"])
-    best = next((c for c in reversed(progress["best_so_far"]) if c["tokens"] <= budget), None)
-    return {**checkpoint, "best": best, "status": "pending_review" if pending else ("scored" if best else "no_result")}
+    pending = any(c["tokens"] is not None and c["tokens"] <= budget and c["status"] == "pending"
+                  for c in progress["candidates"])
+    best = next((c for c in reversed(progress["best_so_far"])
+                 if c["tokens"] is not None and c["tokens"] <= budget), None)
+    if pending:
+        return {**checkpoint, "status": "pending_review", **({"accepted_best": best} if best else {})}
+    return {**checkpoint, "best": best, "status": "scored" if best else "no_result"}

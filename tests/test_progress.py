@@ -114,8 +114,49 @@ class ProgressTests(unittest.TestCase):
         s.seek(0)
         p = score_progress(s)
         self.assertEqual(p["counts"], {"invalid": 1, "computed": 1})
+        self.assertEqual((p["known_tokens"], p["missing_usage_responses"]), (0, 1))
         self.assertIsNone(p["best"]["tokens"])
         self.assertEqual(at_tokens(p, 10)["status"], "unknown_usage")
+
+    def test_trailing_missing_usage_preserves_earlier_token_checkpoints(self):
+        s = io.BytesIO()
+        log = ProgressLog(s, "open-erdos-autocorrelation", time.monotonic())
+        log.response("A", 1, 100)
+        log.observe("A", 1, {"candidate": json.dumps({"weights": [1] * 200})})
+        log.response("B", 1, 20)
+        log.response("B", 2, 0)  # missing usage after 120 reported tokens
+        p = score_progress(io.BytesIO(s.getvalue()))
+        self.assertIsNone(p["tokens"])
+        self.assertEqual((p["known_tokens"], p["missing_usage_responses"]), (120, 1))
+        self.assertEqual(at_tokens(p, 99)["status"], "no_result")
+        self.assertEqual(at_tokens(p, 110)["status"], "scored")
+        self.assertEqual(at_tokens(p, 110)["best"]["value"], 2.0)
+        self.assertEqual(at_tokens(p, 120)["status"], "scored")
+        self.assertEqual(at_tokens(p, 121)["status"], "unknown_usage")
+        # If a candidate arrives after the gap, budget == known_tokens is also unknown_usage.
+        log.observe("B", 2, {"candidate": json.dumps({"weights": [1] * 100 + [0] * 100})})
+        p2 = score_progress(io.BytesIO(s.getvalue()))
+        self.assertEqual(at_tokens(p2, 119)["status"], "scored")
+        self.assertEqual(at_tokens(p2, 120)["status"], "unknown_usage")
+
+    def test_pending_review_checkpoint_never_exposes_provisional_best(self):
+        task = "open-splay-optimality"
+        src = self.cohort(task, [{"bound": 9, "proof": "first"}, {"bound": 4, "proof": "second"}])
+        arc = self.seal(src)
+        packets = self.root / "partial_reviews"
+        analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets, export=True))
+        for path in sorted(packets.iterdir()):
+            pkt = json.loads(path.read_bytes())
+            if pkt["bound"] == "9":
+                path.write_text(json.dumps({**pkt, "decision": "accepted", "reviewer": "ref", "reason": "ok"}))
+        p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))["progress"]
+        cp10 = at_tokens(p, 10)
+        self.assertEqual(cp10["status"], "scored")
+        self.assertEqual(cp10["best"]["value"], 9.0)
+        cp25 = at_tokens(p, 25)
+        self.assertEqual(cp25["status"], "pending_review")
+        self.assertIsNone(cp25["best"])
+        self.assertEqual(cp25["accepted_best"]["value"], 9.0)
 
     def test_review_binds_proof_task_value_and_archive_and_replays_in_submission_order(self):
         task = "open-splay-optimality"

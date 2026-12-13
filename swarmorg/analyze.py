@@ -785,17 +785,22 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
             raise ValueError(f"Unrecognized objective protocol: {path}")
         else:
             sc = _legacy_scores(path, reg["task"])
+    sandbox_image_id = (reg.get("sandbox") or {}).get("image_id")
+    served_models = summ.get("served_models")
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **({"archive_sha256": digest} if digest else {}),
         **({"progress": progress} if progress is not None else {}),
         **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}
            if "matrix_sha256" in reg else {}),
+        **({"sandbox_image_id": sandbox_image_id} if sandbox_image_id else {}),
+        **({"served_models": served_models} if served_models else {}),
         "complete": bool(summ.get("complete")),
         "protocol": reg.get("schema"), "reason": summ.get("reason"),
         "stop_counts": dict(Counter(summ.get("finished", {}).values())),
         "usage": {k: sum(v.get(k, 0) for v in uvals) for k in
-                  ("responses", "tools", "tokens", "prompt_tokens", "completion_tokens", "cached_tokens")
+                  ("responses", "tools", "tokens", "prompt_tokens", "completion_tokens", "cached_tokens",
+                   "missing_usage_responses")
                   if any(k in v for v in uvals)},
         "comms_mode": (reg.get("comms") or {}).get("mode", "native"),
         "senders_pct": round(100 * sum(x > 0 for x in svec) / N, 1), "readers_pct": round(100 * len(readers) / N, 1),
