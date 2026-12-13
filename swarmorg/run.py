@@ -149,7 +149,7 @@ def _validate_limits(cfg):
         (cfg, ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "max_retries", "max_attempts")),
         (sched, ("cohort_concurrency", "max_agents_per_model", "max_concurrent_agents")),
         (cfg["comms"], ("max_read_chars",)),
-        (cfg["archiving"], ("hash_workers",)),
+        (cfg["archiving"], ("hash_workers", "concurrency")),
     ):
         for key in keys:
             if type(settings[key]) is not int or settings[key] < 1:
@@ -646,6 +646,17 @@ def _preflight(rows, cfg, out_root):
         yield _resume_state(dest, work, cid, {path.name for path in paths})
 
 
+def _startup_retry(root, cfg, row):
+    """The root is already locked and preflighted. Other cohorts may be sealing concurrently."""
+    dest, work = _paths(root, cfg, row)
+    cid = row["cohort_id"]
+    names = {
+        match[1] for folder in {dest, work} if folder.is_dir() for item in folder.iterdir()
+        if (match := _ATTEMPT.fullmatch(item.name)) and match[2] == cid
+    }
+    return _resume_state(dest, work, cid, names)
+
+
 def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
@@ -699,10 +710,13 @@ async def _execute(rows, states, cfg, api_key, out_root):
     budget = _budget(cfg)
     clients: dict[str, ChatClient] = {}
     queues = defaultdict(deque)
+    to_seal = deque()
     results = []
     for row, (status, path) in zip(rows, states, strict=True):
-        if status == "pending" or (status == "complete" and arch["enabled"]):
-            queues[row["alias"]].append((row, status, path))
+        if status == "pending":
+            queues[row["alias"]].append((row, path))
+        elif status == "complete" and arch["enabled"]:
+            to_seal.append((row, path, False))  # recovery never deletes the existing source
         else:
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
@@ -710,7 +724,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
              "scheduler": sched, "peak_active_agents": 0,
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
-    if not queues:
+    if not queues and not to_seal:
         return index
     index_path = out_root / "index.json"
     if index_path.is_file():
@@ -721,51 +735,51 @@ async def _execute(rows, states, cfg, api_key, out_root):
         if not snapshot.exists():
             os.link(index_path, snapshot)
 
-    async def _run_row(r, status, rdir):
+    async def _run_row(r, rdir):
         al, pop, cid = r["alias"], r["population"], r["cohort_id"]
-        fdir, _ = _paths(out_root, cfg, r)
-        if status == "pending":
-            if al not in clients:
-                clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
-                index["usage"][al] = clients[al].stats
-            for ti in range(1, cfg["max_attempts"] + 1):
-                print(f"START {al} {rdir.name}", flush=True)
-                try:
-                    last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg, api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
-                except Exception as exc:
-                    last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
-                    if rdir.is_dir() and not (rdir / "summary.json").exists():
-                        _write_json(rdir / "summary.json", last)
-                if last.get("complete"):
-                    break
-                # Retry startup only. A registered attempt may already have spent tokens.
-                if (budget.stopped or ti == cfg["max_attempts"] or last["reason"] != "runner_exception"
-                        or (rdir / "registration.json").exists()):
-                    return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-                try:
-                    await budget._wait(min(60.0, 15.0 * ti))
-                except FatalProviderError:
-                    return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-                status, rdir = await asyncio.to_thread(next, _preflight([r], cfg, out_root))
-                if status != "pending":
-                    return {"cohort_id": cid, "status": status, "path": str(rdir)}
+        if al not in clients:
+            clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
+            index["usage"][al] = clients[al].stats
+        for ti in range(1, cfg["max_attempts"] + 1):
+            print(f"START {al} {rdir.name}", flush=True)
+            try:
+                last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg,
+                                        api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
+            except Exception as exc:
+                last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
+                if rdir.is_dir() and not (rdir / "summary.json").exists():
+                    _write_json(rdir / "summary.json", last)
+            if last.get("complete"):
+                return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
+            # Retry startup only. A registered attempt may already have spent tokens.
+            if (budget.stopped or ti == cfg["max_attempts"] or last["reason"] != "runner_exception"
+                    or (rdir / "registration.json").exists()):
+                break
+            try:
+                await budget._wait(min(60.0, 15.0 * ti))
+            except FatalProviderError:
+                break
+            status, rdir = await asyncio.to_thread(_startup_retry, out_root, cfg, r)
+            if status != "pending":
+                return {"cohort_id": cid, "status": status, "path": str(rdir)}
+        return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
 
-        if not arch["enabled"]:
-            return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
-        # A crash between summary and archive creation only needs sealing, never inference.
+    async def _seal(r, rdir, remove_source):
+        al, cid = r["alias"], r["cohort_id"]
+        fdir, _ = _paths(out_root, cfg, r)
         try:
             man = await _finish_io(asyncio.to_thread(
-                archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"],
-                remove_source=arch["remove_source"] and status == "pending"))
+                archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"], remove_source=remove_source))
         except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
             budget.stop(f"Archive failed: {exc}")
             return {"cohort_id": cid, "status": "archive_error", "path": str(rdir), "reason": str(exc)}
         print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
         return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
 
-    # Only admitted cohorts get tasks. FIFO per model prevents small later repeats
-    # from continually jumping ahead of a large cohort waiting for capacity.
-    active = {}
+    # Compression uses a separate bounded queue. Free all agent slots as soon
+    # as a sandbox closes, without letting a disk backlog grow unchecked.
+    active, sealing = {}, {}
+    archive_failed = False
     agents, cohorts = Counter(), Counter()
     total_agents = 0
 
@@ -775,11 +789,15 @@ async def _execute(rows, states, cfg, api_key, out_root):
             index["completed"] += 1
 
     try:
-        while queues or active:
-            while queues and not budget.stopped:
+        while queues or active or to_seal or sealing:
+            while to_seal and not archive_failed and len(sealing) < arch["concurrency"]:
+                row, path, remove = to_seal.popleft()
+                sealing[asyncio.create_task(_seal(row, path, remove))] = row
+            while queues and not budget.stopped and len(to_seal) < arch["concurrency"]:
                 admitted = False
-                for al in list(queues):
-                    row, status, path = queues[al][0]
+                # Keep each model FIFO, fit larger ready swarms first, rotate ties.
+                for al in sorted(queues, key=lambda a: -queues[a][0][0]["population"]):
+                    row, path = queues[al][0]
                     pop = row["population"]
                     if (total_agents + pop > sched["max_concurrent_agents"]
                             or agents[al] + pop > sched["max_agents_per_model"]
@@ -789,7 +807,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
                     queue.popleft()
                     if queue:
                         queues[al] = queue  # Next round starts with models that could not run.
-                    active[asyncio.create_task(_run_row(row, status, path))] = row
+                    active[asyncio.create_task(_run_row(row, path))] = row
                     total_agents += pop
                     index["peak_active_agents"] = max(index["peak_active_agents"], total_agents)
                     agents[al] += pop
@@ -797,29 +815,43 @@ async def _execute(rows, states, cfg, api_key, out_root):
                     admitted = True
                 if not admitted:
                     break
-            if not active:
+            if not active and not sealing:
                 break
-            done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait((*active, *sealing), return_when=asyncio.FIRST_COMPLETED)
             for task in done:
-                record(task.result())
+                result = task.result()
+                if task in sealing:
+                    sealing.pop(task)
+                    archive_failed |= result["status"] == "archive_error"
+                    record(result)
+                    continue
                 row = active.pop(task)
                 total_agents -= row["population"]
                 agents[row["alias"]] -= row["population"]
                 cohorts[row["alias"]] -= 1
+                if result["status"] == "complete" and arch["enabled"]:
+                    to_seal.append((row, Path(result["path"]), arch["remove_source"]))
+                else:
+                    record(result)
             index["stop"] = budget.stopped
-            if not budget.stopped and (active or queues):
+            if not budget.stopped and (active or queues or to_seal or sealing):
                 _write_json(index_path, index)
     finally:
         for task in active:
             task.cancel()
-        remaining = await asyncio.gather(*active, return_exceptions=True)
-        for row, result in zip(active.values(), remaining):
+        # Let already-started archive writers finish before releasing the output lock.
+        remaining = await asyncio.gather(*active, *sealing, return_exceptions=True)
+        for row, result in zip((*active.values(), *sealing.values()), remaining):
             if isinstance(result, BaseException):
                 result = {"cohort_id": row["cohort_id"], "status": "incomplete", "reason": repr(result)}
+            elif result["status"] == "complete" and arch["enabled"]:
+                result["status"] = "pending_archive"
             record(result)
-        index["stop"] = budget.stopped or ("interrupted" if active or queues else "")
+        index["stop"] = budget.stopped or ("interrupted" if active or queues or to_seal or sealing else "")
+        for row, path, _ in to_seal:
+            record({"cohort_id": row["cohort_id"], "status": "pending_archive", "path": str(path)})
         for queue in queues.values():
-            for row, _, _ in queue:
+            for row, _ in queue:
                 record({"cohort_id": row["cohort_id"], "status": "not_started", "reason": index["stop"]})
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
         _write_json(index_path, index)
@@ -898,6 +930,7 @@ def main() -> int:
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
+            "archive_concurrency": cfg["archiving"]["concurrency"],
             "max_retries": cfg["max_retries"], "max_attempts": cfg["max_attempts"],
             "requires_allow_paid": requires_opt_in,
             "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},

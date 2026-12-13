@@ -420,6 +420,52 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(seen[alias], [(r["repeat"], r["population"], r["task"])
                                            for r in rows if r["alias"] == alias])
 
+    async def test_scheduler_packs_mixed_queue_heads_before_smaller_rows(self):
+        cfg = self.cfg
+        cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b", "c")}
+        cfg["scheduler"]["max_concurrent_agents"] = 192
+        cfg["archiving"]["enabled"] = False
+        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-collatz"])
+                if r["population"] == {"a": 16, "b": 64, "c": 128}[r["alias"]]]
+        starts = []
+
+        async def run(*, population, **kwargs):
+            starts.append(population)
+            await asyncio.sleep(0)
+            return {"complete": True}
+
+        with patch("swarmorg.run.run_cohort", side_effect=run):
+            index = await execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(starts, [128, 64, 16])
+        self.assertEqual(index["peak_active_agents"], 192)
+
+    async def test_archive_work_does_not_hold_the_only_swarm_slot(self):
+        self.cfg["scheduler"]["max_concurrent_agents"] = 16
+        self.cfg["archiving"]["concurrency"] = 1
+        rows = self.plan(tasks=["open-collatz"], repeats=2)
+        first_started, second_started = threading.Event(), threading.Event()
+        events = []
+
+        async def run(*, repeat, **kwargs):
+            if repeat == 2:
+                self.assertTrue(await asyncio.to_thread(first_started.wait, 2))
+                second_started.set()
+            return {"complete": True}
+
+        def compress(src, dest, **kwargs):
+            events.append(("start", src.name))
+            if src.name == rows[0]["cohort_id"]:
+                first_started.set()
+                self.assertTrue(second_started.wait(2))
+            events.append(("finish", src.name))
+            return {"archive": src.name + ".tar.gz", "archive_bytes": 1}
+
+        with patch("swarmorg.run.run_cohort", side_effect=run), patch("swarmorg.run.archive_cohort", side_effect=compress):
+            index = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(index["completed"], 2)
+        self.assertEqual(index["peak_active_agents"], 16)
+        self.assertEqual(events, [(op, r["cohort_id"]) for r in rows for op in ("start", "finish")])
+
     async def test_length_stop_is_not_complete(self):
         summary = await self.run_one(AsyncMock(return_value=answer(reason="length")))
         self.assertFalse(summary["complete"])

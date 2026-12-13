@@ -54,5 +54,5 @@
     "exports_tmpfs_mb": 1024
   },
   "scheduler": { "cohort_concurrency": 10, "max_agents_per_model": 128, "max_concurrent_agents": 512 },
-  "archiving": { "enabled": true, "remove_source": true, "hash_workers": 16, "scratch_dir": null }
+  "archiving": { "enabled": true, "remove_source": true, "concurrency": 2, "hash_workers": 16, "scratch_dir": null }
 }
