@@ -169,6 +169,53 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                          {"independent_review": 504, "construction": 504})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
+    def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
+        args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-collatz",
+                "--populations", "128", "--repeats", "1", "--out", str(self.root)]
+
+        def preview(*flags):
+            with patch("sys.argv", args + list(flags)), patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(main(), 0)
+                return json.loads(output.getvalue())
+
+        plan = preview("--gateway-max-inflight", "28", "--gateway-rpm-limit", "360", "--gateway-tpm-limit", "1000000",
+                       "--max-inflight", "16", "--rpm-limit", "240", "--tpm-limit", "700000")
+        self.assertEqual(plan["gateway_limits"], {"max_inflight": 28, "rpm_limit": 360, "tpm_limit": 1000000})
+        self.assertEqual(plan["total_cohorts"], 2)
+        self.assertEqual(plan["matrix_sha256"], preview()["matrix_sha256"])
+        for m in plan["models"]:
+            self.assertEqual(m["pacing"], {"max_inflight": 16, "rpm_limit": 240, "tpm_limit": 700000})
+        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            preview("--gateway-max-inflight", "0")
+
+    async def test_matrix_clients_fill_but_share_one_gateway_limit(self):
+        self.cfg["gateway_limits"]["max_inflight"] = 5
+        self.cfg["models"] = {k: {"model_id": k, "max_inflight": 3, "free_oss": True} for k in ("a", "b")}
+        self.cfg["archiving"]["enabled"] = False
+        rows = build_suite_plan(cfg=self.cfg, models=select_models(self.cfg), tasks=["open-collatz"],
+                                populations=[16], repeats=1)
+        active = 0
+        full = asyncio.Event()
+
+        async def send(*args, **kwargs):
+            nonlocal active
+            active += 1
+            if active == 5:
+                full.set()
+            await full.wait()
+            active -= 1
+            return httpx.Response(200, json=answer())
+
+        with patch.object(httpx.AsyncClient, "send", side_effect=send):
+            index = await asyncio.wait_for(execute_matrix(rows=rows, cfg=self.cfg, api_key="mock",
+                                                         out_root=self.root), timeout=3)
+        self.assertEqual(index["completed"], 2)
+        self.assertEqual(index["peak_active_agents"], 32)
+        self.assertEqual(index["gateway_concurrency"]["peak_inflight"], 5)
+        for stats in index["usage"].values():
+            self.assertEqual(stats["requests"], 16)
+            self.assertLessEqual(stats["concurrency"]["peak_inflight"], 3)
+
     def test_execution_requires_both_gateway_and_spend_consent(self):
         for options, expected in ((["--allow-paid"], "--base-url"),
                                   (["--base-url", "https://gateway.invalid/v1"], "--allow-paid")):
@@ -459,7 +506,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         summary = await asyncio.wait_for(self.run_one(client.chat_completion), timeout=2)
         self.assertFalse(summary["complete"])
         self.assertEqual(client.stats["requests"], 2)
-        self.assertEqual(client._inflight_est, 0)
+        self.assertEqual(client.pacing.inflight_estimate, 0)
+        self.assertEqual(client.gateway.inflight_estimate, 0)
 
     async def test_concurrent_unsupported_parameters(self):
         client = self.client(max_retries=2)

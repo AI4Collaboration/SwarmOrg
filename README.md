@@ -72,8 +72,13 @@ Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before exe
 
 - `--models`, `--tasks`, `--populations` and `--repeats` select subsets. `--repeats 1` selects the first repetition; the default selects all three.
 - If the gateway uses different deployment names for the same models, pass `--model-map /path/to/map.json`, for example `{"neon":"gateway/neon-deployment"}`. Check `catalog_id` and `model_id` in the preview.
-- `--rpm-limit` and `--max-inflight` apply **per model**. Use `--config` for JSON overrides such as `{"scheduler":{"cohort_concurrency":1,"max_concurrent_agents":128}}`. The global limit must fit the largest requested swarm. For shared gateway quotas, run one model at a time.
 - `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across all models in one invocation. Caps default to zero (off); in-flight requests can exceed a cap. Only set a USD cap if the gateway reports `usage.cost`.
+
+**Concurrency.** The scheduler admits entire swarms, up to 512 active agents overall, 128 agents and 10 cohorts per model. Use `--config` for JSON overrides such as `{"scheduler":{"cohort_concurrency":1,"max_concurrent_agents":128}}`. Agent caps must fit the largest selected swarm. HTTP limits are separate and can be smaller than a swarm:
+
+- `--max-inflight`, `--rpm-limit`, `--tpm-limit` apply per model. The default request ceiling is the per-model agent cap.
+- `--gateway-max-inflight`, `--gateway-rpm-limit`, `--gateway-tpm-limit` share a single account allowance across the models **in this process**. Defaults are 512 simultaneous requests with no fixed RPM or TPM target. Set these to the gateway's actual limits; they are not a claim about provider capacity.
+- Every attempt uses both rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves its limit once. Successful windows raise it by a quarter up to the configured ceiling. Waiting through a cooldown consumes no HTTP slot.
 
 **Retries.** `max_retries` allows 8 HTTP attempts in total per turn, including the first send. Transient network errors, overloads, rate limits and unfinished streams back off with jitter, respecting `Retry-After`. A retry can incur gateway charges. Only complete replies reach the tools. Invalid credentials, explicit quota/billing denials and spend stops halt new requests across models. `max_attempts` allows up to 3 sandbox starts **before registration**. A registered rollout is never automatically rerun; after an interruption, resume explicitly to retry incomplete cells in fresh directories.
 
@@ -81,7 +86,7 @@ Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before exe
 
 Use a fresh `--out` for the study. Resume with the same gateway, deployment mapping and settings. The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint blocks reuse. Completed archives are checksum-verified and skipped. An incomplete attempt stays in place; a retry uses a new attempt name.
 
-Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/` and `analysis.json`. Do not include credentials. The index records usage for the latest invocation; retain earlier indexes to account for retries.
+Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/` and `analysis.json`. Do not include credentials. The index records usage, retries, peak active agents and HTTP concurrency for the latest invocation; retain earlier indexes to account for retries.
 
 ## Offline scoring and proof review
 

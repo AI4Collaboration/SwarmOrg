@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from swarmorg.client import ChatClient, FatalProviderError, RequestRejected, RunBudget, usage_counts
+from swarmorg.client import ChatClient, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts
 
 
 def answer(usage):
@@ -131,7 +131,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await client.chat_completion({})
         self.assertEqual(waits, [62.5, 60])
         self.assertEqual((client.stats["tokens"], client.stats["cost_usd"]), (5, 0))
-        self.assertEqual(client._win_tok, 5)
+        self.assertEqual(client.pacing.window_tokens, 5)
 
     async def test_invalid_header_uses_bounded_backoff_and_reuses_bytes(self):
         client = self.client(httpx.Response(502, headers={"retry-after": "Infinity"}), answer({}), max_retries=2)
@@ -272,7 +272,106 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
 
             client.budget._wait = advance
             await client.chat_completion({})
-            self.assertGreater(client._cooldown, 100.0)
+            self.assertGreater(client.pacing.cooldown, 100.0)
             await client.chat_completion({})
         # First wait: 3.0s shared 503 cooldown; second wait: 57.0s for 2-RPM window after 2 requests.
         self.assertEqual(waits, [3.0, 57.0])
+
+    async def test_shared_request_cap_saturates_and_releases_across_models(self):
+        budget = RunBudget(gateway=RequestWindow(max_inflight=5))
+        a = self.client(max_inflight=3, budget=budget)
+        b = self.client(max_inflight=3, budget=budget)
+        full, release = asyncio.Event(), asyncio.Event()
+        busy = 0
+
+        async def send(*args, **kwargs):
+            nonlocal busy
+            busy += 1
+            self.assertLessEqual(busy, 5)
+            if busy == 5:
+                full.set()
+            try:
+                await release.wait()
+                return answer({"total_tokens": 8})
+            finally:
+                busy -= 1
+
+        a._client.post = b._client.post = send
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            for client in [a, b] * 12:
+                group.create_task(client.chat_completion({}))
+            await full.wait()
+            self.assertEqual(busy, 5)
+            self.assertEqual(a.pacing.stats["peak_inflight"], 3)
+            release.set()
+        self.assertEqual(budget.gateway.stats["peak_inflight"], 5)
+        self.assertLessEqual(b.pacing.stats["peak_inflight"], 3)
+        self.assertEqual(budget.gateway.inflight_estimate, 0)
+        self.assertEqual(budget.tokens, 24 * 8)
+
+    async def test_limited_model_never_holds_the_last_shared_slot_during_backoff(self):
+        budget = RunBudget(gateway=RequestWindow(max_inflight=1))
+        a = self.client(httpx.Response(503, headers={"retry-after": "60"}), budget=budget)
+        b = self.client(answer({"total_tokens": 10}), budget=budget)
+        waiting = asyncio.Event()
+        async def pause(delay):
+            waiting.set()
+            await asyncio.Future()
+        budget._wait = pause
+        async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+            sleeping = group.create_task(a.chat_completion({}))
+            await waiting.wait()
+            self.assertEqual((await b.chat_completion({}))["usage"]["total_tokens"], 10)
+            sleeping.cancel()
+        self.assertEqual(budget.gateway.inflight_estimate, 0)
+        self.assertEqual(a.pacing.stats["backoffs"], 1)
+        self.assertEqual(b.pacing.stats["backoffs"], 0)
+
+    async def test_shared_rolling_rpm_and_tpm_and_global_retry_after(self):
+        for settings in ({"rpm_limit": 1}, {"tpm_limit": 2100}):
+            with self.subTest(settings=settings), patch("swarmorg.client.time") as clock:
+                clock.monotonic.return_value = 100
+                waits = []
+
+                async def advance(delay):
+                    waits.append(delay)
+                    clock.monotonic.return_value += delay
+
+                budget = RunBudget(gateway=RequestWindow(max_inflight=2, **settings))
+                budget._wait = advance
+                a = self.client(answer({"total_tokens": 500}), budget=budget)
+                b = self.client(answer({"total_tokens": 500}), budget=budget)
+                await a.chat_completion({})
+                await b.chat_completion({})
+                self.assertEqual(waits, [60])
+
+        budget = RunBudget(gateway=RequestWindow(max_inflight=8))
+        a = self.client(httpx.Response(429, headers={"retry-after": "3", "x-ratelimit-scope": "global"}),
+                        budget=budget, max_retries=1)
+        with self.assertRaisesRegex(RuntimeError, "429"):
+            await a.chat_completion({})
+        self.assertEqual(budget.gateway.limit, 4)
+        self.assertGreater(budget.gateway.delay(1), 0)
+
+    async def test_one_reduction_per_overload_wave_and_bounded_recovery(self):
+        client = self.client(max_inflight=8, max_retries=1)
+        wave = asyncio.Barrier(8)
+
+        async def overloaded(*args, **kwargs):
+            await wave.wait()
+            return httpx.Response(503, headers={"retry-after": "0"})
+
+        client._client.post = overloaded
+        with patch("swarmorg.client.random.uniform", return_value=0):
+            async with asyncio.timeout(3):
+                failed = await asyncio.gather(*(client.chat_completion({}) for _ in range(8)), return_exceptions=True)
+        self.assertTrue(all(isinstance(e, RuntimeError) for e in failed))
+        self.assertEqual(client.pacing.limit, 4)
+        self.assertEqual(client.pacing.stats["backoffs"], 1)
+        client._client.post = AsyncMock(return_value=answer({"total_tokens": 1}))
+        for _ in range(4):
+            await client.chat_completion({})
+        self.assertEqual(client.pacing.limit, 5)
+        for _ in range(24):
+            await client.chat_completion({})
+        self.assertEqual(client.pacing.limit, 8)

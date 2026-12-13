@@ -21,7 +21,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
-from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RunBudget, usage_counts
+from swarmorg.client import (
+    ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts,
+)
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog
@@ -301,7 +303,7 @@ def _budget(cfg: dict) -> RunBudget:
     cost = cfg.get("max_run_cost_usd", 0)
     if type(tokens) is not int or type(cost) not in (int, float):
         raise ValueError("Expected an integer token limit and a numeric USD limit")
-    return RunBudget(tokens, cost)
+    return RunBudget(tokens, cost, gateway=RequestWindow(**cfg["gateway_limits"]))
 
 
 def _pacing(cfg: dict, model: dict) -> dict:
@@ -366,7 +368,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
-        "pacing": _pacing(cfg, model_cfg), "scheduler": cfg["scheduler"],
+        "pacing": _pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
         "catalog_id": model_cfg.get("catalog_id", model_cfg["model_id"]),
         "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
@@ -705,6 +707,8 @@ async def _execute(rows, states, cfg, api_key, out_root):
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
     index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+             "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
+             "scheduler": sched, "peak_active_agents": 0,
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
     if not queues:
         return index
@@ -787,6 +791,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
                         queues[al] = queue  # Next round starts with models that could not run.
                     active[asyncio.create_task(_run_row(row, status, path))] = row
                     total_agents += pop
+                    index["peak_active_agents"] = max(index["peak_active_agents"], total_agents)
                     agents[al] += pop
                     cohorts[al] += 1
                     admitted = True
@@ -838,7 +843,11 @@ def main() -> int:
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
     ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
     ap.add_argument("--rpm-limit", type=int, default=None, help="Override per-model requests-per-minute pacing cap")
+    ap.add_argument("--tpm-limit", type=int, help="Override per-model token pacing target")
     ap.add_argument("--max-inflight", type=int, default=None, help="Override per-model concurrent HTTP request cap")
+    ap.add_argument("--gateway-rpm-limit", type=int, help="Shared requests per minute for this invocation")
+    ap.add_argument("--gateway-tpm-limit", type=int, help="Shared token pacing target for this invocation")
+    ap.add_argument("--gateway-max-inflight", type=int, help="Shared concurrent HTTP request cap across all models")
     ap.add_argument("--allow-paid", action="store_true", help="Acknowledge that gateway inference may be billed")
     ap.add_argument("--key-file", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path(f"../{PROTOCOL}"))
@@ -859,6 +868,9 @@ def main() -> int:
     if args.thinking_level is not None: cfg["thinking_level"] = args.thinking_level
     if args.max_run_cost_usd is not None: cfg["max_run_cost_usd"] = args.max_run_cost_usd
     if args.max_run_tokens is not None: cfg["max_run_tokens"] = args.max_run_tokens
+    for key in cfg["gateway_limits"]:
+        if (value := getattr(args, f"gateway_{key}")) is not None:
+            cfg["gateway_limits"][key] = value
 
     out = args.out.expanduser().resolve()
     if out.is_relative_to(REPO):
@@ -866,10 +878,9 @@ def main() -> int:
     try:
         models = select_models(cfg, args.models)
         for m in models:
-            if args.rpm_limit is not None:
-                m["rpm_limit"] = args.rpm_limit
-            if args.max_inflight is not None:
-                m["max_inflight"] = args.max_inflight
+            for key in ("rpm_limit", "tpm_limit", "max_inflight"):
+                if (value := getattr(args, key)) is not None:
+                    m[key] = value
         rows = build_suite_plan(models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
         requires_opt_in = _requires_opt_in(cfg, models)
         if not args.execute:
@@ -886,6 +897,8 @@ def main() -> int:
             "pending_cohorts": len(pending),
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
+            "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
+            "max_retries": cfg["max_retries"], "max_attempts": cfg["max_attempts"],
             "requires_allow_paid": requires_opt_in,
             "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},
             "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
@@ -912,7 +925,9 @@ def main() -> int:
     if res["stop"]:
         print(res["stop"], flush=True)
     for alias, stats in res["usage"].items():
-        print(f"{alias}: {stats['requests']} requests, {stats['tokens']} tokens ({stats['cached_tokens']} cached)")
+        print(f"{alias}: {stats['requests']} requests ({stats['retries']} retries), "
+              f"peak {stats['concurrency']['peak_inflight']} in flight, "
+              f"{stats['tokens']} tokens ({stats['cached_tokens']} cached)")
     return 1 if bad else 0
 
 

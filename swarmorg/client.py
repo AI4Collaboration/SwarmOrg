@@ -71,6 +71,89 @@ def usage_counts(usage: dict) -> dict:
     }
 
 
+class RequestWindow:
+    """One event-loop admission window for a model or the shared gateway."""
+
+    def __init__(self, *, max_inflight: int, rpm_limit: int = 0, tpm_limit: int = 0):
+        if (type(max_inflight) is not int or max_inflight < 1
+                or any(type(n) is not int or n < 0 for n in (rpm_limit, tpm_limit))):
+            raise ValueError("Expected positive max_inflight and nonnegative integer RPM/TPM limits")
+        self.ceiling = self.limit = max_inflight
+        self.rpm_limit, self.tpm_limit = rpm_limit, tpm_limit
+        self._available = asyncio.Condition()
+        self._leased = self._sending = 0
+        self._requests: deque[float] = deque()
+        self._usage: deque[tuple[float, int]] = deque()
+        self.window_tokens = self.inflight_estimate = 0
+        self.cooldown = 0.0
+        self.generation = self._successes = 0
+        self.stats = {"peak_inflight": 0, "current_limit": self.limit, "backoffs": 0}
+
+    async def __aenter__(self):
+        async with self._available:
+            await self._available.wait_for(lambda: self._leased < self.limit)
+            self._leased += 1
+            return self.generation
+
+    async def __aexit__(self, *exc):
+        async with self._available:
+            self._leased -= 1
+            self._available.notify(max(0, self.limit - self._leased))
+
+    def start(self, estimate: int):
+        self._sending += 1
+        self.stats["peak_inflight"] = max(self.stats["peak_inflight"], self._sending)
+        self.inflight_estimate += estimate
+        if self.rpm_limit:
+            self._requests.append(time.monotonic())
+
+    def finish(self, estimate: int):
+        self._sending -= 1
+        self.inflight_estimate -= estimate
+
+    def record(self, tokens: int):
+        if self.tpm_limit:
+            self._usage.append((time.monotonic(), tokens))
+            self.window_tokens += tokens
+
+    def delay(self, estimate: int) -> float:
+        now = time.monotonic()
+        if now < self.cooldown:
+            return self.cooldown - now + random.uniform(0, 1.5)
+        if self.rpm_limit:
+            while self._requests and now - self._requests[0] >= 60:
+                self._requests.popleft()
+            if len(self._requests) >= self.rpm_limit:
+                return max(0.05, 60 - (now - self._requests[0]))
+        if self.tpm_limit:
+            while self._usage and now - self._usage[0][0] >= 60:
+                self.window_tokens -= self._usage.popleft()[1]
+            if self._usage and self.window_tokens + estimate > self.tpm_limit:
+                return 60 - (now - self._usage[0][0])
+            if self.inflight_estimate and self.window_tokens + self.inflight_estimate + estimate > self.tpm_limit:
+                return 1.0
+        return 0.0
+
+    def overload(self, generation: int, delay: float):
+        self.cooldown = max(self.cooldown, time.monotonic() + delay)
+        if generation != self.generation:
+            return  # many peers can fail in the same wave; halve only once
+        self.generation += 1
+        self._successes = 0
+        self.limit = max(1, self.limit // 2)
+        self.stats.update(current_limit=self.limit, backoffs=self.generation)
+
+    def success(self, generation: int):
+        if generation != self.generation or self.limit == self.ceiling:
+            return
+        self._successes += 1
+        if self._successes >= self.limit:
+            # Recover by a quarter after each clean window of completions.
+            self._successes = 0
+            self.limit = min(self.ceiling, self.limit + (self.limit + 3) // 4)
+            self.stats["current_limit"] = self.limit
+
+
 @dataclass
 class RunBudget:
     """One ledger for all models on the matrix event loop, including failed attempts."""
@@ -80,6 +163,7 @@ class RunBudget:
     tokens: int = 0
     cost_usd: float = 0
     stopped: str = ""
+    gateway: RequestWindow | None = None
 
     def __post_init__(self):
         tokens, cost = _count(self.max_tokens), _nonnegative(self.max_cost_usd)
@@ -300,29 +384,25 @@ class ChatClient:
     ):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
-        self.tpm_limit, self.rpm_limit, inflight, retries = map(_count, (tpm_limit, rpm_limit, max_inflight, max_retries))
-        if None in (self.tpm_limit, self.rpm_limit, inflight, retries):
-            raise ValueError("TPM, RPM, concurrency and retry limits must be finite non-negative integers")
-        self.max_retries = max(1, retries)
+        self.pacing = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm_limit, tpm_limit=tpm_limit)
+        if type(max_retries) is not int or max_retries < 1:
+            raise ValueError("max_retries must be a positive integer")
+        self.max_retries = max_retries
         self.budget = budget or RunBudget(max_cost_usd=max_run_cost_usd)
+        self.gateway = self.budget.gateway or RequestWindow(max_inflight=max_inflight)
         self.request_timeout = _nonnegative(request_timeout)
         if not self.request_timeout:
             raise ValueError("Request timeout must be finite and positive")
-        self._sem = asyncio.Semaphore(max(1, inflight))
-        self._window: deque[tuple[float, int]] = deque()
-        self._rpm_window: deque[float] = deque()
-        self._win_tok = 0
-        self._inflight_est = 0
-        self._cooldown = 0.0
         self._drop_reasoning = False
         self._drop_effort = False
         self._use_mct = False
         self._drop_stream_options = False
-        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0, **usage_counts({})}
+        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
+                      "concurrency": self.pacing.stats, **usage_counts({})}
         self._client = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
-            limits=httpx.Limits(max_connections=512, max_keepalive_connections=512, keepalive_expiry=30.0),
+            limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight, keepalive_expiry=30.0),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"},
         )
 
@@ -356,34 +436,12 @@ class ChatClient:
             changed = True
         return changed
 
-    def _delay(self, est: int) -> float:
-        now = time.monotonic()
-        if now < self._cooldown:
-            # Stagger concurrent callers so 64-128 actors do not wake in a thundering herd.
-            return (self._cooldown - now) + random.uniform(0, 1.5)
-        if self.rpm_limit:
-            while self._rpm_window and now - self._rpm_window[0] >= 60.0:
-                self._rpm_window.popleft()
-            if len(self._rpm_window) >= self.rpm_limit:
-                return max(0.05, 60.0 - (now - self._rpm_window[0]))
-        if self.tpm_limit:
-            while self._window and now - self._window[0][0] >= 60.0:
-                _, old = self._window.popleft()
-                self._win_tok -= old
-            # Only poll when an outstanding response could free enough capacity.
-            if self._window and self._win_tok + est > self.tpm_limit:
-                return 60.0 - (now - self._window[0][0])
-            if self._inflight_est and self._win_tok + self._inflight_est + est > self.tpm_limit:
-                return 1.0
-        return 0.0
-
     async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool = False) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
-        self._inflight_est += est
+        self.pacing.start(est)
+        self.gateway.start(est)
         self.stats["requests"] += 1
         if attempt > 1:
             self.stats["retries"] += 1
-        if self.rpm_limit:
-            self._rpm_window.append(time.monotonic())
         try:
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
@@ -401,25 +459,24 @@ class ChatClient:
                 resp = await self._client.post(url, content=raw)
                 return resp.status_code, resp.headers, None, resp.content
         finally:
-            self._inflight_est -= est
+            self.gateway.finish(est)
+            self.pacing.finish(est)
 
     def _record(self, usage: dict, est: int):
         counts = usage_counts(usage)
         for key, value in counts.items():
             self.stats[key] += value
+        # Missing usage still consumes pacing capacity, never reported usage.
+        self.pacing.record(counts["tokens"] or est)
+        self.gateway.record(counts["tokens"] or est)
         self.budget.record(usage, counts)
-        if self.tpm_limit:
-            # Missing usage still consumes pacing capacity, never reported usage.
-            tokens = counts["tokens"] or est
-            self._window.append((time.monotonic(), tokens))
-            self._win_tok += tokens
 
     def _note_headers(self, headers: httpx.Headers):
         rem = _nonnegative(headers.get("x-ratelimit-remaining-tokens"))
         lim = _nonnegative(headers.get("x-ratelimit-limit-tokens"))
-        if lim and rem is not None and rem < max(lim * 0.2, self._inflight_est * 1.2):
+        if lim and rem is not None and rem < max(lim * 0.2, self.pacing.inflight_estimate * 1.2):
             reset = _parse_reset(headers.get("x-ratelimit-reset-tokens")) or 2.0
-            self._cooldown = max(self._cooldown, time.monotonic() + min(4.0, max(0.4, reset * 0.15)))
+            self.pacing.cooldown = max(self.pacing.cooldown, time.monotonic() + min(4.0, max(0.4, reset * 0.15)))
 
     async def chat_completion(self, request_body: dict[str, Any]) -> dict[str, Any]:
         self.budget.check()
@@ -429,19 +486,27 @@ class ChatClient:
             retry_after = None
             status = None
             try:
-                async with self._sem:
-                    # Peers can learn a parameter change during any queue or backoff.
-                    while True:
-                        self.budget.check()
-                        body = self._adapt(request_body)
-                        if body != adapted:
-                            adapted = body
-                            raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-                            est = len(raw) // 4 + 2000
-                        if not (delay := self._delay(est)):
-                            break
+                while True:
+                    self.budget.check()
+                    body = self._adapt(request_body)
+                    if body != adapted:
+                        adapted = body
+                        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+                        est = len(raw) // 4 + 2000
+                    # Sleeping callers hold neither model nor gateway slots.
+                    delay = max(self.pacing.delay(est), self.gateway.delay(est))
+                    if delay:
                         await self.budget._wait(delay)
-                    status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
+                        continue
+                    async with self.pacing as generation, self.gateway as shared_generation:
+                        self.budget.check()
+                        # Recheck after queuing: another actor may have changed the wire
+                        # format, consumed the last RPM slot, or reduced the model window.
+                        if (generation != self.pacing.generation or self._adapt(request_body) != adapted
+                                or self.pacing.delay(est) or self.gateway.delay(est)):
+                            continue
+                        status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
+                    break
                 self._note_headers(headers)
                 retry_after = _retry_after(headers)
                 streamed = data is not None
@@ -480,6 +545,8 @@ class ChatClient:
                             ):
                                 raise _IncompleteStream("Incomplete streamed tool call")
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
+                            self.pacing.success(generation)
+                            self.gateway.success(shared_generation)
                             return data
                         detail, status = "Empty assistant message", None
                     else:
@@ -519,7 +586,10 @@ class ChatClient:
             if status == 429:
                 self.stats["rate_limits"] += 1
             if shared_cooldown:
-                self._cooldown = max(self._cooldown, time.monotonic() + delay)
+                if headers.get("x-ratelimit-scope", "").lower() == "global":
+                    self.gateway.overload(shared_generation, delay)
+                else:
+                    self.pacing.overload(generation, delay)
             if attempt == self.max_retries:
                 raise RuntimeError(f"Request failed after {attempt} attempts ({status}): {detail[:400]}")
             if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
