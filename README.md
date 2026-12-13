@@ -4,16 +4,15 @@ How do agent swarms organize when no one assigns roles or chooses a leader? Swar
 
 ## Settings
 
-**Use 16 and 64 agents for the main comparison.** Add a solo baseline on every task and reserve 128 agents for two follow-up tests. This is the `focused` suite in [config.json](config.json). `N` counts agents working on one problem in one independent run.
+**Use 16, 64 and 128 agents (`{16, 64, 128}`).** Run 16 and 64 agents across all ten tasks and reserve 128 agents for two anchor tasks (`navier-stokes-3d-possible` and `open-circle-packing`). This is the `focused` suite in [config.json](config.json). `N` counts agents working on one problem in one independent run.
 
 | N | Tasks per model | What the comparison tells us | Max agent-turns |
 | ---: | ---: | --- | ---: |
-| 1 | 10 | What can one agent produce without peers? | 400 |
-| 16 | 10 | Do agents divide the work, exchange ideas or check one another's results? | 6,400 |
-| 64 | 10 | Which patterns persist when the same task has four times as many agents? | 25,600 |
-| 128 | 2 | Does communication change again on Navier–Stokes? Does the best feasible circle packing improve? | 10,240 |
+| 16 | 10 | Small-swarm baseline (below inbox pagination limits): do agents divide work, exchange ideas or check results? | 6,400 |
+| 64 | 10 | Mid-large swarm phase transition: which organizational structures emerge or persist at 4× scale? | 25,600 |
+| 128 | 2 | Large-swarm stress regime: does coordination bifurcate, polarize or degrade on Navier–Stokes and circle packing? | 10,240 |
 
-One pass per model allows **32,400 agent-turns** for the ten-task comparison, or **42,640** with the two 128-agent runs. Testing all four sizes on every task would allow 83,600. These are turn ceilings, not token or cost estimates. The budget is fixed **per agent**, not per swarm.
+One pass per model allows **32,000 agent-turns** for the ten-task comparison at 16 and 64, or **42,240** with the two 128-agent runs (22 cells per pass; 66 runs at `--repeats 3`). Testing all three sizes on every task (`--suite main`) allows 83,200. These are turn ceilings, not token or cost estimates. The budget is fixed **per agent**, not per swarm.
 
 For model-family comparisons, match tasks, sizes and settings across generations. Aim for three independent runs per model, task and size at 16 and 64 before adding more sizes. Use 32 only to investigate a change between 16 and 64; two endpoints alone cannot locate a threshold.
 
@@ -29,10 +28,10 @@ For model-family comparisons, match tasks, sizes and settings across generations
 python3.12 -m pip install -e .
 docker build -t swarmorg-sci:latest .
 
-# Core: 30 cells, 90 runs for three independent repetitions.
-python3.12 -m swarmorg.run --suite focused --models deepseek --populations 1 16 64 --repeats 3 --out ../swarmorg-v4
+# Core: 20 cells (N = 16, 64 across all 10 tasks), 60 runs for three independent repetitions.
+python3.12 -m swarmorg.run --suite focused --models deepseek --populations 16 64 --repeats 3 --out ../swarmorg-v4
 
-# Optional: only Navier–Stokes and circle packing at N = 128.
+# Stress scale: Navier–Stokes and circle packing at N = 128 (2 cells, 6 runs at --repeats 3).
 python3.12 -m swarmorg.run --suite focused --models deepseek --populations 128 --repeats 3 --out ../swarmorg-v4
 ```
 

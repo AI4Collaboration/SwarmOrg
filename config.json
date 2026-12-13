@@ -2,7 +2,7 @@
   "api_base": "https://openrouter.ai/api/v1",
   "populations": [16, 64, 128],
   "focused": {
-    "populations": [1, 16, 64],
+    "populations": [16, 64],
     "stress_population": 128,
     "stress_tasks": ["navier-stokes-3d-possible", "open-circle-packing"]
   },

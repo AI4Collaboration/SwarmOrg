@@ -59,7 +59,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def test_focused_and_filtered_plans(self):
         focused = self.plan("focused")
         full = self.plan("all")
-        self.assertEqual(len(focused), 32)
+        self.assertEqual(len(focused), 22)
+        self.assertEqual({r["population"] for r in focused}, {16, 64, 128})
         self.assertEqual({r["task"] for r in focused if r["population"] == 128},
                          {"navier-stokes-3d-possible", "open-circle-packing"})
         self.assertLess({r["cohort_id"] for r in focused}, {r["cohort_id"] for r in full})
@@ -72,7 +73,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.plan("main", [64])
         self.cfg["max_output_tokens"] //= 2
-        self.assertNotEqual(self.plan("focused", [1])[0]["cohort_id"], focused[0]["cohort_id"])
+        self.assertNotEqual(self.plan("focused", [16])[0]["cohort_id"], focused[0]["cohort_id"])
 
     def test_invalid_limits_and_stale_plans_are_rejected_before_execution(self):
         for key, value in (("command_timeout_seconds", float("nan")), ("max_run_tokens", .9),
