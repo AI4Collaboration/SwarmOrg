@@ -485,6 +485,55 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["served_models"], {"gateway/served-v1": 2})
         self.sandbox.exec_command.assert_not_awaited()  # Truncated tool calls are never executed.
 
+    async def test_whole_n128_rejected_is_not_sealed_and_only_explicit_resume_retries(self):
+        rows = self.plan([128], tasks=["open-collatz"])
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        reject = httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})
+        with patch.object(httpx.AsyncClient, "send", return_value=reject) as send:
+            index = await execute_matrix(**args)
+        self.assertEqual(send.await_count, 128)
+        self.assertEqual(index["completed"], 0)
+        job, = index["runs"]
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(job["summary"]["reason"], "all_participants_limited")
+        self.assertEqual(Counter(job["summary"]["finished"].values()), {"context_limit": 128})
+        src = Path(job["path"])
+        original = (src / "summary.json").read_bytes()
+        self.assertTrue((src / JOURNAL).is_file())
+        self.assertFalse(list(self.root.rglob("*.archive.json")))
+        self.assertEqual(next(_preflight(rows, self.cfg, self.root))[0], "pending")
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            resumed = await execute_matrix(**args)
+            self.assertTrue(resumed["runs"][0]["path"].endswith("-attempt-02.tar.gz"))
+            self.assertEqual((await execute_matrix(**args))["runs"][0]["status"], "skipped_archived")
+        self.assertEqual(post.await_count, 128)
+        self.assertEqual((src / "summary.json").read_bytes(), original)
+
+    async def test_all_truncated_or_filtered_outputs_are_not_successes(self):
+        chat = AsyncMock(side_effect=[answer(command="incomplete", reason="length"),
+                                     answer(reason="content_filter")])
+        summary = await self.run_one(chat)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["reason"], "all_participants_limited")
+        self.sandbox.exec_command.assert_not_awaited()
+
+    def test_legacy_false_completion_never_reused_or_silently_replayed(self):
+        row = self.plan(tasks=["open-collatz"])[0]
+        src = self.root / "mock/n16" / row["cohort_id"]
+        src.mkdir(parents=True)
+        (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL, "matrix_sha256": _matrix_digest(self.cfg)}))
+        (src / "summary.json").write_text(json.dumps({
+            "complete": True, "reason": "all_finished", "finished": {"a": "length", "b": "context_limit"},
+        }))
+        with self.assertRaisesRegex(ValueError, "All participants were limited"):
+            list(_preflight([row], self.cfg, self.root))
+        manifest = archive_cohort(src, src.parent)
+        self.assertFalse(manifest.pop("cohort_complete"))
+        sidecar = src.with_name(src.name + ".archive.json")
+        sidecar.write_text(json.dumps(manifest))  # pre-fix v5 manifest
+        with self.assertRaisesRegex(ValueError, "no completed cohort"):
+            list(_preflight([row], self.cfg, self.root))
+
     async def test_unpaired_archive_recovery_and_manifest_link_rollback(self):
         rows = self.plan(tasks=["open-circle-packing"])
         src = self.root / "direct_src"

@@ -14,7 +14,7 @@ import tarfile
 from typing import Any
 
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, score_progress
+from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
 AUDIT_RE = re.compile(r"(?:audit|check|verif|test|crosscheck|correct|confirm|review|validate|referee|falsif|critique|bug|errata|retract|supersed)", re.I)
@@ -725,6 +725,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
                     progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
     if not reg or not summ or final is None:
         raise ValueError(f"Incomplete cohort evidence: {path}")
+    if reg.get("schema") == PROTOCOL:
+        summ = checked_outcome(summ)
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
     aset, seeds = set(actors), set(reg.get("initial_project_sha256", {}))
     sends, bc, dm, ch, ch_names = Counter(), 0, 0, 0, []
@@ -818,16 +820,28 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     }
 
 
-def verified_archive_digest(archive: Path) -> str:
+def verified_archive_digest(archive: Path, *, require_complete: bool = False) -> str:
     """Bind scores and resumptions to the bytes named by the seal, not just the filename."""
     manifest = archive.with_name(archive.name.removesuffix(".tar.gz") + ".archive.json")
     meta = json.loads(manifest.read_bytes())
-    if meta.get("archive") == archive.name and meta.get("archive_bytes") == archive.stat().st_size:
-        with archive.open("rb") as fh:
-            digest = hashlib.file_digest(fh, "sha256").hexdigest()
-        if meta.get("archive_sha256") == digest:
-            return digest
-    raise ValueError(f"Archive checksum mismatch: {archive}")
+    if meta.get("archive") != archive.name or meta.get("archive_bytes") != archive.stat().st_size:
+        raise ValueError(f"Archive checksum mismatch: {archive}")
+    with archive.open("rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    if meta.get("archive_sha256") != digest:
+        raise ValueError(f"Archive checksum mismatch: {archive}")
+    if require_complete:
+        complete = meta.get("cohort_complete")
+        if complete is None:
+            # Before the completion flag was sealed, all-limited cohorts could look successful.
+            with tarfile.open(archive, "r|gz") as tf:
+                for member in tf:
+                    if member.isfile() and member.name.lstrip("./") == "summary.json":
+                        complete = checked_outcome(json.load(tf.extractfile(member))).get("complete")
+                        break
+        if complete is not True:
+            raise ValueError(f"Archive has no completed cohort: {archive}; preserve it and use a fresh --out")
+    return digest
 
 
 def main() -> None:
@@ -867,7 +881,7 @@ def main() -> None:
                 progress["at_tokens"] = at_tokens(progress, args.at_tokens)
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
-    extra = " Best | Pending |" if args.score else ""
+    extra = " Complete | Best | Pending |" if args.score else ""
     if args.at_tokens is not None:
         extra += f" At {args.at_tokens} tokens |"
     print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |" + extra)
@@ -877,7 +891,7 @@ def main() -> None:
         if args.score:
             p = r.get("progress", {})
             value = p["best"]["value"] if p.get("best") else ("—" if p else "legacy")
-            values = f" {value} | {p.get('counts', {}).get('pending', 0)} |"
+            values = f" {r['complete']} | {value} | {p.get('counts', {}).get('pending', 0)} |"
             if args.at_tokens is not None:
                 cp = p.get("at_tokens", {"status": "legacy"})
                 values += f" {cp['best']['value'] if cp['status'] == 'scored' else cp['status']} |"

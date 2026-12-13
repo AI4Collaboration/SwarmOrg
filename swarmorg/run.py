@@ -26,7 +26,7 @@ from swarmorg.client import (
 )
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog
+from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, checked_outcome
 from swarmorg.sandbox import SwarmOrgSandbox
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
@@ -288,6 +288,9 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
         manifest["matrix_sha256"] = registration.get("matrix_sha256")
         if image_id := (registration.get("sandbox") or {}).get("image_id"):
             manifest["sandbox_image_id"] = image_id
+        if manifest["protocol"] == PROTOCOL and "summary.json" in inv:
+            summary = checked_outcome(json.loads((src / "summary.json").read_bytes()))
+            manifest["cohort_complete"] = summary.get("complete") is True
     # Write both files before publishing either, and roll back the archive link
     # if publishing the manifest fails (e.g. ENOSPC).
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.archive.", suffix=".tmp", delete=False) as f:
@@ -554,13 +557,13 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             reason = "export_error"
         elif any(v == "cancelled" for v in finished.values()):
             reason = "incomplete_response"
-    summary = {
+    summary = checked_outcome({
         "complete": not errors and reason == "all_finished" and len(finished) == population,
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
         "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
-    }
+    })
     _write_json(out_dir / "summary.json", summary)
     if reason == "cancelled":
         raise asyncio.CancelledError
@@ -653,12 +656,17 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
-            verified_archive_digest(arc)
+            verified_archive_digest(arc, require_complete=True)
             return "skipped_archived", arc
     for name in sorted(names):
         for folder in folders:
             summary = folder / name / "summary.json"
-            if summary.is_file() and json.loads(summary.read_bytes()).get("complete") is True:
+            if not summary.is_file():
+                continue
+            outcome = json.loads(summary.read_bytes())
+            if outcome.get("complete") is True:
+                if not checked_outcome(outcome)["complete"]:
+                    raise ValueError(f"All participants were limited in {summary}; preserve it and use a fresh --out")
                 if not (summary.parent / "registration.json").is_file():
                     raise ValueError(f"Missing registration for completed attempt: {summary.parent}")
                 return "complete", summary.parent

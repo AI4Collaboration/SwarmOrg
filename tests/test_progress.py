@@ -191,6 +191,19 @@ class ProgressTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))
 
+    def test_analyzer_corrects_old_all_limited_flag_without_mutating_evidence(self):
+        src = self.cohort("open-collatz", [])
+        path = src / "summary.json"
+        summary = json.loads(path.read_bytes())
+        summary.update(reason="all_finished", finished={"A": "context_limit", "B": "length"})
+        path.write_text(json.dumps(summary))
+        archive = self.seal(src)
+        original = archive.read_bytes()
+        row = analyze_cohort(archive, include_scores=True)
+        self.assertFalse(row["complete"])
+        self.assertEqual(row["reason"], "all_participants_limited")
+        self.assertEqual(archive.read_bytes(), original)
+
     def test_no_project_fallback_or_fabricated_historical_timeline(self):
         task = "open-erdos-autocorrelation"
         data = _tar_files({"project/candidate.json": '{"weights":[1,1,1,1]}'})

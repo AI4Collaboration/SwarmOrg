@@ -15,6 +15,16 @@ PROTOCOL = "swarmorg-v5"
 JOURNAL = "progress.jsonl"
 
 
+def checked_outcome(summary: dict) -> dict:
+    """Apply the same completion rule at collection, resume and offline replay."""
+    stops = summary.get("finished")
+    if (summary.get("complete") is True and stops
+            and all(s in ("length", "context_limit", "content_filter") for s in stops.values())):
+        # Older v5 runners reported these as all_finished, even with zero responses.
+        return {**summary, "complete": False, "reason": "all_participants_limited"}
+    return summary
+
+
 class ProgressLog:
     """One writer on the cohort event loop. No grading or feedback during collection."""
 
