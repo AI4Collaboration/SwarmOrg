@@ -75,6 +75,8 @@ Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before exe
 - `--rpm-limit` and `--max-inflight` apply **per model**. Use `--config` for JSON overrides such as `{"scheduler":{"cohort_concurrency":1,"max_concurrent_agents":128}}`. The global limit must fit the largest requested swarm. For shared gateway quotas, run one model at a time.
 - `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across all models in one invocation. Caps default to zero (off); in-flight requests can exceed a cap. Only set a USD cap if the gateway reports `usage.cost`.
 
+**Retries.** `max_retries` allows 8 HTTP attempts in total per turn, including the first send. Transient network errors, overloads, rate limits and unfinished streams back off with jitter, respecting `Retry-After`. A retry can incur gateway charges. Only complete replies reach the tools. Invalid credentials, explicit quota/billing denials and spend stops halt new requests across models. `max_attempts` allows up to 3 sandbox starts **before registration**. A registered rollout is never automatically rerun; after an interruption, resume explicitly to retry incomplete cells in fresh directories.
+
 ## Return results
 
 Use a fresh `--out` for the study. Resume with the same gateway, deployment mapping and settings. The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint blocks reuse. Completed archives are checksum-verified and skipped. An incomplete attempt stays in place; a retry uses a new attempt name.

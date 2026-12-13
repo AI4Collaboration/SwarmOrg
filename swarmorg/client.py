@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 import json
 import math
 import random
@@ -13,7 +14,7 @@ import httpx
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
-_RESET_RE = re.compile(r"(?:(\d+)m)?(\d+(?:\.\d+)?)s")
+_RESET_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?")
 
 
 class FatalProviderError(RuntimeError):
@@ -26,6 +27,10 @@ class ContextLengthError(RuntimeError):
 
 class RequestRejected(RuntimeError):
     """A request that cannot be retried unchanged."""
+
+
+class _IncompleteStream(Exception):
+    """Transport ended before a complete response was available to the runner."""
 
 
 def _nonnegative(value: Any) -> float | None:
@@ -118,12 +123,50 @@ class RunBudget:
 
 
 def _parse_reset(val: str | None) -> float | None:
-    if not val:
+    if not val or not val.strip():
         return None
     val = val.strip()
     if m := _RESET_RE.fullmatch(val):
-        return _nonnegative(float(m.group(1) or 0) * 60.0 + float(m.group(2)))
+        return _nonnegative(sum(float(part or 0) * unit for part, unit in zip(m.groups(), (3600, 60, 1, .001))))
     return _nonnegative(val)
+
+
+def _retry_after(headers: httpx.Headers) -> float | None:
+    value = headers.get("retry-after")
+    if value:
+        seconds = _parse_reset(value)
+        if seconds is not None:
+            return seconds
+        try:
+            target = parsedate_to_datetime(value)
+            if target.tzinfo is not None:
+                return max(0.0, target.timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
+    milliseconds = _nonnegative(headers.get("retry-after-ms"))
+    return milliseconds / 1000 if milliseconds is not None else None
+
+
+def _error_status(status: int, error: Any) -> int:
+    """Some compatible gateways carry provider errors inside an HTTP 200 stream."""
+    info = error if isinstance(error, dict) else {}
+    tags = {str(info.get(k, "")).lower() for k in ("code", "type", "status")}
+    if tags & {"insufficient_quota", "insufficient_credits", "billing_hard_limit_reached"}:
+        return 402
+    if status != 200:
+        return status
+    if tags & {"invalid_api_key", "authentication_error", "unauthenticated"}:
+        return 401
+    if code := _count(info.get("code")):
+        if 400 <= code < 600:
+            return code
+    if tags & {"rate_limit_error", "rate_limit_exceeded", "resource_exhausted"}:
+        return 429
+    if tags & {"overloaded_error", "server_error", "unavailable", "service_unavailable"}:
+        return 503
+    if "at capacity" in str(error).lower():
+        return 503
+    return status
 
 
 async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
@@ -163,6 +206,8 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             continue
         c0 = choices[0]
+        if c0.get("error"):
+            error = c0["error"]
         if c0.get("finish_reason"):
             finish = c0["finish_reason"]
         delta = c0.get("delta")
@@ -273,7 +318,7 @@ class ChatClient:
         self._drop_effort = False
         self._use_mct = False
         self._drop_stream_options = False
-        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, **usage_counts({})}
+        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0, **usage_counts({})}
         self._client = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
@@ -346,7 +391,12 @@ class ChatClient:
                     async with self._client.stream("POST", url, content=raw) as resp:
                         ct = (resp.headers.get("content-type") or "").lower()
                         if resp.status_code == 200 and "text/event-stream" in ct:
-                            return 200, resp.headers, await _parse_sse(resp), b""
+                            try:
+                                return 200, resp.headers, await _parse_sse(resp), b""
+                            except (httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError):
+                                # As with unreadable JSON, do not retry unknown spend under a hard cap.
+                                self._record({}, est)
+                                raise
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw)
                 return resp.status_code, resp.headers, None, resp.content
@@ -393,7 +443,7 @@ class ChatClient:
                         await self.budget._wait(delay)
                     status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
                 self._note_headers(headers)
-                retry_after = _parse_reset(headers.get("retry-after"))
+                retry_after = _retry_after(headers)
                 streamed = data is not None
                 if data is None:
                     try:
@@ -405,40 +455,44 @@ class ChatClient:
                         data = None
                 usage = data.get("usage") if isinstance(data, dict) else None
                 error = data.get("error") if isinstance(data, dict) else None
+                choices = data.get("choices") if isinstance(data, dict) else None
+                choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                error = error or choice.get("error")
                 if usage or (status == 200 and not error):
                     self._record(usage or {}, est)
                 if status == 200:
                     if not isinstance(data, dict):
                         raise RequestRejected("Expected a chat completion object")
-                    if not error:
-                        choices = data.get("choices")
-                        if isinstance(choices, list) and choices and isinstance(choices[0], dict) and isinstance(choices[0].get("message"), dict):
-                            msg = choices[0]["message"]
-                            # A proxy may close a stream cleanly in the middle of an answer.
-                            # Account for reported usage above, but never dispatch partial calls.
-                            if streamed:
-                                finish = choices[0].get("finish_reason")
-                                if not finish:
-                                    raise RequestRejected("Incomplete stream without finish_reason")
-                                calls = msg.get("tool_calls") or []
-                                if finish == "tool_calls" and not calls:
-                                    raise RequestRejected("Stream finished without its tool calls")
-                                if finish not in ("length", "content_filter") and any(
-                                    not c["id"] or not c["function"]["name"] for c in calls
-                                ):
-                                    raise RequestRejected("Incomplete streamed tool call")
-                            if msg.get("tool_calls") or msg.get("content") or msg.get("refusal") or choices[0].get("finish_reason") in ("length", "content_filter"):
-                                return data
-                            detail, status = "Empty assistant message", None
-                        else:
-                            detail, status = "Empty choices/message", None
+                    finish, msg = choice.get("finish_reason"), choice.get("message")
+                    if error:
+                        status, detail = _error_status(status, error), str(error)
+                    elif finish == "error":
+                        status, detail = 502, "Upstream generation failed"
+                    elif isinstance(msg, dict):
+                        calls = msg.get("tool_calls") or []
+                        if streamed:
+                            if not finish:
+                                raise _IncompleteStream("Incomplete stream without finish_reason")
+                            if finish == "tool_calls" and not calls:
+                                raise _IncompleteStream("Stream finished without its tool calls")
+                            if finish not in ("length", "content_filter") and any(
+                                not c["id"] or not c["function"]["name"] for c in calls
+                            ):
+                                raise _IncompleteStream("Incomplete streamed tool call")
+                        if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
+                            return data
+                        detail, status = "Empty assistant message", None
                     else:
-                        code = error.get("code") if isinstance(error, dict) else None
-                        if str(code).isdecimal():
-                            status = int(code)
-                        detail = str(error)
+                        detail, status = "Empty choices/message", None
                 else:
+                    status = _error_status(status, error)
                     detail = raw_resp.decode("utf-8", "replace")
+            except _IncompleteStream as exc:
+                # The actor has not seen this message and no tools in it have been dispatched.
+                self.stats["incomplete_streams"] += 1
+                if attempt == self.max_retries:
+                    raise RequestRejected(str(exc)) from exc
+                detail, status = str(exc), None
             except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 detail = f"{type(exc).__name__}: {exc}"
                 status = None
@@ -453,7 +507,7 @@ class ChatClient:
                 continue
             if status is not None and status not in RETRYABLE:
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
-            shared_cooldown = status in (429, 503)
+            shared_cooldown = status in (429, 503, 529)
             if retry_after is not None:
                 delay = retry_after
             elif shared_cooldown:

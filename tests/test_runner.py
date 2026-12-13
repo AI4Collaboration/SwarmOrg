@@ -294,6 +294,29 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads((src / "summary.json").read_text())["reason"], "cancelled")
         self.assertTrue((src / "transcripts/Research01.json.gz").is_file())
 
+    async def test_automatic_startup_retry_keeps_partial_but_never_replays_registered_work(self):
+        rows = self.plan(tasks=["open-circle-packing"])
+        self.sandbox.start.side_effect = [TimeoutError("transient startup failure"), {}]
+        with patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
+                patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(result["completed"], 1)
+        self.assertEqual(post.await_count, 16)
+        wait.assert_awaited_once()
+        first = self.root / "mock/n16" / rows[0]["cohort_id"]
+        self.assertFalse((first / "registration.json").exists())
+        self.assertIn("transient startup failure", (first / "summary.json").read_text())
+        self.assertTrue(result["runs"][0]["path"].endswith("-attempt-02.tar.gz"))
+
+        self.sandbox.start.side_effect = None
+        with patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
+                patch.object(ChatClient, "chat_completion", side_effect=RuntimeError("transport exhausted")):
+            result = await execute_matrix(rows=self.plan(tasks=["open-collatz"]), cfg=self.cfg,
+                                          api_key="mock", out_root=self.root)
+        self.assertEqual(result["runs"][0]["status"], "incomplete")
+        wait.assert_not_called()
+        self.assertEqual(self.sandbox.start.call_count, 3)
+
     async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
         rows = self.plan(tasks=["open-circle-packing"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:

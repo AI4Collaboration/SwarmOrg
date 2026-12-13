@@ -738,8 +738,9 @@ async def _execute(rows, states, cfg, api_key, out_root):
                 if (budget.stopped or ti == cfg["max_attempts"] or last["reason"] != "runner_exception"
                         or (rdir / "registration.json").exists()):
                     return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-                await asyncio.sleep(min(60.0, 15.0 * ti))
-                if budget.stopped:
+                try:
+                    await budget._wait(min(60.0, 15.0 * ti))
+                except FatalProviderError:
                     return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
                 status, rdir = await asyncio.to_thread(next, _preflight([r], cfg, out_root))
                 if status != "pending":

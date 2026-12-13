@@ -201,7 +201,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             {"delta": {}, "finish_reason": "tool_calls"},
         ):
             with self.subTest(choice=choice):
-                client = self.client()
+                client = self.client(max_retries=1)
                 data = json.dumps({"choices": [choice], "usage": {"total_tokens": 7}})
                 client._client.send = AsyncMock(return_value=httpx.Response(
                     200, headers={"content-type": "text/event-stream"}, content=f"data: {data}\n\n"))
@@ -209,6 +209,51 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                     await client.chat_completion({"stream": True})
                 client._client.send.assert_awaited_once()
                 self.assertEqual(client.budget.tokens, 7)
+
+    async def test_retry_interrupted_sse_counts_both_responses_but_returns_only_the_complete_one(self):
+        client = self.client(max_retries=2)
+        client.budget._wait = AsyncMock()
+        partial = {"choices": [{"delta": {"tool_calls": [
+            {"id": "t1", "function": {"name": "bash", "arguments": "{}"}}
+        ]}}], "usage": {"total_tokens": 12}}
+        client._client.send = AsyncMock(side_effect=[
+            httpx.Response(200, headers={"content-type": "text/event-stream"}, content=f"data: {json.dumps(partial)}\n\n"),
+            answer({"total_tokens": 7}),
+        ])
+        result = await client.chat_completion({"stream": True})
+        self.assertEqual(result["choices"][0]["message"], {"content": "ok"})
+        self.assertEqual(client.stats["incomplete_streams"], 1)
+        self.assertEqual(client.stats["retries"], 1)
+        self.assertEqual(client.budget.tokens, 19)
+
+    async def test_capacity_inside_success_and_retry_after_variants(self):
+        client = self.client(
+            httpx.Response(200, json={"error": {"type": "overloaded_error"}}, headers={"retry-after-ms": "1250"}),
+            httpx.Response(200, json={"error": {"code": "rate_limit_exceeded"}},
+                           headers={"retry-after": "Thu, 01 Jan 1970 00:02:00 GMT"}),
+            answer({"total_tokens": 5}), max_retries=3,
+        )
+        waits = []
+        with patch("swarmorg.client.time") as clock, patch("swarmorg.client.random.uniform", return_value=0):
+            clock.monotonic.return_value = 0
+            clock.time.return_value = 100
+
+            async def advance(delay):
+                waits.append(delay)
+                clock.monotonic.return_value += delay
+                clock.time.return_value += delay
+
+            client.budget._wait = advance
+            await client.chat_completion({})
+        self.assertEqual(waits, [1.25, 18.75])
+        self.assertEqual((client.stats["rate_limits"], client.stats["retries"]), (1, 2))
+
+    async def test_quota_denial_inside_rate_limit_does_not_retry(self):
+        client = self.client(httpx.Response(429, json={"error": {"code": "insufficient_quota"}}))
+        with self.assertRaises(FatalProviderError):
+            await client.chat_completion({})
+        self.assertTrue(client.budget.stopped)
+        client._client.post.assert_awaited_once()
 
     async def test_503_capacity_sets_shared_cooldown_and_rpm_limit_paces(self):
         client = self.client(
