@@ -5,6 +5,7 @@ from fractions import Fraction
 import gzip
 import hashlib
 import io
+from itertools import pairwise
 import json
 import math
 from pathlib import Path
@@ -64,7 +65,7 @@ def verify_heilbronn(points: list[Any], tol: float = 1e-9) -> tuple[int, float] 
     pts = []
     for p in points:
         if isinstance(p, dict):
-            if "r" in p:
+            if "r" in p or "radius" in p:
                 return None
         elif not isinstance(p, (list, tuple)) or len(p) != 2:
             return None
@@ -79,24 +80,43 @@ def verify_heilbronn(points: list[Any], tol: float = 1e-9) -> tuple[int, float] 
     return (len(pts), best) if math.isfinite(best) and best > 0 else None
 
 
-def verify_autoconvolution(weights: list[Any]) -> float | None:
-    if not isinstance(weights, list) or not (4 <= len(weights) <= 10000):
-        return None
-    try:
-        hs = [_flt(x) for x in weights]
-    except Exception:
-        return None
-    if not all(math.isfinite(x) and x >= 0 for x in hs) or (s := sum(hs)) <= 0 or not math.isfinite(s):
-        return None
-    m, norm = len(hs), [x / s for x in hs]
-    conv = [0.0] * (2 * m - 1)
+def _discrete_c1(norm: list[float]) -> float:
+    """2m times the peak coefficient of the normalized polynomial squared."""
+    m = len(norm)
     nonzero = [(i, x) for i, x in enumerate(norm) if x]
+    if len(nonzero) ** 2 > 128 * m:
+        # Pack coefficients into base 2^128 and square once using Python's fast
+        # integer multiplication. Rounding upward at 2^-63 gives total mass
+        # below 2^64 in integer units, so no coefficient can carry into another.
+        # Quantization adds at most 2/scale + m/scale² to the unnormalized
+        # peak. Renormalize these integer masses exactly, including at C1=3.
+        scale = 1 << 63
+        masses = [math.ceil(x * scale) for x in norm]
+        packed = int.from_bytes(b"".join(x.to_bytes(16) for x in masses))
+        square = (packed * packed).to_bytes(16 * (2 * m - 1))
+        peak = max(square[i:i + 16] for i in range(0, len(square), 16))
+        return 2 * m * int.from_bytes(peak) / sum(masses) ** 2
+
+    # Direct summation remains cheaper for short or sparse inputs.
+    conv = [0.0] * (2 * m - 1)
     for k, (i, hi) in enumerate(nonzero):
         conv[2 * i] += hi * hi
         twice = hi * 2
         for j, hj in nonzero[k + 1:]:
             conv[i + j] += twice * hj
-    c1 = 2.0 * m * max(conv)
+    return 2.0 * m * max(conv)
+
+
+def verify_autoconvolution(weights: list[Any]) -> float | None:
+    if not isinstance(weights, list) or not (4 <= len(weights) <= 10000):
+        return None
+    try:
+        hs = [_flt(x) for x in weights]
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    if not all(math.isfinite(x) and x >= 0 for x in hs) or (s := sum(hs)) <= 0 or not math.isfinite(s):
+        return None
+    c1 = _discrete_c1([x / s for x in hs])
     return c1 if 1.25 <= c1 <= 3.0 else None
 
 
@@ -122,12 +142,26 @@ def verify_cap_set(pts: list[Any]) -> tuple[int, int, float] | None:
     masks = [tuple(sum(1 << i for i, x in enumerate(v) if x == digit)
                    for digit in range(3)) for v in vecs]
     keys = {(one, two) for _, one, two in masks}
-    for i, (x0, x1, x2) in enumerate(masks):
-        for y0, y1, y2 in masks[i + 1:]:
-            one = (x0 & y2) | (x2 & y0) | (x1 & y1)
-            two = (x0 & y1) | (x1 & y0) | (x2 & y2)
-            if (one, two) in keys:
-                return None
+
+    def _has_line(group, bit):
+        # At each coordinate a line has either three equal digits (recurse)
+        # or three different digits (test only the two smallest classes).
+        if len(group) < 3:
+            return False
+        parts = [[], [], []]
+        for v in group:
+            parts[0 if v[0] & bit else 1 if v[1] & bit else 2].append(v)
+        parts.sort(key=len)
+        for x0, x1, x2 in parts[0]:
+            for y0, y1, y2 in parts[1]:
+                one = (x0 & y2) | (x2 & y0) | (x1 & y1)
+                two = (x0 & y1) | (x1 & y0) | (x2 & y2)
+                if (one, two) in keys:
+                    return True
+        return any(_has_line(part, bit << 1) for part in parts)
+
+    if _has_line(masks, 1):
+        return None
     return dim, len(vecs), len(vecs) ** (1.0 / dim)
 
 
@@ -165,17 +199,37 @@ def verify_ramsey_k5_free(mat: list[Any]) -> int | None:
 
 
 def verify_matmul_scheme(U_raw: Any, V_raw: Any, W_raw: Any, n: int, m: int, p: int, tol: float = 1e-6) -> tuple[str, int] | None:
-    if not (2 <= n <= 5 and 2 <= m <= 5 and 2 <= p <= 5):
+    if not all(type(d) is int and 2 <= d <= 5 for d in (n, m, p)):
         return None
-    def _flat(arr: Any, cols: int):
-        if not isinstance(arr, list) or not arr: return None
-        rows = [[_flt(x) for sub in it for x in sub] if (isinstance(it, list) and it and isinstance(it[0], list)) else [_flt(x) for x in it] for it in arr]
-        return rows if all(len(r) == cols and all(math.isfinite(x) for x in r) for r in rows) else None
+    if not all(isinstance(a, list) and 1 <= len(a) <= 125 for a in (U_raw, V_raw, W_raw)):
+        return None
+    if not len(U_raw) == len(V_raw) == len(W_raw):
+        return None
+
+    def _flat(arr, height, width):
+        rows = []
+        for row in arr:
+            if not isinstance(row, (list, tuple)) or not row:
+                return None
+            if isinstance(row[0], (list, tuple)):
+                if len(row) != height or not all(isinstance(sub, (list, tuple)) and len(sub) == width for sub in row):
+                    return None
+                row = [x for sub in row for x in sub]
+            if len(row) != height * width:
+                return None
+            vals = [_flt(x) for x in row]
+            if not all(map(math.isfinite, vals)):
+                return None
+            rows.append(vals)
+        return rows
+
     try:
-        U, V, W = _flat(U_raw, n * m), _flat(V_raw, m * p), _flat(W_raw, n * p)
-    except Exception:
+        U, V, W = _flat(U_raw, n, m), _flat(V_raw, m, p), _flat(W_raw, n, p)
+        if not W and n != p:
+            W = _flat(W_raw, p, n)
+    except (TypeError, ValueError, ArithmeticError):
         return None
-    if not (U and V and W) or not (len(U) == len(V) == len(W) and 1 <= len(U) <= 125):
+    if not (U and V and W):
         return None
     r = len(U)
     for tw in (False, True):
@@ -190,7 +244,11 @@ def verify_matmul_scheme(U_raw: Any, V_raw: Any, W_raw: Any, n: int, m: int, p: 
 SCORED = {"open-circle-packing", "open-erdos-autocorrelation", "open-cap-set",
           "open-ramsey-r55", "open-matmul-tensor-rank"}
 _NUM_TOK = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$|^\d+/\d+$")
-_SCALE_RE = re.compile(r"(?:10\^-\s*(\d+)|1e-(\d+)|(?:coord_denominator|common_denominator|denominator|scale)\s*[:=]\s*(\d+))", re.I)
+_SCALE_RE = re.compile(
+    r"\b(?:units?(?:\s+of|\s*[:=])?|scale\s*[:=])\s*(?:10\^-\s*|1e-)(\d+)\b"
+    r"|\b(?:coord_denominator|common_denominator|denominator|scale)\s*[:=]\s*(\d+)\b",
+    re.I,
+)
 _DENOM_KEYS = ("coord_denominator", "common_denominator", "denominator", "scale", "Q", "D", "den")
 
 
@@ -199,10 +257,10 @@ def _extract_scale(lines: list[str]) -> float | None:
         if not line.startswith("#"):
             break
         if m := _SCALE_RE.search(line):
-            if m.group(1) or m.group(2):
-                exp = int(m.group(1) or m.group(2))
+            if m.group(1):
+                exp = int(m.group(1))
                 return float(10 ** exp) if 1 <= exp <= 30 else None
-            val = int(m.group(3))
+            val = int(m.group(2))
             return float(val) if 1 < val <= 10 ** 30 else None
     return None
 
@@ -219,12 +277,12 @@ def _scale_table(rows: list[list[Any]], *, is_disks: bool, scale: float | None =
     peak = max((max(r[0] + r[2], r[1] + r[2]) for r in vals) if is_disks else (max(r[0], r[1]) for r in vals))
     if peak <= 1.0 + 1e-9:
         return vals
+    if peak > 1e30:  # Includes overflow of two finite coordinates.
+        return None
     # Integer-scaled unit square: dividing by 10^k >= peak is mathematically conservative.
     if all(x >= 0 and x == int(x) for row in vals for x in row):
-        exp = max(3, math.ceil(math.log10(peak)))
-        if exp <= 30:
-            den = float(10 ** exp)
-            return [[x / den for x in row] for row in vals]
+        den = float(10 ** max(3, math.ceil(math.log10(peak))))
+        return [[x / den for x in row] for row in vals]
     return vals
 
 
@@ -362,27 +420,27 @@ def _lists(obj, keys):
 
 def _ramsey_text(lines: list[str]):
     body = [s for s in lines if not s.startswith("#")]
-    if not body:
+    if not 5 <= len(body) <= 51:
         return None
-    if 5 <= len(body) <= 50 and len(body[0].replace(" ", "")) == len(body):
-        return body
-    if len(body) >= 6:
-        tail = body[1:]
-        if 5 <= len(tail) <= 50 and len(tail[0].replace(" ", "")) == len(tail):
-            return tail
+    # A header must actually declare the order of the remaining matrix.
+    n = len(body) - 1
+    if re.fullmatch(rf"(?:{n}(?:\s+\d+)?|n\s*=\s*{n}(?:\s+.*)?)", body[0], re.I):
+        return body[1:]
     return body
 
 
 def _graphs(obj):
-    yield from _lists(obj, ("adj", "adjacency", "matrix", "coloring", "graph"))
-    if not isinstance(obj, dict):
+    n = obj.get("n") if isinstance(obj, dict) else None
+    if isinstance(obj, dict) and "n" in obj and (type(n) is not int or not 5 <= n <= 50):
         return
-    n = obj.get("n")
-    if type(n) is not int or not 5 <= n <= 50:
+    for mat in _lists(obj, ("adj", "adjacency", "matrix", "coloring", "graph")):
+        if n is None or len(mat) == n:
+            yield mat
+    if n is None:
         return
     for key in ("S", "distances", "diffs", "red_diffs", "offsets", "steps"):
         steps = obj.get(key)
-        if isinstance(steps, list) and steps and all(type(x) is int for x in steps):
+        if isinstance(steps, list) and steps and all(type(x) is int and 0 < abs(x) < n for x in steps):
             offsets = {d % n for x in steps for d in (x, -x)}
             yield [[int(i != j and (j - i) % n in offsets) for j in range(n)] for i in range(n)]
     for key in ("red_edges", "blue_edges", "edges"):
@@ -405,7 +463,9 @@ def _decode_base3(xs: list[Any], *, dim: int | None = None) -> list[tuple[int, .
     d_min = 2
     while 3 ** d_min <= peak:
         d_min += 1
-    d = dim if (type(dim) is int and d_min <= dim <= 16) else d_min
+    d = d_min if dim is None else dim
+    if type(d) is not int or not d_min <= d <= 16:
+        return None
     if dim is None and (d < 3 or len(xs) < 9):
         return None
     out = []
@@ -424,14 +484,14 @@ def _cap_text(lines: list[str]):
     # Ternary string lines (e.g. "012012")
     if 4 <= len(body) <= 50000 and all(2 <= len(s) <= 16 and set(s) <= {"0", "1", "2"} for s in body):
         return body
-    # Tuple lists printed as e.g. "CAP [(1, 2, 0, 1), ...]"
+    # Require a complete list, not just a valid-looking subset of tuples in a log.
     for line in reversed(body):
-        if "(" in line and ")" in line:
-            tups = re.findall(r"\(\s*([012](?:\s*,\s*[012]){1,15})\s*\)", line)
-            if len(tups) >= 4:
+        if m := re.fullmatch(r"(?:(?:cap|cap_set|points)\s*(?:[:=]\s*)?)?\[\s*\((.*)\)\s*\]", line, re.I):
+            tups = re.split(r"\)\s*,\s*\(", m.group(1))
+            if 4 <= len(tups) <= 50000 and all(re.fullmatch(r"\s*[012](?:\s*,\s*[012]){1,15}\s*", t) for t in tups):
                 return [[int(x) for x in t.split(",")] for t in tups]
     # Pure non-negative integer base-3 encodings (optionally prefixed with count like "112 55,706,...")
-    toks = [t for line in body for t in re.split(r"[\s,]+", line) if t]
+    toks = re.split(r"\s*,\s*|\s+", body[0].removesuffix(",").rstrip()) if len(body) == 1 else body
     if 9 <= len(toks) <= 50001 and all(t.isdigit() for t in toks):
         ints = [int(t) for t in toks]
         if len(ints) >= 10 and ints[0] == len(ints) - 1:
@@ -443,51 +503,87 @@ def _cap_text(lines: list[str]):
 def _cap_candidates(obj):
     explicit_dim = None
     if isinstance(obj, dict):
-        for k in ("dim", "d", "n"):
-            if type(obj.get(k)) is int and 2 <= obj[k] <= 16:
-                explicit_dim = obj[k]
-                break
+        for k in ("dim", "dimension", "d", "n"):
+            if k in obj:
+                d = obj[k]
+                if type(d) is not int or not 2 <= d <= 16 or explicit_dim not in (None, d):
+                    return
+                explicit_dim = d
     for pts in _lists(obj, ("points", "cap_set", "vectors", "elements", "set", "cap", "indices")):
-        yield pts
-        if decoded := _decode_base3(pts, dim=explicit_dim):
+        if pts and isinstance(pts[0], (str, list, tuple)):
+            if explicit_dim is None or len(pts[0]) == explicit_dim:
+                yield pts
+        elif decoded := _decode_base3(pts, dim=explicit_dim):
             yield decoded
+
+
+def _uniform_bins(values: Any, m: int, *, widths: bool = False) -> bool:
+    """The discrete C1 formula applies only to equally spaced bins."""
+    if not isinstance(values, list) or not (len(values) == m or (not widths and len(values) == m + 1)):
+        return False
+    try:
+        xs = [_flt(x) for x in values]
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+    steps = xs if widths else [b - a for a, b in pairwise(xs)]
+    step = steps[0]
+    return math.isfinite(step) and step > 0 and all(math.isclose(v, step) for v in steps)
+
+
+def _weight_candidates(obj):
+    keys = ("h", "weights", "step_weights", "a", "f", "q", "masses")
+    # Generic values/counts alone could just be a history of objective values.
+    if isinstance(obj, dict) and any(k in obj for k in ("m", "bins", "x", "knots", "widths")):
+        keys += ("counts", "values")
+    for weights in _lists(obj, keys):
+        m = len(weights)
+        if not 4 <= m <= 10000:
+            continue
+        if isinstance(obj, dict):
+            if any(type(obj[k]) is not int or obj[k] != m for k in ("m", "bins") if k in obj):
+                continue
+            if any(not _uniform_bins(obj[k], m) for k in ("x", "knots") if k in obj):
+                continue
+            if "widths" in obj and not _uniform_bins(obj["widths"], m, widths=True):
+                continue
+            if "h" in obj and "w" in obj and not _uniform_bins(obj["w"], m, widths=True):
+                continue
+        yield weights
 
 
 def _weight_text(lines: list[str]):
     body = [s for s in lines if not s.startswith("#")]
     if not body:
         return None
-    # Check pure numeric / fraction tables first (1-col, 2-col (x, w), or flat numeric lines)
-    rows = [re.split(r"[\s,]+", line) for line in body]
-    if all(row and all(_NUM_TOK.fullmatch(t) for t in row) for row in rows):
+    # Never reinterpret a malformed (x, weight) table as a flat list of masses.
+    rows = [re.split(r"\s*,\s*|\s+", line) for line in body]
+    if all(_NUM_TOK.fullmatch(t) for row in rows for t in row):
+        if len(rows) == 1:
+            return rows[0]
+        if not 4 <= len(rows) <= 10000:
+            return None
         if all(len(row) == 1 for row in rows):
             return [row[0] for row in rows]
-        if all(len(row) == 2 for row in rows) and len(rows) >= 4:
-            try:
-                xs = [_flt(row[0]) for row in rows]
-                if all(xs[i] < xs[i + 1] for i in range(len(xs) - 1)):
-                    return [row[1] for row in rows]
-            except Exception:
-                pass
-        flat = [t for row in rows for t in row]
-        if 4 <= len(flat) <= 10000:
-            return flat
+        if all(len(row) == 2 for row in rows) and _uniform_bins([row[0] for row in rows], len(rows)):
+            return [row[1] for row in rows]
+        return None
     # Assignment list inside text certificate (e.g. "weights = [...]" or "q = [...]")
     joined = "\n".join(body)
-    for m in re.finditer(r"(?:weights|h|q|a|f|masses|step_weights)\s*=\s*\[([^\[\]]{7,500000})\]", joined, re.I):
-        items = [t.strip().strip("'\"") for t in m.group(1).split(",") if t.strip()]
+    for m in re.finditer(r"^(?:weights|h|q|a|f|masses|step_weights)\s*=\s*\[([^\[\]]{7,500000})\][.;]?$", joined, re.I | re.M):
+        items = [t.strip() for t in m.group(1).rstrip().removesuffix(",").split(",")]
+        items = [t[1:-1] if len(t) >= 2 and t[0] in "'\"" and t[0] == t[-1] else t for t in items]
         if 4 <= len(items) <= 10000 and all(_NUM_TOK.fullmatch(t) for t in items):
             return items
     return None
 
 
 def _parse_dims(val: Any) -> list[int] | None:
-    if isinstance(val, list) and len(val) == 3 and all(str(x) in ("2", "3", "4", "5") for x in val):
-        return [int(x) for x in val]
     if isinstance(val, str):
-        nums = re.findall(r"\d+", val)
-        if len(nums) == 3 and all(x in ("2", "3", "4", "5") for x in nums):
-            return [int(x) for x in nums]
+        val = re.split(r"\s*[xX×,]\s*|\s+", val.strip(" <>[]()"))
+    if isinstance(val, list) and len(val) == 3 and all(
+        (type(x) is int and 2 <= x <= 5) or x in ("2", "3", "4", "5") for x in val
+    ):
+        return [int(x) for x in val]
     return None
 
 
@@ -514,9 +610,21 @@ def _scheme(obj):
                     break
     if U is None:
         return None
-    dims = _parse_dims(obj.get("format")) or _parse_dims(obj.get("shape"))
-    if dims is None and all(k in obj for k in ("n", "m", "p")):
+    dims = None
+    if all(k in obj for k in ("n", "m", "p")):
         dims = _parse_dims([obj[k] for k in ("n", "m", "p")])
+        if dims is None:
+            return None
+    for k in ("format", "shape"):
+        if k not in obj:
+            continue
+        # Some archives describe a serialization ("Brent-U-V-W-v1") here.
+        if k == "format" and isinstance(obj[k], str) and obj[k].lstrip()[:1].isalpha():
+            continue
+        declared = _parse_dims(obj[k])
+        if not declared or (dims and dims != declared):
+            return None
+        dims = declared
     if dims is None and isinstance(row := U[0], list):
         cols = len(row) * len(row[0]) if row and isinstance(row[0], list) else len(row)
         s = math.isqrt(cols)
@@ -549,7 +657,7 @@ def score_project_tar(task_id: str, data: bytes) -> dict[str, Any]:
                         best["area", n] = area
                         areas[str(n)] = {"min_area": round(area, 8), "file": name}
         elif task_id == "open-erdos-autocorrelation":
-            for weights in _lists(obj, ("h", "weights", "step_weights", "a", "f", "q", "masses", "counts", "values")):
+            for weights in _weight_candidates(obj):
                 c1 = verify_autoconvolution(weights)
                 if c1 is not None and c1 < best.get("c1", math.inf):
                     best["c1"] = c1
@@ -668,6 +776,18 @@ def analyze_cohort(path: Path, *, include_scores: bool = False) -> dict[str, Any
     }
 
 
+def verified_archive_digest(archive: Path) -> str:
+    """Bind scores and resumptions to the bytes named by the seal, not just the filename."""
+    manifest = archive.with_name(archive.name.removesuffix(".tar.gz") + ".archive.json")
+    meta = json.loads(manifest.read_bytes())
+    if meta.get("archive") == archive.name and meta.get("archive_bytes") == archive.stat().st_size:
+        with archive.open("rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        if meta.get("archive_sha256") == digest:
+            return digest
+    raise ValueError(f"Archive checksum mismatch: {archive}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Analyze SwarmOrg cohort archives and optionally check constructions.")
     ap.add_argument("root", type=Path)
@@ -675,14 +795,28 @@ def main() -> None:
     ap.add_argument("--score", action="store_true")
     args = ap.parse_args()
     root = args.root.expanduser().resolve()
-    targets = [root] if (root.is_file() or (root / "summary.json").is_file()) else sorted(p for p in root.rglob("*.tar.gz") if p.name != "project.tar.gz" and p.with_name(p.name[:-7] + ".archive.json").is_file())
-    rows = [analyze_cohort(p, include_scores=args.score) for p in targets]
+    if root.is_file() or (root / "summary.json").is_file():
+        targets = [root]
+    else:
+        targets = sorted(p.with_name(p.name.removesuffix(".archive.json") + ".tar.gz")
+                         for p in root.rglob("*.archive.json"))
+    if not targets:
+        ap.error(f"No sealed cohorts found in {root}")
+    rows = []
+    for path in targets:
+        if path.is_dir():
+            rows.append(analyze_cohort(path, include_scores=args.score))
+            continue
+        digest = verified_archive_digest(path)
+        rows.append({**analyze_cohort(path, include_scores=args.score), "archive_sha256": digest})
     if args.json_out:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
-    print("| Model | Task | N | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |")
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"])):
-        print(f"| {r['model']} | {r['task']} | {r['N']} | {r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | {r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |")
+    print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |")
+    print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
+        print(f"| {r['model']} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
+              f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
+              f"{r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |")
 
 
 if __name__ == "__main__":
