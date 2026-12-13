@@ -1,0 +1,179 @@
+"""Sandbox lifecycle and streaming export regressions; no model requests."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from swarmorg import sandbox
+from swarmorg.run import load_config
+from swarmorg.tasks import build_cohort_inputs
+
+
+class SandboxTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sandbox, "resolve_docker_image", return_value="fixture"):
+            self.sb = sandbox.SwarmOrgSandbox(build_cohort_inputs("open-collatz", 1), load_config())
+
+    def test_concurrent_startup_shares_docker_lookups(self):
+        start = threading.Barrier(8, timeout=3)
+
+        def lookup(_):
+            start.wait()
+            return sandbox.resolve_docker_image("fixture"), sandbox._sec_opts()
+
+        with patch.object(sandbox, "_IMAGE_CACHE", {}), patch.object(sandbox, "_SEC_OPTS", None), \
+             patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout="image-id\n")) as inspect, \
+             patch.object(subprocess, "check_output", return_value="[]") as info, \
+             ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lookup, range(8)))
+        self.assertEqual(results, [("image-id", [])] * 8)
+        inspect.assert_called_once()
+        info.assert_called_once()
+
+    def test_missing_science_image_never_falls_back_to_plain_python(self):
+        missing = subprocess.CompletedProcess([], 1, stdout="", stderr="no image")
+        with patch.object(sandbox, "_IMAGE_CACHE", {}), patch.object(subprocess, "run", return_value=missing) as run:
+            with self.assertRaisesRegex(RuntimeError, "swarmorg-sci"):
+                sandbox.resolve_docker_image("swarmorg-sci:latest")
+        run.assert_called_once()
+
+    def test_stage_timeout_cleans_up_once(self):
+        ok = subprocess.CompletedProcess([], 0)
+        with patch.object(sandbox, "_sec_opts", return_value=[]), \
+             patch.object(subprocess, "run", side_effect=[ok, subprocess.TimeoutExpired("stage", 30), ok]) as run:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.sb.start()
+            self.sb.close()
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_args.args[0], ["docker", "rm", "-f", self.sb.name])
+
+    def test_reader_failure_releases_sync_and_async_waiters(self):
+        self.sb.proc = Mock(stdout=io.BytesIO(b'{"id":'))
+        sent = threading.Barrier(2, action=self.sb._read_loop, timeout=3)
+
+        async def check():
+            with patch.object(self.sb, "_send", side_effect=lambda _: sent.wait()):
+                results = await asyncio.gather(
+                    self.sb._call({"op": "exec"}, 5),
+                    asyncio.to_thread(self.sb._call_sync, {"op": "capture_final"}, timeout=5),
+                )
+                self.assertEqual(results, [{"ok": False, "error": "execd process closed"}] * 2)
+                with self.assertRaisesRegex(RuntimeError, "execd process closed"):
+                    await self.sb._call({"op": "exec"}, 5)
+            self.assertFalse(self.sb._pending)
+
+        asyncio.run(check())
+
+    def test_cancelled_request_is_not_sent_by_late_worker(self):
+        async def check():
+            loop = asyncio.get_running_loop()
+            queued = loop.create_future()
+            with patch.object(self.sb, "_send", lambda msg: loop.call_soon_threadsafe(queued.set_result, msg)):
+                task = asyncio.create_task(self.sb.exec_command("Research01", "echo queued"))
+                payload = await asyncio.wait_for(queued, timeout=3)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            with tempfile.TemporaryFile() as stream:
+                self.sb.proc = Mock(stdin=stream)
+                self.sb._send(payload)
+                self.assertEqual(stream.tell(), 0)
+
+        asyncio.run(check())
+
+    def test_failed_export_keeps_partial_without_replacing_evidence(self):
+        out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sb._call_sync = Mock(return_value={"ok": True, "final_path": "state"})
+
+        def transfer(cmd, *, stdout, **kwargs):
+            stdout.write(cmd[3].encode())
+            if cmd[3] == "tar":
+                raise subprocess.CalledProcessError(1, cmd)
+
+        with patch.object(sandbox.shutil, "which", return_value=None), \
+             patch.object(subprocess, "run", side_effect=transfer) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.sb.export_final(out)
+            with self.assertRaises(FileExistsError):
+                self.sb.export_final(out)
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual((out / "final_state.json.gz").read_bytes(), b"cat")
+        self.assertFalse((out / "project.tar.gz").exists())
+        self.assertEqual((out / ".project.tar.gz.partial").read_bytes(), b"tar")
+
+    def test_verbose_tar_failure_reaches_caller_without_blocking_compression(self):
+        popen, run = subprocess.Popen, subprocess.run
+
+        def spawn(command, **kwargs):
+            if command[0] == "docker":
+                script = "import sys; sys.stderr.write('tar failed' * 100000); sys.exit(1)"
+            else:
+                script = "import sys; sys.stdin.buffer.read()"
+            return popen([sys.executable, "-c", script], **kwargs)
+
+        def compress(command, *, timeout, **kwargs):
+            return run(command, timeout=3, **kwargs)
+
+        with patch.object(sandbox.shutil, "which", return_value="gzip"), \
+             patch.object(subprocess, "Popen", side_effect=spawn), \
+             patch.object(subprocess, "run", side_effect=compress), \
+             tempfile.TemporaryFile() as output:
+            with self.assertRaisesRegex(RuntimeError, "project.tar.gz export failed: tar failed"):
+                self.sb._export_project(output)
+
+    def test_compressor_timeout_kills_and_reaps_producer(self):
+        cmd = [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as producer, \
+             patch.object(sandbox.shutil, "which", return_value="gzip"), \
+             patch.object(subprocess, "Popen", return_value=producer), \
+             patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("gzip", 120)), \
+             tempfile.TemporaryFile() as output:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.sb._export_project(output)
+            self.assertIsNotNone(producer.returncode)
+            self.assertTrue(producer.stdout.closed)
+
+
+class SandboxDockerTests(unittest.TestCase):
+    def test_private_startup_redirected_deadline_and_final_capture(self):
+        inputs = build_cohort_inputs("open-collatz", 3)
+        first, second, third = inputs["actors"]
+        inputs["startup"][third] = {"/workspace/task.md": "custom"}
+        sb = sandbox.SwarmOrgSandbox(inputs, load_config())
+        self.addCleanup(sb.close)
+        with patch.object(sb, "_send", wraps=sb._send) as send:
+            sb.start()
+            boot = send.call_args.args[0]
+        self.assertEqual(boot["shared_files"], inputs["startup"][first])
+        self.assertEqual([a["actor"] for a in boot["actors"] if "files" in a], [third])
+        out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        async def check():
+            await sb.exec_command(first, "echo changed > task.md")
+            for actor in (second, third):
+                reply = await sb.exec_command(actor, "cat task.md")
+                self.assertEqual(reply["stdout"], inputs["startup"][actor]["/workspace/task.md"])
+            reply = await sb.exec_command(first, "exec >/dev/null 2>&1; sleep 1", timeout=0.2)
+            self.assertTrue(reply["timed_out"])
+            self.assertEqual(reply["exit_code"], 124)
+
+            active = asyncio.create_task(sb.exec_command(second, "touch started; exec sleep 10"))
+            ready = await sb.exec_command(second, "until test -e started; do sleep 0.01; done", timeout=3)
+            self.assertEqual(ready["exit_code"], 0)
+            await asyncio.to_thread(sb.export_final, out)
+            self.assertNotEqual((await active)["exit_code"], 0)
+            self.assertFalse((await sb.exec_command(first, "echo late"))["ok"])
+
+        asyncio.run(check())
+        state = json.loads(gzip.decompress((out / "final_state.json.gz").read_bytes()))
+        self.assertEqual(state["workspaces"][third], {"task.md": {"bytes": 6}})
+        self.assertEqual(state["workspaces"][first]["task.md"]["bytes"], len("changed\n"))
+        self.assertEqual(set(state["project"]), set(inputs["project_artifacts"]))

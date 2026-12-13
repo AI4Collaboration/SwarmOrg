@@ -1,5 +1,6 @@
 """Single-container Docker sandbox with embedded multi-UID execd daemon and streaming artifact export."""
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import secrets
 import select
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any
@@ -19,7 +21,9 @@ from pathlib import Path
 PROJECT = Path("/var/tmp/exports/project")
 WRITE_LOCK, PROCS_LOCK = threading.Lock(), threading.Lock()
 NS_PIDS: dict[str, tuple[int, int]] = {}
+ANCHORS: list[subprocess.Popen] = []
 ACTIVE_PROCS: set[subprocess.Popen] = set()
+STOPPING = threading.Event()
 
 def emit(obj: dict) -> None:
     line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -29,17 +33,19 @@ def emit(obj: dict) -> None:
 def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int) -> tuple[str, int, int]:
     home = Path(f"/run/swarmorg/{uid}")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    pid_file, err_file = home / "pid", home / "err.log"
-    sh = f"set -eu; mkdir -p /workspace /tmp; mount -t tmpfs -o size={ws_mb}m,nosuid,nodev,mode=1777 tmpfs /workspace; mount -t tmpfs -o size={tmp_mb}m,nosuid,nodev,mode=1777 tmpfs /tmp; echo $$ > {pid_file}; exec sleep 172900"
+    err_file = home / "err.log"
+    sh = f"set -eu; mkdir -p /workspace /tmp; mount -t tmpfs -o size={ws_mb}m,nosuid,nodev,mode=1777 tmpfs /workspace; mount -t tmpfs -o size={tmp_mb}m,nosuid,nodev,mode=1777 tmpfs /tmp; echo $$; exec sleep 172900 >/dev/null"
     with err_file.open("wb") as ef:
-        subprocess.Popen(["unshare", "--mount", "--propagation", "private", "sh", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=ef, start_new_session=True)
-    deadline, ns_pid = time.monotonic() + 15.0, 0
-    while time.monotonic() < deadline:
-        if pid_file.is_file() and (t := pid_file.read_text().strip()).isdigit():
-            ns_pid = int(t); break
-        time.sleep(0.01)
-    if not ns_pid:
+        anchor = subprocess.Popen(["unshare", "--mount", "--propagation", "private", "sh", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=ef, start_new_session=True)
+    # Keep live anchors out of subprocess's orphan list (scanned on every Popen).
+    ANCHORS.append(anchor)
+    with anchor.stdout as ready:
+        poller = select.poll()
+        poller.register(ready, select.POLLIN)
+        pid = ready.readline().strip() if poller.poll(15000) else b""
+    if not pid.isdigit():
         raise RuntimeError(f"Namespace anchor failed for {actor}: {err_file.read_text(errors='replace')[:300] if err_file.is_file() else ''}")
+    ns_pid = int(pid)
     root = Path(f"/proc/{ns_pid}/root")
     for rel, body in files.items():
         tgt = root / rel.lstrip("/")
@@ -78,14 +84,16 @@ def _kill_tree(root_pid: int) -> None:
 
 def _kill_uids(target_uids: set[int]) -> int:
     anchors, killed = {p for _, p in NS_PIDS.values()}, 0
-    for e in Path("/proc").iterdir():
-        if not e.name.isdigit(): continue
-        pid = int(e.name)
-        if pid in (1, os.getpid()) or pid in anchors: continue
-        try:
-            if e.stat().st_uid in target_uids:
-                os.kill(pid, signal.SIGKILL); killed += 1
-        except OSError: pass
+    anchors.update((1, os.getpid()))
+    with os.scandir("/proc") as entries:
+        for e in entries:
+            if not e.name.isdigit(): continue
+            pid = int(e.name)
+            if pid in anchors: continue
+            try:
+                if e.stat().st_uid in target_uids:
+                    os.kill(pid, signal.SIGKILL); killed += 1
+            except OSError: pass
     return killed
 
 def handle_bootstrap(msg: dict) -> dict:
@@ -99,12 +107,22 @@ def handle_bootstrap(msg: dict) -> dict:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8"); os.chmod(p, 0o666)
     actors = msg["actors"]
+    ws_mb, tmp_mb = int(msg.get("workspace_tmpfs_mb", 128)), int(msg.get("tmp_tmpfs_mb", 128))
+    def setup(it):
+        files = it["files"] if "files" in it else msg["shared_files"]
+        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb)
     with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
-        for actor, uid, ns_pid in pool.map(lambda it: _setup_one(it["actor"], int(it["uid"]), it["files"], int(msg.get("workspace_tmpfs_mb", 128)), int(msg.get("tmp_tmpfs_mb", 128))), actors):
+        for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
     return {"ok": True, "accounts": len(NS_PIDS)}
 
+def _kill_group(proc):
+    try: os.killpg(proc.pid, signal.SIGKILL)
+    except OSError: pass
+
 def handle_exec(msg: dict) -> dict:
+    if STOPPING.is_set():
+        return {"ok": False, "error": "execd process closed"}
     uid, ns_pid = NS_PIDS[msg["actor"]]
     timeout_s = float(msg.get("timeout", 30.0))
     max_b, kill_b = int(msg.get("max_output_bytes", 65536)), int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
@@ -132,18 +150,20 @@ def handle_exec(msg: dict) -> dict:
     finally:
         try: os.close(sfd)
         except OSError: pass
-    with PROCS_LOCK: ACTIVE_PROCS.add(proc)
+    with PROCS_LOCK:
+        ACTIVE_PROCS.add(proc)
+        if STOPPING.is_set(): _kill_group(proc)  # Capture raced Popen.
     out_b, err_b, tot_o, tot_e, timed_out, flood = bytearray(), bytearray(), 0, 0, False, False
     try:
         fo, fe = proc.stdout.fileno(), proc.stderr.fileno()
         os.set_blocking(fo, False); os.set_blocking(fe, False)
         open_fds, poller, deadline = {fo, fe}, select.poll(), time.monotonic() + timeout_s
         for fd in open_fds: poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
-        while open_fds:
+        while open_fds and not STOPPING.is_set():
             rem = deadline - time.monotonic()
             if rem <= 0: timed_out = True; break
             exited = proc.poll() is not None
-            try: evs = poller.poll(50 if exited else int(min(0.2, rem) * 1000))
+            try: evs = poller.poll(max(1, int(min(0.05 if exited else 0.2, rem) * 1000)))
             except OSError: break
             if not evs:
                 if exited: break
@@ -166,12 +186,21 @@ def handle_exec(msg: dict) -> dict:
                     if len(err_b) < max_b: err_b.extend(chunk[:max_b - len(err_b)])
                 if tot_o + tot_e > kill_b: flood = True; break
             if flood: break
-        if timed_out or flood: _kill_tree(proc.pid)
-        try: proc.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc.pid)
-            try: proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired: pass
+        # Redirecting or closing both streams is not the end of the command.
+        if not (timed_out or flood):
+            try: proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired: timed_out = True
+        if timed_out or flood:
+            for _ in range(2):
+                _kill_tree(proc.pid)
+                try:
+                    proc.wait(timeout=3.0)
+                    break
+                except subprocess.TimeoutExpired: pass
+    except BaseException:
+        _kill_group(proc)
+        proc.wait(timeout=3.0)
+        raise
     finally:
         with PROCS_LOCK: ACTIVE_PROCS.discard(proc)
         for s in (proc.stdout, proc.stderr):
@@ -182,12 +211,16 @@ def handle_exec(msg: dict) -> dict:
     stxt = err_b.decode("utf-8", "replace") + (f"\n[command timed out after {int(timeout_s)}s]" if timed_out else ("\n[command terminated: output exceeded 4 MiB safety limit]" if flood else ""))
     return {"ok": True, "exit_code": rc, "stdout": out_b.decode("utf-8", "replace"), "stderr": stxt, "output_truncated": (tot_o > max_b or tot_e > max_b or flood), "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}
 
-def handle_capture_final() -> dict:
+def stop_commands(pool) -> None:
+    if STOPPING.is_set(): return
+    STOPPING.set()
     with PROCS_LOCK:
-        for p in list(ACTIVE_PROCS):
-            try: os.killpg(p.pid, signal.SIGKILL)
-            except OSError: pass
+        for p in ACTIVE_PROCS: _kill_group(p)
+    # Drain queued and mid-launch requests before the last sweep and snapshot.
+    pool.shutdown(wait=True)
     _kill_uids({u for u, _ in NS_PIDS.values()})
+
+def handle_capture_final() -> dict:
     time.sleep(0.05)
     uid_map = {u: a for a, (u, _) in NS_PIDS.items()}
     proj, paths = {}, []
@@ -227,49 +260,77 @@ def main() -> None:
     def _go(m: dict) -> None:
         op = m.get("op")
         try:
-            res = handle_bootstrap(m) if op == "bootstrap" else (handle_exec(m) if op == "exec" else ({"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})} if op == "kill_actor" and m["actor"] in NS_PIDS else (handle_capture_final() if op == "capture_final" else {"ok": False, "error": f"Unknown op: {op}"})))
+            if op == "bootstrap":
+                res = handle_bootstrap(m)
+            elif op == "exec":
+                res = handle_exec(m)
+            elif op == "kill_actor" and m["actor"] in NS_PIDS:
+                res = {"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})}
+            elif op == "capture_final":
+                stop_commands(pool)
+                res = handle_capture_final()
+            else:
+                res = {"ok": False, "error": f"Unknown op: {op}"}
         except BaseException as exc:
             res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         emit({"id": m.get("id"), **res})
-    for raw in sys.stdin:
-        if not (line := raw.strip()): continue
-        m = json.loads(line)
-        if m.get("op") == "shutdown":
-            _kill_uids({u for u, _ in NS_PIDS.values()}); emit({"id": m.get("id"), "ok": True}); break
-        _go(m) if m.get("op") in ("bootstrap", "capture_final") else pool.submit(_go, m)
-    pool.shutdown(wait=False)
+    try:
+        for raw in sys.stdin:
+            if not (line := raw.strip()): continue
+            m = json.loads(line)
+            op = m.get("op")
+            if op == "shutdown":
+                emit({"id": m.get("id"), "ok": True}); break
+            if STOPPING.is_set():
+                emit({"id": m.get("id"), "ok": False, "error": "execd process closed"})
+            elif op in ("bootstrap", "capture_final"):
+                _go(m)
+            else:
+                pool.submit(_go, m)
+    finally:
+        stop_commands(pool)
+        for anchor in ANCHORS: anchor.kill()
+        for anchor in ANCHORS: anchor.wait()
 
 if __name__ == "__main__":
     main()
 '''
 
+_DOCKER_CACHE_LOCK = threading.Lock()
 _IMAGE_CACHE: dict[str, str] = {}
 _SEC_OPTS: list[str] | None = None
 
 
 def resolve_docker_image(configured: str) -> str:
-    if configured in _IMAGE_CACHE:
+    # Cohorts start on different worker threads, often all with the same image.
+    with _DOCKER_CACHE_LOCK:
+        if configured not in _IMAGE_CACHE:
+            _IMAGE_CACHE[configured] = _inspect_image(configured)
         return _IMAGE_CACHE[configured]
-    cands = [configured, "python:3.12-slim"] if configured == "swarmorg-sci:latest" else [configured]
-    for img in cands:
-        res = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", img], capture_output=True, text=True, timeout=10)
-        if res.returncode == 0 and res.stdout.strip():
-            _IMAGE_CACHE[configured] = res.stdout.strip()
-            return _IMAGE_CACHE[configured]
-    raise RuntimeError(f"No suitable Docker image found (tried {cands}). Build swarmorg-sci:latest with `docker build -t swarmorg-sci:latest .`.")
+
+
+def _inspect_image(configured: str) -> str:
+    # A plain Python image lacks the scientific toolchain and is not an equivalent study condition.
+    res = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", configured],
+                         capture_output=True, text=True, timeout=10)
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    raise RuntimeError(f"Cannot inspect Docker image {configured!r}: {res.stderr.strip()[:300]}. "
+                       "Build the default with `docker build -t swarmorg-sci:latest .`.")
 
 
 def _sec_opts() -> list[str]:
     global _SEC_OPTS
-    if _SEC_OPTS is None:
-        _SEC_OPTS = []
-        try:
-            sec = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True, timeout=10))
-            if any(str(o).split(",")[0] == "name=apparmor" for o in (sec or [])):
-                _SEC_OPTS.append("--security-opt=apparmor=unconfined")
-        except Exception:
-            pass
-    return list(_SEC_OPTS)
+    with _DOCKER_CACHE_LOCK:
+        if _SEC_OPTS is None:
+            _SEC_OPTS = []
+            try:
+                sec = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True, timeout=10))
+                if any(str(o).split(",")[0] == "name=apparmor" for o in (sec or [])):
+                    _SEC_OPTS.append("--security-opt=apparmor=unconfined")
+            except Exception:
+                pass
+        return list(_SEC_OPTS)
 
 
 def compute_account_memory_mb(cfg: dict[str, Any], population: int) -> int:
@@ -296,6 +357,18 @@ def compute_container_memory_mb(cfg: dict[str, Any], population: int) -> int:
     return max(total, floor)
 
 
+@contextmanager
+def _export_file(path: Path):
+    """Preserve partial output, but publish only a successful, closed stream."""
+    if path.exists():
+        raise FileExistsError(path)
+    partial = path.with_name(f".{path.name}.partial")
+    with partial.open("xb") as fh:
+        yield fh
+    os.link(partial, path)
+    partial.unlink()
+
+
 class SwarmOrgSandbox:
     def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any]):
         self.inputs, self.cfg = cohort_inputs, cfg
@@ -305,9 +378,19 @@ class SwarmOrgSandbox:
         self.proc: subprocess.Popen | None = None
         self._wlock, self._plock = threading.Lock(), threading.Lock()
         self._pending: dict[int, tuple[asyncio.AbstractEventLoop | None, Any]] = {}
+        self._disconnected = False
         self._seq, self._closed, self.startup_seconds = 0, False, 0.0
 
     def start(self) -> dict[str, Any]:
+        if self._closed or self.proc:
+            raise RuntimeError("Sandbox already started or closed")
+        try:
+            return self._start()
+        except BaseException:
+            self.close()
+            raise
+
+    def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
         mem_mb = compute_account_memory_mb(self.cfg, self.population)
         container_mem_mb = compute_container_memory_mb(self.cfg, self.population)
@@ -334,7 +417,6 @@ class SwarmOrgSandbox:
             input=EXECD_PY.encode(), capture_output=True, timeout=30,
         )
         if stage.returncode != 0:
-            self.close()
             raise RuntimeError(f"Failed staging execd: {stage.stderr.decode('utf-8', 'replace')[-400:]}")
         self.proc = subprocess.Popen(
             ["docker", "exec", "-i", "--user", "0:0", self.name, "python3", "-I", "-u", "/run/swarmorg/execd.py"],
@@ -344,72 +426,99 @@ class SwarmOrgSandbox:
         os.set_blocking(self.proc.stdin.fileno(), False)
         threading.Thread(target=self._read_loop, daemon=True).start()
         uid_base = 100_000 + secrets.randbelow(200_000) * 256
+        # Identical inputs travel once, but are written into each private workspace.
+        startup = self.inputs["startup"]
+        shared = startup[self.inputs["actors"][0]]
+        actors = []
+        for i, actor in enumerate(self.inputs["actors"]):
+            entry = {"actor": actor, "uid": uid_base + i}
+            if startup[actor] != shared:
+                entry["files"] = startup[actor]
+            actors.append(entry)
         boot = self._call_sync({
             "op": "bootstrap",
-            "actors": [{"actor": a, "uid": uid_base + i, "files": self.inputs["startup"][a]} for i, a in enumerate(self.inputs["actors"])],
+            "actors": actors, "shared_files": shared,
             "project": self.inputs["project_artifacts"],
             "workspace_tmpfs_mb": int(sb.get("workspace_tmpfs_mb", 128)),
             "tmp_tmpfs_mb": int(sb.get("tmp_tmpfs_mb", 128)),
         }, timeout=90.0)
         if not boot.get("ok"):
-            self.close()
             raise RuntimeError(f"execd bootstrap failed: {boot}")
         self.startup_seconds = round(time.monotonic() - t0, 3)
         return {"container": self.name, "image_id": self.image_id, "population": self.population, "account_memory_mb": mem_mb, "container_memory_mb": container_mem_mb, "startup_seconds": self.startup_seconds}
 
+    @staticmethod
+    def _deliver(loop, slot, msg: dict) -> None:
+        if loop:
+            try:
+                loop.call_soon_threadsafe(lambda: None if slot.done() else slot.set_result(msg))
+            except RuntimeError:
+                pass
+        else:
+            slot["result"] = msg
+            slot["event"].set()
+
+    def _disconnect(self) -> None:
+        with self._plock:
+            self._disconnected = True
+            pending, self._pending = self._pending, {}
+        for loop, slot in pending.values():
+            self._deliver(loop, slot, {"ok": False, "error": "execd process closed"})
+
     def _read_loop(self) -> None:
         assert self.proc and self.proc.stdout
-        for raw in self.proc.stdout:
-            if not (line := raw.strip()):
-                continue
-            try:
-                msg = json.loads(line)
-            except Exception:
-                continue
-            with self._plock:
-                waiter = self._pending.pop(msg.get("id"), None)
-            if waiter:
-                loop, slot = waiter
-                if loop:
-                    try:
-                        loop.call_soon_threadsafe(lambda f=slot, m=msg: None if f.done() else f.set_result(m))
-                    except RuntimeError:
-                        pass
-                else:
-                    slot["result"] = msg; slot["event"].set()
+        try:
+            for raw in self.proc.stdout:
+                if raw.isspace():
+                    continue
+                msg = json.loads(raw)
+                if not isinstance(msg, dict) or not isinstance(msg.get("id"), int):
+                    break
+                with self._plock:
+                    waiter = self._pending.pop(msg["id"], None)
+                if waiter:
+                    self._deliver(*waiter, msg)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._disconnect()
+
+    def _register(self, loop, slot) -> int:
         with self._plock:
-            rem = list(self._pending.values()); self._pending.clear()
-        err = {"ok": False, "error": "execd process closed"}
-        for loop, slot in rem:
-            if loop:
-                try:
-                    loop.call_soon_threadsafe(lambda f=slot, m=err: None if f.done() else f.set_result(m))
-                except RuntimeError:
-                    pass
-            else:
-                slot["result"] = err; slot["event"].set()
+            if self._closed or self._disconnected:
+                raise RuntimeError("execd process closed")
+            self._seq += 1
+            self._pending[self._seq] = (loop, slot)
+            return self._seq
 
     def _send(self, payload: dict[str, Any]) -> None:
         assert self.proc and self.proc.stdin
         raw = memoryview((json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
         with self._wlock:
+            # A cancelled to_thread caller can leave its worker queued on this lock.
+            with self._plock:
+                if payload["id"] and payload["id"] not in self._pending:
+                    return
             fd = self.proc.stdin.fileno()
             deadline = time.monotonic() + 5
-            poller = select.poll()
-            poller.register(fd, select.POLLOUT)
             while raw:
+                try:
+                    raw = raw[os.write(fd, raw):]
+                except BlockingIOError:
+                    pass
+                if not raw:
+                    break
                 remaining = deadline - time.monotonic()
+                poller = select.poll()
+                poller.register(fd, select.POLLOUT)
                 if remaining <= 0 or not poller.poll(int(remaining * 1000)):
                     # An incomplete JSON line cannot be safely retried on this pipe.
                     self.proc.kill()
                     raise TimeoutError("execd stopped accepting requests")
-                raw = raw[os.write(fd, raw):]
 
     def _call_sync(self, payload: dict[str, Any], *, timeout: float = 60.0) -> dict[str, Any]:
-        with self._plock:
-            self._seq += 1; rid = self._seq
-            slot = {"event": threading.Event(), "result": None}
-            self._pending[rid] = (None, slot)
+        slot = {"event": threading.Event(), "result": None}
+        rid = self._register(None, slot)
         try:
             self._send({"id": rid, **payload})
             if not slot["event"].wait(timeout=timeout):
@@ -422,10 +531,7 @@ class SwarmOrgSandbox:
     async def _call(self, payload: dict, timeout: float) -> dict:
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
-        with self._plock:
-            self._seq += 1
-            rid = self._seq
-            self._pending[rid] = (loop, fut)
+        rid = self._register(loop, fut)
         try:
             async with asyncio.timeout(timeout):
                 await asyncio.to_thread(self._send, {"id": rid, **payload})
@@ -453,30 +559,44 @@ class SwarmOrgSandbox:
         res = self._call_sync({"op": "capture_final"}, timeout=120.0)
         if not res.get("ok"):
             raise RuntimeError(f"capture_final failed: {res}")
-        with (out_dir / "final_state.json.gz").open("wb") as fh:
+        with _export_file(out_dir / "final_state.json.gz") as fh:
             subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=60)
-        proj_tar, comp = out_dir / "project.tar.gz", shutil.which("pigz") or shutil.which("gzip")
-        if comp:
-            tp = subprocess.Popen(["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-cf", "-", "project"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            try:
-                with proj_tar.open("wb") as fh:
-                    cp = subprocess.Popen([comp, "-1"], stdin=tp.stdout, stdout=fh, stderr=subprocess.PIPE)
-                    assert tp.stdout; tp.stdout.close()
-                    _, cerr = cp.communicate(timeout=120)
-                _, terr = tp.communicate(timeout=60)
-                if tp.returncode != 0 or cp.returncode != 0:
-                    raise RuntimeError(f"project.tar.gz export failed: {(terr or b'').decode()[:200]} {(cerr or b'').decode()[:200]}")
-            finally:
-                if tp.poll() is None: tp.kill()
-        else:
-            with proj_tar.open("wb") as fh:
-                subprocess.run(["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports", "-czf", "-", "project"], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120)
+        with _export_file(out_dir / "project.tar.gz") as fh:
+            self._export_project(fh)
         return res
 
-    def close(self) -> None:
-        if self._closed:
+    def _export_project(self, fh) -> None:
+        cmd = ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports"]
+        comp = shutil.which("pigz") or shutil.which("gzip")
+        if not comp:
+            subprocess.run([*cmd, "-czf", "-", "project"], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120)
             return
-        self._closed = True
+
+        # Tar can fill its stderr pipe before gzip sees EOF. Spool diagnostics
+        # separately; run() reaps gzip on timeout, and the context reaps tar.
+        with tempfile.TemporaryFile() as err, subprocess.Popen(
+            [*cmd, "-cf", "-", "project"], stdout=subprocess.PIPE, stderr=err,
+        ) as tar:
+            try:
+                cp = subprocess.run([comp, "-1"], stdin=tar.stdout, stdout=fh, stderr=subprocess.PIPE, timeout=120)
+                tar.stdout.close()
+                if cp.returncode:
+                    tar.kill()
+                tar.wait(timeout=60)
+            except BaseException:
+                tar.kill()
+                raise
+            if tar.returncode or cp.returncode:
+                err.seek(0)
+                detail = err.read(200).decode("utf-8", "replace")
+                raise RuntimeError(f"project.tar.gz export failed: {detail} {cp.stderr[:200].decode('utf-8', 'replace')}")
+
+    def close(self) -> None:
+        with self._plock:
+            if self._closed:
+                return
+            self._closed = True
+        self._disconnect()
         try:
             if self.proc:
                 if self.proc.poll() is None:
