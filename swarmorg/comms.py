@@ -1,5 +1,6 @@
 """Host-side messages with per-reader unread counts and chronological receipts."""
 from bisect import bisect_right
+from collections.abc import Sequence
 import json
 import re
 import threading
@@ -8,6 +9,10 @@ from typing import Any
 
 CHANNEL_RE = re.compile(r"^#[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 MAX_BODY_CHARS = 8000
+
+
+def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
+    return bisect_right(messages, seq, key=lambda m: m["seq"]) if seq > 0 else 0
 
 
 class MessageBus:
@@ -32,6 +37,8 @@ class MessageBus:
         self._direct: dict[str, list[dict[str, Any]]] = {a: [] for a in actors}
         self._channels: dict[str, dict[str, Any]] = {}
         self._seen: dict[str, set[int]] = {a: set() for a in actors}
+        # Each append-only scope has a prefix with no unread messages for this reader.
+        self._read_pos: dict[str, dict[str, int]] = {a: {} for a in actors}
         self._unread: dict[str, dict[str, int]] = {a: {"direct": 0, "public": 0, "channel": 0} for a in actors}
         self._unread_ch: dict[str, dict[str, int]] = {a: {} for a in actors}
         self._receipts: list[dict[str, Any]] = []
@@ -59,21 +66,19 @@ class MessageBus:
         if not isinstance(body, str) or not body.strip():
             return {"ok": False, "error": "Message `body` must be a non-empty string."}
 
-        want_pub, chans, peers, bad = False, [], [], []
+        # Channels preserve first mention; direct recipients are sorted below.
+        want_pub, chans, peers, bad = False, {}, set(), []
         for tok in tokens:
             low = tok.lower()
             if low == "all":
                 want_pub = True
             elif tok.startswith("#"):
                 if CHANNEL_RE.fullmatch(tok):
-                    if low not in chans:
-                        chans.append(low)
+                    chans[low] = None
                 else:
                     bad.append(tok)
             elif low in self._aliases:
-                canon = self._aliases[low]
-                if canon not in peers:
-                    peers.append(canon)
+                peers.add(self._aliases[low])
             else:
                 bad.append(tok)
         if bad:
@@ -114,10 +119,10 @@ class MessageBus:
                             self._unread[a]["channel"] += 1
                             self._unread_ch[a][ch] = self._unread_ch[a].get(ch, 0) + 1
                 else:
-                    for a in {*recs, sender}:
-                        self._direct[a].append(msg)
+                    self._direct[sender].append(msg)
                     for r in recs:
                         if r != sender:
+                            self._direct[r].append(msg)
                             self._unread[r]["direct"] += 1
                 self._receipts.append({"op": "send", "seq": seq, "id": mid, "t_s": now_s, "actor": sender, "scope": scope, "channel": ch, "recipients": recs, "bytes": len(trimmed.encode())})
         return {"ok": True, "id": ids[0], "ids": ids, "delivered": len(ids), "targets": [c or ",".join(r) for _, c, r in envelopes]}
@@ -142,34 +147,51 @@ class MessageBus:
             else:
                 return {"ok": False, "error": "Use all, public, direct, channel, or #topic"}
 
-            # The common unread-only query already has an exact remaining count.
-            # For paginated/history reads count only visible matches beyond the cursor.
-            fast = unread_only and min_seq <= 0
-            matched = count if fast else 0
-            start = bisect_right(src, min_seq, key=lambda m: m["seq"]) if min_seq > 0 else 0
+            # Sequence numbers are contiguous only in the global log.
+            start = max(0, min_seq) if sc == "all" else _after_seq(src, min_seq)
+            positions = self._read_pos[reader]
+            pos = positions.get(sc, 0)
+            # A cursor jumping ahead may leave unread holes. Only then must
+            # we count the rest of the matching messages after filling a page.
+            scan_tail = unread_only and count > 0 and start > pos
+            if unread_only:
+                start = max(start, pos)
+                matched = 0 if scan_tail else count
+            elif sc == "all":
+                # The three disjoint indexes contain exactly the visible history,
+                # including the reader's own sent messages.
+                matched = sum(len(stream) - _after_seq(stream, min_seq)
+                              for stream in (self._public, self._chan_msgs, self._direct[reader]))
+            else:
+                matched = len(src) - start
+
             out, used = [], 0
+            resume = start
             for idx in range(start, len(src)):
-                if fast and (len(out) == count or len(out) == limit):
+                if not scan_tail and (len(out) == matched or len(out) == limit):
                     break
                 m = src[idx]
-                if m["scope"] == "direct" and reader != m["sender"] and reader not in m["recipients"]:
+                if sc == "all" and m["scope"] == "direct" and reader != m["sender"] and reader not in m["recipients"]:
                     continue
                 if unread_only and m["seq"] in seen:
                     continue
-                if not fast:
+                if scan_tail:
                     matched += 1
                 if len(out) >= limit or (out and used + m["_len"] > self.max_read_chars):
-                    if fast:
+                    if not scan_tail:
                         break
                     limit = len(out)
                     continue
                 out.append(m["_entry"])
                 used += m["_len"]
+                resume = idx + 1
                 if m["seq"] not in seen:
                     seen.add(m["seq"])
                     unread[m["scope"]] -= 1
                     if m["channel"]:
                         self._unread_ch[reader][m["channel"]] -= 1
+            if unread_only and not scan_tail and src:
+                positions[sc] = len(src) if len(out) == matched else resume
             now_s = round(time.monotonic() - self._t0, 3)
             self._receipts.append(
                 {"op": "read", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only, "messages": [{"id": x["id"], "seq": x["seq"], "sender": x["sender"], "scope": x["scope"], "channel": x.get("channel")} for x in out]}
