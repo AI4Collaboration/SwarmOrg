@@ -1,18 +1,21 @@
 """SwarmOrg cohort runner, multi-model matrix scheduler, lossless archiver, and CLI (`python3.12 -m swarmorg.run`)."""
 import argparse
 import asyncio
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 import fcntl
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -24,6 +27,7 @@ from swarmorg.sandbox import SwarmOrgSandbox
 from swarmorg.tasks import PROBLEMS, TASKS, build_cohort_inputs
 
 REPO = Path(__file__).resolve().parents[1]
+PROTOCOL = "swarmorg-v4"
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
@@ -89,12 +93,13 @@ def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_
     chosen = list(dict.fromkeys(aliases or cfg["default_models"]))
     if bad := [n for n in chosen if n not in cfg["models"]]:
         raise ValueError(f"Unknown model alias(es): {bad}. Pass --model <served-id> for arbitrary models.")
-    if enforce and (blocked := [n for n in chosen if not cfg["models"][n].get("free_oss")]):
+    if enforce and (blocked := [n for n in chosen if cfg["models"][n].get("free_oss") is not True
+                              or (model_map and n in model_map and model_map[n] != cfg["models"][n]["model_id"])]):
         raise ValueError(f"Non-OSS models blocked under oss_only: {blocked}")
     return [{"alias": n, **cfg["models"][n], **({"model_id": model_map[n]} if model_map and n in model_map else {})} for n in chosen]
 
 
-def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = "swarmorg-v4"):
+def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = PROTOCOL):
     # Suite names, concurrency and run-wide spend limits do not change a cell.
     settings = {k: cfg[k] for k in (
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
@@ -106,27 +111,60 @@ def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str =
     return f"{task}-n{pop}-{digest}" if repeat == 1 else f"{task}-n{pop}-{digest}-r{repeat}"
 
 
+def _validate_limits(cfg):
+    sched = cfg["scheduler"]
+    for settings, keys in (
+        (cfg, ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "max_retries", "max_attempts")),
+        (sched, ("cohort_concurrency", "max_agents_per_model", "max_concurrent_agents")),
+        (cfg["comms"], ("max_read_chars",)),
+        (cfg["archiving"], ("hash_workers",)),
+    ):
+        for key in keys:
+            if type(settings[key]) is not int or settings[key] < 1:
+                raise ValueError(f"{key} must be a positive integer")
+    for key in ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds"):
+        value = cfg[key]
+        if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+    if type(cfg["max_identical_tool_turns"]) is not int or cfg["max_identical_tool_turns"] < 0:
+        raise ValueError("max_identical_tool_turns must be a non-negative integer")
+    for section, keys in (("archiving", ("enabled", "remove_source")),
+                          ("comms", ("allow_broadcast", "allow_channels", "unread_badge"))):
+        for key in keys:
+            if not isinstance(cfg[section][key], bool):
+                raise ValueError(f"{section}.{key} must be a boolean")
+    url = urlparse(cfg["api_base"])
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError("Expected an HTTP(S) API base URL without credentials, query or fragment")
+    if url.port == 0:
+        raise ValueError("Invalid API port")
+    _budget(cfg)
+    return min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
+
+
 def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any], repeats: int = 1) -> list[dict[str, Any]]:
     if suite not in {"main", "solo", "all", "focused", "ablations"}:
         raise ValueError(f"Unknown suite: {suite}")
-    if repeats < 1:
+    if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be positive")
+    for model in models:
+        if not isinstance(model.get("model_id"), str) or not model["model_id"].strip():
+            raise ValueError("Expected nonempty model IDs")
+        if type(model.get("max_inflight", 1)) is not int or model.get("max_inflight", 1) < 1:
+            raise ValueError("max_inflight must be a positive integer")
+        if type(model.get("tpm_limit", 0)) is not int or model.get("tpm_limit", 0) < 0:
+            raise ValueError("tpm_limit must be a non-negative integer")
     if not models or len({m["model_id"] for m in models}) != len(models):
         raise ValueError("Select distinct model IDs")
     if len({m["alias"] for m in models}) != len(models) or any(
         not re.fullmatch(r"[\w-][\w.-]*", m["alias"]) for m in models
     ):
         raise ValueError("Invalid or duplicate model alias")
-    sched = cfg["scheduler"]
-    cap = min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
-    for key in ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "cohort_seconds",
-                "command_timeout_seconds", "request_timeout_seconds", "max_retries", "max_attempts"):
-        if cfg[key] <= 0:
-            raise ValueError(f"{key} must be positive")
-    if sched["cohort_concurrency"] < 1 or cfg["max_identical_tool_turns"] < 0:
-        raise ValueError("Invalid concurrency or repeated tool limit")
-    if populations and any(n < 1 for n in populations):
+    cap = _validate_limits(cfg)
+    if populations and any(type(n) is not int or n < 1 for n in populations):
         raise ValueError("Populations must be positive")
+    if tasks and set(tasks).difference(TASKS):
+        raise ValueError("Unknown task in selection")
     mode = cfg["comms"]["mode"]
     if mode not in ("native", "blackboard_only", "no_broadcast"):
         raise ValueError(f"Unknown communication mode: {mode}")
@@ -138,7 +176,7 @@ def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[st
         for n in dict.fromkeys(sizes):
             if populations is not None and n not in populations:
                 continue
-            if not 1 <= n <= cap:
+            if type(n) is not int or not 1 <= n <= cap:
                 raise ValueError(f"N={n} outside the configured agent budget (1..{cap})")
             effective = "solo" if n == 1 else comms
             for task in dict.fromkeys(problems):
@@ -194,6 +232,8 @@ def _write_json(path: Path, data: Any):
 
 def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_source: bool = True) -> dict[str, Any]:
     src, dest = src.resolve(), dest.resolve()
+    if dest.is_relative_to(src):
+        raise ValueError("Archive destination must be outside the source directory")
     dest.mkdir(parents=True, exist_ok=True)
     arc, man = dest / f"{src.name}.tar.gz", dest / f"{src.name}.archive.json"
     if arc.exists() or man.exists():
@@ -201,25 +241,37 @@ def archive_cohort(src: Path, dest: Path, *, hash_workers: int = 16, remove_sour
     files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
         inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(_sha256, files))}
-    tmp = dest / f".{src.name}.tar.gz.partial"
-    tmp.touch(exist_ok=False)
+    # A previous compressor may have left a partial file. Never truncate it.
+    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{src.name}.tar.gz.", suffix=".partial", delete=False) as f:
+        tmp = Path(f.name)
     if comp := (shutil.which("pigz") or shutil.which("gzip")):
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "."], check=True)
     else:
         with tarfile.open(tmp, "w:gz", compresslevel=1) as tf:
             for p in files: tf.add(p, arcname=p.relative_to(src).as_posix())
-    sha = _sha256(tmp)
+    manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": tmp.stat().st_size,
+                "archive_sha256": _sha256(tmp), "files": inv}
+    if "registration.json" in inv:
+        manifest["protocol"] = json.loads((src / "registration.json").read_bytes()).get("schema")
+    # Write both files before publishing either. An out-of-space error must not
+    # leave an unpaired final archive that blocks recovery of the complete source.
+    with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{src.name}.archive.", suffix=".tmp", delete=False) as f:
+        f.write(json.dumps(manifest, indent=2).encode() + b"\n")
     os.link(tmp, arc)
+    os.link(f.name, man)
     tmp.unlink()
-    manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": arc.stat().st_size, "archive_sha256": sha, "files": inv}
-    _write_json(man, manifest)
+    os.unlink(f.name)
     if remove_source:
         shutil.rmtree(src, ignore_errors=True)
     return manifest
 
 
 def _budget(cfg: dict) -> RunBudget:
-    return RunBudget(int(cfg.get("max_run_tokens", 0)), float(cfg.get("max_run_cost_usd", 0)))
+    tokens = cfg.get("max_run_tokens", 0)
+    cost = cfg.get("max_run_cost_usd", 0)
+    if type(tokens) is not int or type(cost) not in (int, float):
+        raise ValueError("Expected an integer token limit and a numeric USD limit")
+    return RunBudget(tokens, cost)
 
 
 def _client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
@@ -235,6 +287,16 @@ def _save_gzip(path: Path, data: Any):
         gz.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
+async def _finish_io(awaitable):
+    """Don't tear down a sandbox or release the output lock while a worker still writes."""
+    worker = asyncio.ensure_future(awaitable)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
+
+
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
@@ -246,7 +308,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
             cleanup.push_async_callback(client.close)
         sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg)
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
-        sb_info = await asyncio.to_thread(sandbox.start)
+        sb_info = await _finish_io(asyncio.to_thread(sandbox.start))
         return await _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, repeat=repeat)
 
 
@@ -260,8 +322,13 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
 
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
-        "schema": "swarmorg-v4", "task": inputs["task_id"], "domain": inputs["domain"],
+        "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
+        "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
+        "prompt_sha256": hashlib.sha256(json.dumps(inputs["prompts"], sort_keys=True).encode()).hexdigest(),
+        "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
+        "command_timeout_seconds": cfg["command_timeout_seconds"],
+        "request_timeout_seconds": cfg["request_timeout_seconds"], "max_retries": cfg["max_retries"],
         "comms": {**ccfg, "mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch},
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
@@ -319,9 +386,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             args = None
         result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
                   else {"ok": False, "error": "Expected a JSON object"})
-        raw_output = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
-        return raw_output, {"role": "tool", "tool_call_id": tc["id"], "content": output}
+        return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}
 
     saves = {}
 
@@ -354,9 +420,12 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                 # Do not retry a partially executed turn: a sibling may already have
                 # written a file or delivered a message. Keep replies in call order.
                 turn_label = f"{counts['responses']}/{max_turns}"
-                async with asyncio.TaskGroup() as group:
-                    pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
-                paired = [task.result() for task in pending]
+                if len(calls) == 1:
+                    paired = [await _one(actor, calls[0], turn_label)]
+                else:
+                    async with asyncio.TaskGroup() as group:
+                        pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
+                    paired = [task.result() for task in pending]
                 msgs.extend(reply for _, reply in paired)
                 if repeat_limit:
                     signature = [(c["function"], raw) for c, (raw, _) in zip(calls, paired)]
@@ -387,6 +456,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                 group.create_task(_run_actor(actor))
     except TimeoutError:
         reason = "time_limit"
+    except asyncio.CancelledError:
+        # Record the partial attempt before propagating the operator's cancellation.
+        reason = "cancelled"
     except ExceptionGroup as exc:
         if exc.subgroup(FatalProviderError):
             reason = "provider_rejected"
@@ -399,8 +471,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     finally:
         if bus:
             saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
-        final_meta, *saved = await asyncio.gather(
-            asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True)
+        final_meta, *saved = await _finish_io(asyncio.gather(
+            asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True))
         if isinstance(final_meta, Exception):
             errors["export_final"] = str(final_meta)
             final_meta = {}
@@ -420,25 +492,71 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         "messages": bus.total_messages if bus else 0, "final": final_meta,
     }
     _write_json(out_dir / "summary.json", summary)
+    if reason == "cancelled":
+        raise asyncio.CancelledError
     return summary
+
+
+def _scratch_root(root: Path, cfg: dict) -> Path:
+    scratch = cfg["archiving"].get("scratch_dir")
+    if scratch and cfg["archiving"]["enabled"]:
+        # Separate independent runs even when TMPDIR is shared.
+        scope = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+        return Path(scratch).expanduser().resolve() / scope
+    return root
 
 
 def _paths(root: Path, cfg: dict, row: dict) -> tuple[Path, Path]:
     prefix = Path() if row["suite"] in ("main", "solo") else Path("ablations") / row["suite"]
     rel = prefix / row["alias"] / f"n{row['population']}"
-    scratch = cfg["archiving"].get("scratch_dir")
-    if scratch and cfg["archiving"]["enabled"]:
-        # Separate independent runs even when TMPDIR is shared.
-        scope = hashlib.sha256(str(root).encode()).hexdigest()[:16]
-        return root / rel, Path(scratch).expanduser().resolve() / scope / rel
-    return root / rel, root / rel
+    return root / rel, _scratch_root(root, cfg) / rel
 
 
-def _resume_state(dest: Path, work: Path, cid: str) -> tuple[str, Path]:
+_ATTEMPT = re.compile(
+    r"\.?((.+-n\d+-[a-f0-9]{12}(?:-r\d+)?)(?:-attempt-\d+)?)"
+    r"(?:\.tar\.gz(?:\.(?:\w+\.)?partial)?|\.archive\.(?:json|(?:\w+\.)?tmp))?"
+)
+
+
+def _check_protocol(path, name):
+    if path.name.endswith(".archive.json"):
+        protocol = json.loads(path.read_bytes()).get("protocol")
+        if not protocol:
+            # Manifests predating protocol metadata require the sealed registration.
+            arc = path.with_name(f"{name}.tar.gz")
+            if not arc.is_file():
+                return
+            with tarfile.open(arc, "r|gz") as tf:
+                for member in tf:
+                    if member.name.removeprefix("./") == "registration.json":
+                        protocol = json.load(tf.extractfile(member)).get("schema")
+                        break
+    elif path.name == name and (reg := path / "registration.json").is_file():
+        protocol = json.loads(reg.read_bytes()).get("schema")
+    else:
+        return
+    if protocol != PROTOCOL:
+        raise ValueError(f"Earlier or unknown protocol found in {path}; use a separate --out for {PROTOCOL}")
+
+
+def _inventory(roots):
+    """Index each run directory once, including retries and orphaned files."""
+    attempts = defaultdict(set)
+    for root in roots:
+        for pattern in ("*/n[0-9]*", "ablations/*/*/n[0-9]*"):
+            for folder in root.glob(pattern):
+                if not folder.is_dir():
+                    continue
+                for path in folder.iterdir():
+                    if not (match := _ATTEMPT.fullmatch(path.name)):
+                        continue
+                    attempts[match[2]].add(folder / match[1])
+                    _check_protocol(path, match[1])
+    return attempts
+
+
+def _resume_state(dest: Path, work: Path, cid: str, names: set[str]) -> tuple[str, Path]:
     """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
-    pattern = re.compile(rf"^\.?({re.escape(cid)}(?:-attempt-\d+)?)(?:\.tar\.gz(?:\.partial)?|\.archive\.(?:json|tmp))?$")
-    names = {match[1] for folder in {dest, work} if folder.is_dir()
-             for p in folder.iterdir() if (match := pattern.fullmatch(p.name))}
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
@@ -449,7 +567,9 @@ def _resume_state(dest: Path, work: Path, cid: str) -> tuple[str, Path]:
     for name in sorted(names):
         for folder in (dest, work):
             summary = folder / name / "summary.json"
-            if summary.is_file() and json.loads(summary.read_text()).get("complete"):
+            if summary.is_file() and json.loads(summary.read_bytes()).get("complete") is True:
+                if not (summary.parent / "registration.json").is_file():
+                    raise ValueError(f"Missing registration for completed attempt: {summary.parent}")
                 return "complete", summary.parent
     attempt = 1
     name = cid
@@ -460,23 +580,32 @@ def _resume_state(dest: Path, work: Path, cid: str) -> tuple[str, Path]:
 
 
 def _preflight(rows, cfg, out_root):
-    _budget(cfg)
-    sched = cfg["scheduler"]
-    cap = min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
+    cap = _validate_limits(cfg)
+    roots = {out_root, _scratch_root(out_root, cfg)}
+    if any(root.is_relative_to(REPO) for root in roots):
+        raise ValueError("Outputs and scratch must be outside the repository")
+    attempts = _inventory(roots)
     for row in rows:
         dest, work = _paths(out_root, cfg, row)
-        if dest.is_relative_to(REPO) or work.is_relative_to(REPO):
-            raise ValueError("Outputs and scratch must be outside the repository")
-        if not 1 <= row["population"] <= cap or sched["cohort_concurrency"] < 1:
+        if not 1 <= row["population"] <= cap:
             raise ValueError("Cohort exceeds configured concurrency")
-        # Don't silently bill for a replay or mix earlier protocol archives into a v4 output root.
+        cid = row["cohort_id"]
+        model = row["model_cfg"]["model_id"]
+        if row["alias"] != row["model_cfg"]["alias"]:
+            raise ValueError(f"Model alias changed after planning {cid}")
+        if cid != _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], row["repeat"]):
+            raise ValueError(f"Settings changed after planning {cid}; rebuild the plan")
+        # Also recognize abandoned legacy attempts without any registration.
         tag = "" if row["comms_mode"] in ("native", "solo") else "|" + row["comms_mode"]
-        key = f"{row['model_cfg']['model_id']}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}"
+        key = f"{model}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}"
         old_v2 = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
-        old_v3 = _cohort_id(cfg, row["model_cfg"]["model_id"], row["task"], row["population"], row["comms_mode"], schema="swarmorg-v3")
-        if any(dest.glob(old_v2 + "*")) or any(dest.glob(old_v3 + "*")):
+        old_v3 = _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], schema="swarmorg-v3")
+        if old_v2 in attempts or old_v3 in attempts:
             raise ValueError(f"Earlier protocol found in {dest}; use a separate --out for v4")
-        yield _resume_state(dest, work, row["cohort_id"])
+        paths = attempts.get(cid, ())
+        if any(path.parent not in (dest, work) for path in paths):
+            raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
+        yield _resume_state(dest, work, cid, {path.name for path in paths})
 
 
 def _analyze_archives(root: Path):
@@ -498,7 +627,7 @@ def _analyze_archives(root: Path):
             cached[digest] = {**analyze_cohort(arc, include_scores=True),
                               "archive_sha256": digest, "analyzer_sha256": version}
         rows.append(cached[digest])
-    if rows and rows != previous:
+    if rows != previous:
         _write_json(output, rows)
 
 
@@ -513,10 +642,10 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
     fd = os.open(out_root, os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        states = await asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root)))
+        states = await _finish_io(asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root))))
         result = await _execute(rows, states, cfg, api_key, out_root)
         if analyze:
-            await asyncio.to_thread(_analyze_archives, out_root)
+            await _finish_io(asyncio.to_thread(_analyze_archives, out_root))
         return result
     finally:
         os.close(fd)
@@ -526,74 +655,126 @@ async def _execute(rows, states, cfg, api_key, out_root):
     sched, arch = cfg["scheduler"], cfg["archiving"]
     budget = _budget(cfg)
     clients: dict[str, ChatClient] = {}
-    cond, active_all, active_m, cohorts_m, results = asyncio.Condition(), 0, {}, {}, []
+    queues = defaultdict(deque)
+    results = []
+    for row, (status, path) in zip(rows, states, strict=True):
+        if status == "pending" or (status == "complete" and arch["enabled"]):
+            queues[row["alias"]].append((row, status, path))
+        else:
+            results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
-    async def _run_row(r, state):
-        nonlocal active_all
+    index = {"total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
+    if not queues:
+        return index
+    index_path = out_root / "index.json"
+    if index_path.is_file():
+        # Each invocation has its own spend ledger. Atomic replacements leave this snapshot intact.
+        history = out_root / "invocations"
+        history.mkdir(exist_ok=True)
+        snapshot = history / f"{_sha256(index_path)}.json"
+        if not snapshot.exists():
+            os.link(index_path, snapshot)
+
+    async def _run_row(r, status, rdir):
         al, pop, cid = r["alias"], r["population"], r["cohort_id"]
-        fdir, work = _paths(out_root, cfg, r)
-        status, rdir = state
-        if status != "pending":
-            return {"cohort_id": cid, "status": status, "path": str(rdir)}
-        async with cond:
-            while not budget.stopped and (
-                active_all + pop > sched["max_concurrent_agents"]
-                or active_m.get(al, 0) + pop > sched["max_agents_per_model"]
-                or cohorts_m.get(al, 0) >= sched["cohort_concurrency"]
-            ):
-                await cond.wait()
-            if budget.stopped:
-                return {"cohort_id": cid, "status": "not_started", "reason": budget.stopped}
-            active_all += pop
-            active_m[al] = active_m.get(al, 0) + pop
-            cohorts_m[al] = cohorts_m.get(al, 0) + 1
-        try:
+        fdir, _ = _paths(out_root, cfg, r)
+        if status == "pending":
             if al not in clients:
                 clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
+                index["usage"][al] = clients[al].stats
             rcfg = {**cfg, "comms": {**cfg["comms"], "mode": r["comms_mode"]}}
-            last = {}
             for ti in range(1, cfg["max_attempts"] + 1):
                 print(f"START {al} {rdir.name}", flush=True)
                 try:
                     last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=rcfg, api_key=api_key, out_dir=rdir, client=clients[al], repeat=r.get("repeat", 1))
                 except Exception as exc:
                     last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
+                    if rdir.is_dir() and not (rdir / "summary.json").exists():
+                        _write_json(rdir / "summary.json", last)
                 if last.get("complete"):
-                    if arch.get("enabled", True):
-                        man = await asyncio.to_thread(archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"], remove_source=arch["remove_source"])
-                        print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
-                        return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
-                    return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
-                # A startup failure can be retried, but never replay a paid partial cohort.
-                if budget.stopped or last["reason"] != "runner_exception" or (rdir / "registration.json").exists():
                     break
-                if ti < cfg["max_attempts"]:
-                    await asyncio.sleep(min(60.0, 15.0 * ti))
-                    if budget.stopped:
-                        break
-                    _, rdir = _resume_state(fdir, work, cid)
-            return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-        finally:
-            async with cond:
-                active_all -= pop
-                active_m[al] -= pop
-                cohorts_m[al] -= 1
-                cond.notify_all()
+                # Retry startup only. A registered attempt may already have spent tokens.
+                if (budget.stopped or ti == cfg["max_attempts"] or last["reason"] != "runner_exception"
+                        or (rdir / "registration.json").exists()):
+                    return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+                await asyncio.sleep(min(60.0, 15.0 * ti))
+                if budget.stopped:
+                    return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+                status, rdir = await asyncio.to_thread(next, _preflight([r], cfg, out_root))
+                if status != "pending":
+                    return {"cohort_id": cid, "status": status, "path": str(rdir)}
 
-    tasks = [asyncio.create_task(_run_row(r, s)) for r, s in zip(rows, states)]
+        if not arch["enabled"]:
+            return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
+        # A crash between summary and archive creation only needs sealing, never inference.
+        try:
+            man = await _finish_io(asyncio.to_thread(
+                archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"],
+                remove_source=arch["remove_source"] and status == "pending"))
+        except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            budget.stopped = budget.stopped or f"Archive failed: {exc}"
+            return {"cohort_id": cid, "status": "archive_error", "path": str(rdir), "reason": str(exc)}
+        print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
+        return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
+
+    # Only admitted cohorts get tasks. FIFO per model prevents small later repeats
+    # from continually jumping ahead of a large cohort waiting for capacity.
+    active = {}
+    agents, cohorts = Counter(), Counter()
+    total_agents = 0
+
+    def record(result):
+        results.append(result)
+        if result["status"] in ("archived", "complete", "skipped_archived"):
+            index["completed"] += 1
+
     try:
-        for fut in asyncio.as_completed(tasks):
-            results.append(await fut)
-            completed = sum(r["status"] in ("archived", "complete", "skipped_archived") for r in results)
-            index = {"total": len(rows), "completed": completed, "runs": results,
-                     "usage": {alias: c.stats for alias, c in clients.items()}, "stop": budget.stopped}
-            if clients:
-                _write_json(out_root / "index.json", index)
+        while queues or active:
+            while queues and not budget.stopped:
+                admitted = False
+                for al in list(queues):
+                    row, status, path = queues[al][0]
+                    pop = row["population"]
+                    if (total_agents + pop > sched["max_concurrent_agents"]
+                            or agents[al] + pop > sched["max_agents_per_model"]
+                            or cohorts[al] >= sched["cohort_concurrency"]):
+                        continue
+                    queues[al].popleft()
+                    if not queues[al]:
+                        del queues[al]
+                    active[asyncio.create_task(_run_row(row, status, path))] = row
+                    total_agents += pop
+                    agents[al] += pop
+                    cohorts[al] += 1
+                    admitted = True
+                if not admitted:
+                    break
+            if not active:
+                break
+            done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                record(task.result())
+                row = active.pop(task)
+                total_agents -= row["population"]
+                agents[row["alias"]] -= row["population"]
+                cohorts[row["alias"]] -= 1
+            index["stop"] = budget.stopped
+            if not budget.stopped and (active or queues):
+                _write_json(index_path, index)
     finally:
-        for task in tasks:
+        for task in active:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        remaining = await asyncio.gather(*active, return_exceptions=True)
+        for row, result in zip(active.values(), remaining):
+            if isinstance(result, BaseException):
+                result = {"cohort_id": row["cohort_id"], "status": "incomplete", "reason": repr(result)}
+            record(result)
+        index["stop"] = budget.stopped or ("interrupted" if active or queues else "")
+        for queue in queues.values():
+            for row, _, _ in queue:
+                record({"cohort_id": row["cohort_id"], "status": "not_started", "reason": index["stop"]})
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
+        _write_json(index_path, index)
     return index
 
 
@@ -639,18 +820,18 @@ def main() -> int:
     try:
         models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
         rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
-        free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss")}
+        free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss") is True}
         remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS
         requires_opt_in = remote and any(m["model_id"] not in free for m in models)
-        _budget(cfg)
+        if not args.execute:
+            states = list(_preflight(rows, cfg, out))
     except ValueError as exc:
         ap.error(str(exc))
 
     if not args.execute:
-        states = list(_preflight(rows, cfg, out))
         pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
         print(json.dumps({
-            "api_base": cfg["api_base"], "suite": args.suite, "total_cohorts": len(rows),
+            "protocol": PROTOCOL, "api_base": cfg["api_base"], "suite": args.suite, "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
@@ -663,8 +844,13 @@ def main() -> int:
 
     if requires_opt_in and not args.allow_paid:
         ap.error("Remote model not marked free_oss; explicitly pass --allow-paid to execute")
-    api_key = resolve_api_key(args.key_file, api_base=cfg["api_base"])
-    res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out, analyze=not args.no_analyze))
+    try:
+        api_key = resolve_api_key(args.key_file, api_base=cfg["api_base"])
+        res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out, analyze=not args.no_analyze))
+    except BlockingIOError:
+        ap.error(f"Output directory is already in use: {out}")
+    except (ValueError, RuntimeError) as exc:
+        ap.error(str(exc))
     bad = res["total"] - res["completed"]
     print(f"Completed or reused {res['total'] - bad}/{res['total']} cohorts ({bad} incomplete)", flush=True)
     if res["stop"]:

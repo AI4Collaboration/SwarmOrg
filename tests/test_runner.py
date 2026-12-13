@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -12,7 +13,10 @@ import httpx
 
 from swarmorg.client import ChatClient, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
-from swarmorg.run import build_suite_plan, execute_matrix, load_config, main, run_cohort, select_models
+from swarmorg.run import (
+    _cohort_id, _preflight, archive_cohort, build_suite_plan, execute_matrix,
+    load_config, main, run_cohort, select_models,
+)
 
 
 def answer(*, command=None, reason="stop"):
@@ -70,6 +74,37 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["max_output_tokens"] //= 2
         self.assertNotEqual(self.plan("focused", [1])[0]["cohort_id"], focused[0]["cohort_id"])
 
+    def test_invalid_limits_and_stale_plans_are_rejected_before_execution(self):
+        for key, value in (("command_timeout_seconds", float("nan")), ("max_run_tokens", .9),
+                           ("max_turns_per_agent", 4.5), ("max_attempts", True),
+                           ("api_base", "https://example.org/v1?private=value")):
+            with self.subTest(key=key), patch.dict(self.cfg, {key: value}), self.assertRaises(ValueError):
+                self.plan()
+        rows = self.plan("solo")
+        self.cfg["max_turns_per_agent"] += 1
+        with self.assertRaisesRegex(ValueError, "Settings changed"):
+            list(_preflight(rows, self.cfg, self.root))
+
+    def test_other_task_and_alias_cannot_mix_old_protocol_into_v4(self):
+        row = self.plan("solo", tasks=["open-cap-set"])[0]
+        old = _cohort_id(self.cfg, "other", "open-collatz", 64, "native", schema="swarmorg-v3")
+        src = self.root / "other/n64" / old
+        src.mkdir(parents=True)
+        (src / "registration.json").write_text('{"schema":"swarmorg-v3"}')
+        for kind in ("raw", "old manifest"):
+            if kind == "old manifest":
+                manifest = archive_cohort(src, src.parent)
+                manifest.pop("protocol")
+                src.with_suffix(".archive.json").write_text(json.dumps(manifest))
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "separate --out"):
+                list(_preflight([row], self.cfg, self.root))
+
+    def test_alias_change_cannot_replay_existing_attempt(self):
+        row = self.plan("solo")[0]
+        (self.root / "original/n1" / row["cohort_id"]).mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "another alias"):
+            list(_preflight([row], self.cfg, self.root))
+
     def test_private_messages_and_cursor(self):
         sender, reader, third = ["Research01", "Research02", "Research03"]
         bus = MessageBus([sender, reader, third])
@@ -109,6 +144,106 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "startup failed"):
             await self.run_one(AsyncMock())
         self.sandbox.close.assert_called_once()
+
+    async def test_cancellation_waits_for_start_before_cleanup(self):
+        starting, release = threading.Event(), threading.Event()
+        events = []
+
+        def start():
+            starting.set()
+            release.wait(3)
+            events.append("started")
+
+        self.sandbox.start.side_effect = start
+        self.sandbox.close.side_effect = lambda: events.append("closed")
+        task = asyncio.create_task(self.run_one(AsyncMock()))
+        self.assertTrue(await asyncio.to_thread(starting.wait, 2))
+        task.cancel()
+        await asyncio.sleep(0)
+        self.sandbox.close.assert_not_called()
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(events, ["started", "closed"])
+
+    async def test_interruption_records_partial_attempt_and_queued_work(self):
+        self.cfg["scheduler"]["cohort_concurrency"] = 1
+        rows = self.plan("solo", tasks=["open-circle-packing"], repeats=2)
+        waiting = asyncio.Event()
+
+        async def stalled(*args, **kwargs):
+            waiting.set()
+            await asyncio.Future()
+
+        with patch.object(httpx.AsyncClient, "post", side_effect=stalled):
+            task = asyncio.create_task(execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root))
+            await asyncio.wait_for(waiting.wait(), 3)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        index = json.loads((self.root / "index.json").read_text())
+        self.assertEqual(index["stop"], "interrupted")
+        self.assertEqual(index["usage"]["mock"]["requests"], 1)
+        self.assertEqual([r["status"] for r in index["runs"]], ["incomplete", "not_started"])
+        src = self.root / "mock/n1" / rows[0]["cohort_id"]
+        self.assertEqual(json.loads((src / "summary.json").read_text())["reason"], "cancelled")
+        self.assertTrue((src / "transcripts/Research01.json.gz").is_file())
+
+    async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
+        rows = self.plan("solo", tasks=["open-circle-packing"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            with patch("swarmorg.run.archive_cohort", side_effect=OSError("storage full")):
+                result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(result["runs"][0]["status"], "archive_error")
+            src = Path(result["runs"][0]["path"])
+            partial = src.with_name(f".{src.name}.tar.gz.partial")
+            partial.write_bytes(b"old")
+            previous = (self.root / "index.json").read_bytes()
+            for status in ("archived", "skipped_archived"):
+                res = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+                self.assertEqual(res["runs"][0]["status"], status)
+                self.assertEqual(res["usage"], {})
+            post.assert_awaited_once()
+        self.assertTrue(src.is_dir())
+        self.assertEqual(partial.read_bytes(), b"old")
+        self.assertEqual([p.read_bytes() for p in (self.root / "invocations").glob("*.json")], [previous])
+        archive = Path(res["runs"][0]["path"])
+        with archive.open("ab") as fh:
+            fh.write(b"corruption")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            list(_preflight(rows, self.cfg, self.root))
+
+    async def test_scheduler_limits_model_and_global_capacity_and_orders_repeats(self):
+        cfg = self.cfg
+        cfg["scheduler"].update(max_agents_per_model=4, max_concurrent_agents=6, cohort_concurrency=2)
+        cfg["archiving"]["enabled"] = False
+        rows = build_suite_plan(suite="main", models=select_models(cfg, custom_models=["a", "b"]),
+                                tasks=["open-collatz", "open-cap-set", "open-circle-packing"],
+                                populations=[1, 2, 4], repeats=2, cfg=cfg)
+        running = {"a": [], "b": []}
+        seen = {"a": [], "b": []}
+        peak = 0
+
+        async def run(*, population, model_cfg, task_id, repeat, **kw):
+            nonlocal peak
+            alias = model_cfg["alias"]
+            active = running[alias]
+            active.append(population)
+            seen[alias].append((repeat, population, task_id))
+            peak = max(peak, sum(map(sum, running.values())))
+            self.assertLessEqual(len(active), 2)
+            self.assertLessEqual(sum(active), 4)
+            await asyncio.sleep(0)
+            active.remove(population)
+            return {"complete": True}
+
+        with patch("swarmorg.run.run_cohort", side_effect=run), patch("sys.stdout", new_callable=io.StringIO):
+            result = await execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(result["completed"], len(rows))
+        self.assertEqual(peak, 6)
+        for alias in seen:
+            self.assertEqual(seen[alias], [(r["repeat"], r["population"], r["task"])
+                                           for r in rows if r["alias"] == alias])
 
     async def test_length_stop_is_not_complete(self):
         summary = await self.run_one(AsyncMock(return_value=answer(reason="length")))
