@@ -5,7 +5,9 @@ import argparse
 import json
 import math
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import time
 
 BASE_CSS = """
@@ -777,6 +779,19 @@ def build_fig2_html(bundle: dict) -> tuple[int, int, str]:
     """
     return W, H, _html_doc(W, H, body)
 
+def _complete(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(8)
+            fh.seek(-16, 2)
+            tail = fh.read()
+    except OSError:
+        return False
+    if path.suffix == ".png":
+        return head == b"\x89PNG\r\n\x1a\n" and tail.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    return head.startswith(b"%PDF-") and tail.rstrip().endswith(b"%%EOF")
+
+
 def _render_chrome(html_path: Path, png_path: Path, pdf_path: Path, width: int, height: int) -> None:
     common = [
         "google-chrome", "--headless", "--no-sandbox", "--disable-gpu",
@@ -789,23 +804,18 @@ def _render_chrome(html_path: Path, png_path: Path, pdf_path: Path, width: int, 
         (png_path, [f"--window-size={width},{height}", "--force-device-scale-factor=3", f"--screenshot={png_path}"]),
         (pdf_path, ["--no-pdf-header-footer", f"--print-to-pdf={pdf_path}"]),
     ]:
-        if out_file.exists():
-            out_file.unlink()
+        # Headless Chrome can stay alive after writing. Wait for the actual file
+        # trailer rather than a size threshold, which can accept a partial PNG.
         proc = subprocess.Popen(common + extra + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 20
         try:
-            while time.monotonic() < deadline:
-                if out_file.is_file() and out_file.stat().st_size > 5000:
-                    time.sleep(0.3)
-                    break
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.15)
+            while proc.poll() is None and time.monotonic() < deadline and not _complete(out_file):
+                time.sleep(0.1)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=3)
-        if not out_file.is_file() or out_file.stat().st_size == 0:
+            proc.wait(timeout=3)
+        if not _complete(out_file):
             raise RuntimeError(f"Chrome failed to render {out_file}")
 
 
@@ -818,23 +828,28 @@ def main() -> None:
     bundle = json.loads(args.data.read_text())
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    if not (out_dir / "assets/finding-agents.svg").is_file():
-        raise FileNotFoundError(f"Missing agent sprite sheet at {out_dir / 'assets/finding-agents.svg'}")
+    sprite = out_dir / "assets/finding-agents.svg"
+    if not sprite.is_file():
+        sprite = Path(__file__).resolve().parents[1] / "figures/assets/finding-agents.svg"
 
     specs = [
         ("fig1_framework", build_fig1_html(bundle)),
         ("fig2_sample_datapoint", build_fig2_html(bundle)),
     ]
-    for stem, (w, h, html) in specs:
-        html_path = out_dir / f".{stem}.html"
-        html_path.write_text(html, encoding="utf-8")
-        try:
-            png_path = out_dir / f"{stem}.png"
-            pdf_path = out_dir / f"{stem}.pdf"
+    # Stage the entire set. A failed or timed-out render leaves the old figures intact.
+    with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+        stage = Path(tmp)
+        (stage / "assets").mkdir()
+        shutil.copyfile(sprite, stage / "assets" / sprite.name)
+        for stem, (w, h, html) in specs:
+            html_path = stage / f"{stem}.html"
+            html_path.write_text(html, encoding="utf-8")
+            png_path, pdf_path = stage / f"{stem}.png", stage / f"{stem}.pdf"
             _render_chrome(html_path, png_path, pdf_path, w, h)
             print(f"Rendered {stem}: PNG={png_path.stat().st_size/1024:.1f}KB | PDF={pdf_path.stat().st_size/1024:.1f}KB")
-        finally:
-            html_path.unlink(missing_ok=True)
+        for stem, _ in specs:
+            for ext in ("png", "pdf"):
+                (stage / f"{stem}.{ext}").replace(out_dir / f"{stem}.{ext}")
 
 
 if __name__ == "__main__":
