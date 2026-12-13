@@ -38,7 +38,7 @@ def _expand(obj: Any) -> Any:
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
-    cfg = json.loads((REPO / "config.json").read_text())
+    cfg = json.loads(Path(__file__).with_name("config.json").read_bytes())
     if path is not None:
         for key, value in json.loads(Path(path).expanduser().read_text()).items():
             if isinstance(value, dict) and key != "models":
