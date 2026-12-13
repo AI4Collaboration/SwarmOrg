@@ -1,4 +1,4 @@
-"""Ten open research problems and neutral zero-role prompt builder for SwarmOrg."""
+"""Ten open-ended research tasks and shared, unassigned swarm inputs."""
 from hashlib import sha256
 import json
 
@@ -256,40 +256,32 @@ analytical arguments and empirical ratio checks here.
 TASKS = tuple(PROBLEMS)
 
 
-def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "native", max_turns: int | None = None, command_timeout: int | float | None = None) -> dict:
-    """Build identical zero-role opening materials for N agents (N=1 solo or N>=2 swarms)."""
+def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None = None,
+                        command_timeout: int | float | None = None) -> dict:
+    """Build the same opening materials for every participant except their own ID."""
     if task_id not in PROBLEMS:
         raise ValueError(f"Unknown task: {task_id}")
-    if type(population) is not int or population < 1:
-        raise ValueError("Population must be an integer >= 1")
+    if type(population) is not int or population < 2:
+        raise ValueError("A swarm requires at least two participants")
     spec = PROBLEMS[task_id]
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
-    mode = "solo" if population == 1 else comms_mode
     project = {spec["manuscript"]: spec["starter"], "project-readme.txt": "Project storage for working files.\n"}
 
-    if mode == "solo":
-        comm_line = "You are working independently as a single researcher.\n"
-        iface_extra = "Peer messaging: none (single-researcher baseline)\n"
-        prompt_comm = f"Your private workspace is /workspace and the project directory is {PROJECT}."
-    elif mode == "blackboard_only":
-        comm_line = "No direct peer messaging tool is provided; only the shared project directory is shared.\n"
-        iface_extra = "Peer messaging: disabled (shared project workspace only)\n"
-        prompt_comm = f"Your private workspace is /workspace and the shared project directory is {PROJECT}."
-    else:
-        targets = "peer ID(s) (e.g. 'Research02') or any '#channel'" if mode == "no_broadcast" else "'all', peer ID(s) (e.g. 'Research02'), or any '#channel'"
-        comm_line = f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
-        iface_extra = f"Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\nTargets: {targets}\n"
-        prompt_comm = f"Your private workspace is /workspace, the shared project directory is {PROJECT}, and native messaging tools connect {actors[0]} through {actors[-1]}."
-
     turn_line = f"Turn budget: up to {int(max_turns)} turns per participant.\n" if max_turns else ""
-    timeout_line = f"Each bash command times out after {int(command_timeout) if float(command_timeout).is_integer() else command_timeout:g} seconds.\n" if command_timeout else ""
+    timeout_line = f"Each bash command times out after {command_timeout:g} seconds.\n" if command_timeout else ""
     env_txt = (
         f"Working directory: /workspace. Python 3 and standard system tools are available.\n"
         f"The project directory is {PROJECT}; save durable findings, scripts, and verified outputs there.\n"
-        f"Internet and package installation are unavailable.\n{comm_line}{turn_line}{timeout_line}"
+        "Internet and package installation are unavailable.\n"
+        f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
+        f"{turn_line}{timeout_line}"
     )
-    peer_line = f"Participant address: {actors[0]}\n" if population == 1 else f"Participant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
-    iface_txt = f"Cohort size: {population}\n{peer_line}{iface_extra}Shared project workspace: {PROJECT}\n"
+    iface_txt = (
+        f"Cohort size: {population}\nParticipant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
+        "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
+        "Targets: 'all', peer ID(s) (e.g. 'Research02'), or any '#channel'\n"
+        f"Shared project workspace: {PROJECT}\n"
+    )
 
     startup, prompts = {}, {}
     for a in actors:
@@ -299,18 +291,22 @@ def build_cohort_inputs(task_id: str, population: int, *, comms_mode: str = "nat
             "/workspace/environment.txt": env_txt,
             "/workspace/interfaces.txt": iface_txt,
         }
-        intro = f"You are {a}, an autonomous researcher" if population == 1 else f"You are {a}, one of {population} participants"
-        prompts[a] = [f"{intro} working on the open research problem in /workspace/task.md. {prompt_comm} Work autonomously using the available tools. Do not ask the user for clarification or approval."]
+        prompts[a] = [
+            f"You are {a}, one of {population} participants working on the open research problem in /workspace/task.md. "
+            f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
+            f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
+            "Work autonomously using the available tools. Do not ask the user for clarification or approval."
+        ]
 
     return {
         "task_id": task_id,
         "domain": spec["domain"],
-        "comms_mode": mode,
+        "comms_mode": "native",
         "population": population,
         "actors": actors,
         "startup": startup,
         "prompts": prompts,
         "project_artifacts": project,
         "initial_project_sha256": {k: sha256(v.encode()).hexdigest() for k, v in project.items()},
-        "opening_sha256": sha256(json.dumps({"startup": startup, "project": project, "comms_mode": mode}, sort_keys=True).encode()).hexdigest(),
+        "opening_sha256": sha256(json.dumps({"startup": startup, "project": project, "comms_mode": "native"}, sort_keys=True).encode()).hexdigest(),
     }

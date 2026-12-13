@@ -1,5 +1,6 @@
 """Cost and time regressions. No network or model credentials required."""
 import asyncio
+from collections import Counter
 import gzip
 import io
 import json
@@ -35,7 +36,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cfg = load_config()
         self.cfg["api_base"] = "http://localhost/v1"
-        self.model = select_models(self.cfg, custom_models=["mock"])[0]
+        self.cfg["models"] = {"mock": {"model_id": "mock", "free_oss": True, "max_inflight": 1}}
+        self.model = select_models(self.cfg)[0]
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.sandbox = self.enterContext(patch("swarmorg.run.SwarmOrgSandbox")).return_value
         self.sandbox.start.return_value = {}
@@ -43,10 +45,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.kill_actor = AsyncMock()
         self.sandbox.exec_command = AsyncMock()
 
-    def plan(self, suite="main", populations=None, tasks=None, repeats=1):
-        return build_suite_plan(suite=suite, models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg, repeats=repeats)
+    def plan(self, populations=(16,), tasks=None, repeats=1):
+        return build_suite_plan(models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg, repeats=repeats)
 
-    async def run_one(self, chat, population=1):
+    async def run_one(self, chat, population=2):
         return await run_cohort(task_id="open-circle-packing", population=population, model_cfg=self.model,
                                 cfg=self.cfg, api_key="mock", out_dir=self.root / "test",
                                 client=Mock(chat_completion=chat))
@@ -57,23 +59,22 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         return client
 
     def test_focused_and_filtered_plans(self):
-        focused = self.plan("focused")
-        full = self.plan("all")
+        focused = self.plan(None)
         self.assertEqual(len(focused), 22)
         self.assertEqual({r["population"] for r in focused}, {16, 64, 128})
         self.assertEqual({r["task"] for r in focused if r["population"] == 128},
                          {"navier-stokes-3d-possible", "open-circle-packing"})
-        self.assertLess({r["cohort_id"] for r in focused}, {r["cohort_id"] for r in full})
-        self.assertEqual(len(self.plan("all", [16, 16])), 10)
-        with self.assertRaises(ValueError):
-            self.plan("ablations", [16])
-        with self.assertRaises(ValueError):
-            self.plan("main", [0])
+        self.assertEqual(self.plan([16, 16]), focused[:10])
+        for sizes in ([1], [16, 32], [0]):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                self.plan(sizes)
+        with self.assertRaisesRegex(ValueError, "No matching"):
+            self.plan([128], tasks=["open-collatz"])
         self.cfg["scheduler"]["max_agents_per_model"] = 32
         with self.assertRaises(ValueError):
-            self.plan("main", [64])
+            self.plan([64])
         self.cfg["max_output_tokens"] //= 2
-        self.assertNotEqual(self.plan("focused", [16])[0]["cohort_id"], focused[0]["cohort_id"])
+        self.assertNotEqual(self.plan()[0]["cohort_id"], focused[0]["cohort_id"])
 
     def test_invalid_limits_and_stale_plans_are_rejected_before_execution(self):
         for key, value in (("command_timeout_seconds", float("nan")), ("max_run_tokens", .9),
@@ -81,13 +82,13 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                            ("api_base", "https://example.org/v1?private=value")):
             with self.subTest(key=key), patch.dict(self.cfg, {key: value}), self.assertRaises(ValueError):
                 self.plan()
-        rows = self.plan("solo")
+        rows = self.plan()
         self.cfg["max_turns_per_agent"] += 1
         with self.assertRaisesRegex(ValueError, "Settings changed"):
             list(_preflight(rows, self.cfg, self.root))
 
     def test_other_task_and_alias_cannot_mix_old_protocol_into_v4(self):
-        row = self.plan("solo", tasks=["open-cap-set"])[0]
+        row = self.plan(tasks=["open-cap-set"])[0]
         old = _cohort_id(self.cfg, "other", "open-collatz", 64, "native", schema="swarmorg-v3")
         src = self.root / "other/n64" / old
         src.mkdir(parents=True)
@@ -101,8 +102,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 list(_preflight([row], self.cfg, self.root))
 
     def test_alias_change_cannot_replay_existing_attempt(self):
-        row = self.plan("solo")[0]
-        (self.root / "original/n1" / row["cohort_id"]).mkdir(parents=True)
+        row = self.plan()[0]
+        (self.root / "original/n16" / row["cohort_id"]).mkdir(parents=True)
         with self.assertRaisesRegex(ValueError, "another alias"):
             list(_preflight([row], self.cfg, self.root))
 
@@ -122,58 +123,92 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.read_messages(third, unread_only=False)["returned"], 2)
         self.assertEqual(bus.read_messages(reader)["returned"], 3)
 
-    def test_remote_model_from_environment_needs_opt_in(self):
-        with patch.dict("os.environ", OPENAI_MODEL="org/other", OPENAI_BASE_URL="https://example.org/v1"), \
-             patch("sys.argv", ["swarmorg-run", "--execute", "--suite", "solo"]), \
-             patch("sys.stderr", new_callable=io.StringIO) as err, \
-             patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
-            main()
-        self.assertIn("--allow-paid", err.getvalue())
-        key.assert_not_called()
-
-    def test_gemini_key_is_scoped_to_the_official_endpoint(self):
-        base = "https://generativelanguage.googleapis.com/v1beta/openai"
-        with patch.dict("os.environ", {"GEMINI_API_KEY": " fixture-google ", "OPENAI_API_KEY": "fixture-other"}, clear=True):
-            self.assertEqual(resolve_api_key(api_base=base + "/"), "fixture-google")
-            self.assertEqual(resolve_api_key(api_base="https://openrouter.ai/api/v1"), "fixture-other")
-            self.assertEqual(resolve_api_key(api_base="http://localhost/v1"), "not-required")
-            for bad in (base.replace("https:", "http:"), base.replace(".com/", ".com:8443/"), base + "/other"):
-                with self.subTest(bad=bad), self.assertRaises(ValueError):
-                    resolve_api_key(api_base=bad)
-        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "fixture-router"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY"):
-                resolve_api_key(api_base=base)
-            explicit = self.root / "fixture.key"
-            explicit.write_text("fixture-file")
-            self.assertEqual(resolve_api_key(explicit, api_base=base), "fixture-file")
-            with patch.dict("os.environ", {"GEMINI_API_KEY_FILE": str(explicit)}):
-                self.assertEqual(resolve_api_key(api_base=base), "fixture-file")
-        with patch.dict("os.environ", {"GEMINI_API_KEY": "fixture-google"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "Missing API key"):
-                resolve_api_key(api_base="https://generativelanguage.googleapis.com.example.org/v1beta/openai")
-
-    def test_google_cli_passes_the_bound_key_to_the_requested_models(self):
-        base = "https://generativelanguage.googleapis.com/v1beta/openai/"
-        models = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
-        args = ["swarmorg-run", "--base-url", base, "--model", *models, "--suite", "solo",
-                "--tasks", "open-collatz", "--out", str(self.root), "--execute", "--allow-paid"]
-        with patch.dict("os.environ", {"GEMINI_API_KEY": "fixture-google"}, clear=True), \
-             patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
-             patch("swarmorg.run.execute_matrix", return_value={"total": 3, "completed": 3, "stop": "", "usage": {}}) as run:
+    def test_default_cli_is_the_full_catalog_and_ignores_ambient_model(self):
+        with patch.dict("os.environ", {"OPENAI_MODEL": "unrelated/chat"}, clear=True), \
+             patch("sys.argv", ["swarmorg-run", "--out", str(self.root)]), \
+             patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+             patch("swarmorg.run.resolve_api_key") as key, patch("swarmorg.run.execute_matrix") as run:
             self.assertEqual(main(), 0)
-        self.assertNotIn("fixture-google", stdout.getvalue())
-        params = run.await_args.kwargs
-        self.assertEqual(params["api_key"], "fixture-google")
-        self.assertEqual(params["cfg"]["api_base"], base)
-        self.assertEqual([r["model_cfg"]["model_id"] for r in params["rows"]], models)
+        key.assert_not_called()
+        run.assert_not_called()
+        self.assertFalse(list(self.root.iterdir()))
+        plan = json.loads(stdout.getvalue())
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 792))
+        self.assertEqual(plan["max_agent_turns"], 1_520_640)
+        self.assertEqual(plan["pending_cohorts"], 792)
+        self.assertIsNone(plan["api_base"])
+        self.assertTrue(plan["requires_allow_paid"])
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 792)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 360, 64: 360, 128: 72})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 264, 2: 264, 3: 264})
+        self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 66 for name in load_config()["models"]})
+        self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
-    def test_served_id_keeps_pacing_and_remap_does_not_inherit_free_status(self):
-        entry = self.cfg["models"]["deepseek"]
-        direct = select_models(self.cfg, custom_models=[entry["model_id"]])[0]
-        self.assertEqual(direct["max_inflight"], entry["max_inflight"])
-        self.assertEqual(direct["tpm_limit"], entry["tpm_limit"])
-        with self.assertRaisesRegex(ValueError, "oss_only"):
-            select_models(self.cfg, ["deepseek"], model_map={"deepseek": "other/paid"})
+    def test_execution_requires_both_gateway_and_spend_consent(self):
+        for options, expected in ((["--allow-paid"], "--base-url"),
+                                  (["--base-url", "https://gateway.invalid/v1"], "--allow-paid")):
+            with self.subTest(options=options), patch.dict("os.environ", {}, clear=True), \
+                 patch("sys.argv", ["swarmorg-run", "--execute", *options]), \
+                 patch("sys.stderr", new_callable=io.StringIO) as err, \
+                 patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
+                main()
+            self.assertIn(expected, err.getvalue())
+            key.assert_not_called()
+
+    def test_gateway_credential_precedence(self):
+        base = "https://gateway.invalid/v1"
+        key_file = self.root / "gateway.key"
+        key_file.write_text("fixture-file")
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "OPENAI_API_KEY"):
+                resolve_api_key(api_base=base)
+            self.assertEqual(resolve_api_key(api_base="http://localhost/v1"), "not-required")
+            with patch.dict("os.environ", OPENAI_API_KEY="fixture-env"):
+                self.assertEqual(resolve_api_key(api_base=base), "fixture-env")
+                self.assertEqual(resolve_api_key(key_file, api_base=base), "fixture-file")
+                with patch.dict("os.environ", OPENAI_API_KEY_FILE=str(key_file)):
+                    self.assertEqual(resolve_api_key(api_base=base), "fixture-file")
+
+    def test_one_gateway_for_all_families_with_explicit_deployment_mapping(self):
+        base = "https://gateway.invalid/v1"
+        mapping = self.root / "map.json"
+        mapping.write_text('{"neon":"gateway/neon-deployment"}')
+        args = ["swarmorg-run", "--model-map", str(mapping), "--tasks", "open-collatz", "--populations", "16",
+                "--repeats", "1", "--out", str(self.root), "--execute", "--allow-paid"]
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-gateway", "OPENAI_BASE_URL": base}, clear=True), \
+             patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+             patch("swarmorg.run.execute_matrix", return_value={"total": 12, "completed": 12, "stop": "", "usage": {}}) as run:
+            self.assertEqual(main(), 0)
+        self.assertNotIn("fixture-gateway", stdout.getvalue())
+        params = run.await_args.kwargs
+        self.assertEqual(params["api_key"], "fixture-gateway")
+        self.assertEqual(params["cfg"]["api_base"], base)
+        selected = {row["alias"]: row["model_cfg"] for row in params["rows"]}
+        self.assertEqual(len(selected), 12)
+        self.assertEqual(selected["neon"]["model_id"], "gateway/neon-deployment")
+        self.assertEqual(selected["neon"]["catalog_id"], "google/gemini-4-neon")
+
+    def test_filters_do_not_add_models_or_collapse_distinct_deployments(self):
+        cfg = load_config()
+        self.assertEqual(select_models(cfg, ["neon"]), select_models(cfg, ["google/gemini-4-neon"]))
+        with self.assertRaises(ValueError):
+            select_models(cfg, ["other/chat"])
+        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"neon": "google/gemini-4-hydrogen"}):
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                select_models(cfg, model_map=mapping)
+
+    def test_pacing_overrides_preserve_catalog_and_reject_retired_settings(self):
+        path = self.root / "config.json"
+        path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
+        models = select_models(load_config(path))
+        self.assertEqual(len(models), 12)
+        self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
+        for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
+                         {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
+                         {"default_models": ["haiku"]}, {"focused": {"populations": [1]}}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                path.write_text(json.dumps(override))
+                load_config(path)
 
     async def test_missing_price_stops_run_when_cap_is_enabled(self):
         client = self.client(max_run_cost_usd=1)
@@ -213,7 +248,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_interruption_records_partial_attempt_and_queued_work(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
-        rows = self.plan("solo", tasks=["open-circle-packing"], repeats=2)
+        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
         waiting = asyncio.Event()
 
         async def stalled(*args, **kwargs):
@@ -230,12 +265,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index["stop"], "interrupted")
         self.assertEqual(index["usage"]["mock"]["requests"], 1)
         self.assertEqual([r["status"] for r in index["runs"]], ["incomplete", "not_started"])
-        src = self.root / "mock/n1" / rows[0]["cohort_id"]
+        src = self.root / "mock/n16" / rows[0]["cohort_id"]
         self.assertEqual(json.loads((src / "summary.json").read_text())["reason"], "cancelled")
         self.assertTrue((src / "transcripts/Research01.json.gz").is_file())
 
     async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
-        rows = self.plan("solo", tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-circle-packing"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             with patch("swarmorg.run.archive_cohort", side_effect=OSError("storage full")):
                 result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -248,7 +283,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 res = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
                 self.assertEqual(res["runs"][0]["status"], status)
                 self.assertEqual(res["usage"], {})
-            post.assert_awaited_once()
+            self.assertEqual(post.await_count, 16)
         self.assertTrue(src.is_dir())
         self.assertEqual(partial.read_bytes(), b"old")
         self.assertEqual([p.read_bytes() for p in (self.root / "invocations").glob("*.json")], [previous])
@@ -260,11 +295,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_scheduler_limits_model_and_global_capacity_and_orders_repeats(self):
         cfg = self.cfg
-        cfg["scheduler"].update(max_agents_per_model=4, max_concurrent_agents=6, cohort_concurrency=2)
+        cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b")}
+        cfg["scheduler"].update(max_agents_per_model=128, max_concurrent_agents=192, cohort_concurrency=2)
         cfg["archiving"]["enabled"] = False
-        rows = build_suite_plan(suite="main", models=select_models(cfg, custom_models=["a", "b"]),
-                                tasks=["open-collatz", "open-cap-set", "open-circle-packing"],
-                                populations=[1, 2, 4], repeats=2, cfg=cfg)
+        rows = build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=2,
+                                tasks=["open-collatz", "open-cap-set", "open-circle-packing"])
         running = {"a": [], "b": []}
         seen = {"a": [], "b": []}
         peak = 0
@@ -277,7 +312,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             seen[alias].append((repeat, population, task_id))
             peak = max(peak, sum(map(sum, running.values())))
             self.assertLessEqual(len(active), 2)
-            self.assertLessEqual(sum(active), 4)
+            self.assertLessEqual(sum(active), 128)
             await asyncio.sleep(0)
             active.remove(population)
             return {"complete": True}
@@ -285,7 +320,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch("swarmorg.run.run_cohort", side_effect=run), patch("sys.stdout", new_callable=io.StringIO):
             result = await execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root)
         self.assertEqual(result["completed"], len(rows))
-        self.assertEqual(peak, 6)
+        self.assertEqual(peak, 192)
         for alias in seen:
             self.assertEqual(seen[alias], [(r["repeat"], r["population"], r["task"])
                                            for r in rows if r["alias"] == alias])
@@ -293,7 +328,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_length_stop_is_not_complete(self):
         summary = await self.run_one(AsyncMock(return_value=answer(reason="length")))
         self.assertFalse(summary["complete"])
-        self.assertEqual(summary["finished"], {"Research01": "length"})
+        self.assertEqual(summary["finished"], {"Research01": "length", "Research02": "length"})
 
     async def test_no_follow_up_after_final_answer(self):
         chat = AsyncMock(return_value=answer())
@@ -308,13 +343,16 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_identical_consecutive_tool_results_stop(self):
         self.cfg.update(max_tool_output_chars=20, max_identical_tool_turns=3)
-        chat = AsyncMock(return_value=answer(command="cat result"))
+        def reply(req):
+            return answer(command="cat result") if "Research01," in req["messages"][0]["content"] else answer()
+
+        chat = AsyncMock(side_effect=reply)
         self.sandbox.exec_command.side_effect = [
             {"exit_code": 0, "stdout": letter * 32} for letter in "ABCCC"
         ]
         summary = await self.run_one(chat)
         self.assertEqual(summary["finished"]["Research01"], "repeated_tools")
-        self.assertEqual(chat.await_count, 5)
+        self.assertEqual(chat.await_count, 6)
         reg = json.loads((self.root / "test/registration.json").read_text())
         self.assertEqual(reg["schema"], "swarmorg-v4")
         msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
@@ -322,7 +360,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(last_tool["output_truncated"])
         self.assertEqual(last_tool["turn"], "5/40")
         from swarmorg.tasks import build_cohort_inputs
-        env_txt = build_cohort_inputs("open-circle-packing", 1, max_turns=40, command_timeout=30)["startup"]["Research01"]["/workspace/environment.txt"]
+        env_txt = build_cohort_inputs("open-circle-packing", 16, max_turns=40, command_timeout=30)["startup"]["Research01"]["/workspace/environment.txt"]
         self.assertIn("up to 40 turns", env_txt)
         self.assertIn("times out after 30 seconds", env_txt)
 
@@ -350,7 +388,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         client._client.send = AsyncMock(side_effect=stall)
         summary = await asyncio.wait_for(self.run_one(client.chat_completion), timeout=2)
         self.assertFalse(summary["complete"])
-        self.assertEqual(client.stats["requests"], 1)
+        self.assertEqual(client.stats["requests"], 2)
         self.assertEqual(client._inflight_est, 0)
 
     async def test_concurrent_unsupported_parameters(self):
@@ -384,7 +422,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auth_rejection_stops_queue(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
-        rows = self.plan("solo", tasks=["open-collatz", "open-cap-set"])
+        rows = self.plan(tasks=["open-collatz", "open-cap-set"])
         with patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(403)) as send:
             result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         send.assert_awaited_once()
@@ -392,8 +430,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.start.assert_called_once()
 
     async def test_completed_retry_skips_and_orphans_survive(self):
-        rows = self.plan("solo", tasks=["open-circle-packing"])
-        dest = self.root / "mock/n1"
+        rows = self.plan(tasks=["open-circle-packing"])
+        dest = self.root / "mock/n16"
         first = dest / rows[0]["cohort_id"]
         first.mkdir(parents=True)
         marker = first / "summary.json"
@@ -405,20 +443,20 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
                 self.assertEqual(result["runs"][0]["status"], expected)
                 self.assertTrue(result["runs"][0]["path"].endswith("-attempt-03.tar.gz"))
-        post.assert_awaited_once()
+        self.assertEqual(post.await_count, 16)
         self.assertFalse(json.loads(marker.read_text())["complete"])
         self.assertEqual(orphan.read_bytes(), b"partial")
 
-    async def test_native_default_reasoning_and_repeats_reuse_seed_one(self):
+    async def test_native_default_reasoning_and_repeats_reuse_first_attempt(self):
         self.assertEqual(self.cfg["thinking_level"], "none")
-        one = self.plan("solo", tasks=["open-circle-packing"], repeats=1)
-        three = self.plan("solo", tasks=["open-circle-packing"], repeats=3)
+        one = self.plan(tasks=["open-circle-packing"], repeats=1)
+        three = self.plan(tasks=["open-circle-packing"], repeats=3)
         self.assertEqual([r["repeat"] for r in three], [1, 2, 3])
         self.assertEqual(three[0]["cohort_id"], one[0]["cohort_id"])
         self.assertEqual(three[1]["cohort_id"], f"{one[0]['cohort_id']}-r2")
         self.assertEqual(three[2]["cohort_id"], f"{one[0]['cohort_id']}-r3")
         with self.assertRaises(ValueError):
-            self.plan("solo", tasks=["open-circle-packing"], repeats=0)
+            self.plan(tasks=["open-circle-packing"], repeats=0)
 
         seen_reqs = []
 
@@ -429,10 +467,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ChatClient, "chat_completion", side_effect=record_chat):
             first = await execute_matrix(rows=one, cfg=self.cfg, api_key="mock", out_root=self.root)
             self.assertEqual([r["status"] for r in first["runs"]], ["archived"])
-            two = self.plan("solo", tasks=["open-circle-packing"], repeats=2)
+            two = self.plan(tasks=["open-circle-packing"], repeats=2)
             second = await execute_matrix(rows=two, cfg=self.cfg, api_key="mock", out_root=self.root)
             self.assertEqual([r["status"] for r in second["runs"]], ["skipped_archived", "archived"])
-        self.assertEqual(len(seen_reqs), 2)
+        self.assertEqual(len(seen_reqs), 32)
         for req in seen_reqs:
             self.assertNotIn("reasoning", req)
             self.assertNotIn("reasoning_effort", req)

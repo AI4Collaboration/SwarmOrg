@@ -20,7 +20,7 @@ from swarmorg.tasks import build_cohort_inputs
 class SandboxTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sandbox, "resolve_docker_image", return_value="fixture"):
-            self.sb = sandbox.SwarmOrgSandbox(build_cohort_inputs("open-collatz", 1), load_config())
+            self.sb = sandbox.SwarmOrgSandbox(build_cohort_inputs("open-collatz", 2), load_config())
 
     def test_concurrent_startup_shares_docker_lookups(self):
         start = threading.Barrier(8, timeout=3)

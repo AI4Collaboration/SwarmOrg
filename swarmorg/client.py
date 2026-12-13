@@ -257,7 +257,7 @@ class ChatClient:
         self._win_tok = 0
         self._inflight_est = 0
         self._cooldown = 0.0
-        self._drop_reasoning = "openrouter.ai" not in self.api_base.lower()
+        self._drop_reasoning = False
         self._drop_effort = False
         self._use_mct = False
         self._drop_stream_options = False

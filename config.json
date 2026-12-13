@@ -1,23 +1,27 @@
 {
-  "api_base": "https://openrouter.ai/api/v1",
-  "populations": [16, 64, 128],
+  "api_base": "",
+  "default_suite": "focused",
+  "repeats": 3,
   "focused": {
     "populations": [16, 64],
     "stress_population": 128,
     "stress_tasks": ["navier-stokes-3d-possible", "open-circle-packing"]
   },
-  "ablations": {
-    "populations": [64, 128],
-    "tasks": ["open-circle-packing", "open-ramsey-r55", "navier-stokes-3d-possible"]
-  },
   "oss_only": true,
   "models": {
-    "glm-flash": { "model_id": "z-ai/glm-5.3-flash", "free_oss": true, "tpm_limit": 9000000, "max_inflight": 128 },
-    "kimi":      { "model_id": "moonshotai/kimi-k3.1-pro", "free_oss": true, "tpm_limit": 9000000, "max_inflight": 128 },
-    "deepseek":  { "model_id": "deepseek/deepseek-v4.1-flash-1017", "free_oss": true, "tpm_limit": 7500000, "max_inflight": 80 },
-    "nemotron":  { "model_id": "nvidia/nemotron-3-ultra-550b-a55b", "free_oss": true, "tpm_limit": 0, "max_inflight": 128 }
+    "haiku":         { "model_id": "anthropic/claude-haiku-5.5" },
+    "sonnet":        { "model_id": "anthropic/claude-sonnet-5.5" },
+    "hydrogen":      { "model_id": "google/gemini-4-hydrogen" },
+    "neon":          { "model_id": "google/gemini-4-neon" },
+    "ds-v4-flash":   { "model_id": "deepseek/deepseek-v4-flash-0731" },
+    "ds-v4-pro":     { "model_id": "deepseek/deepseek-v4-pro-0813" },
+    "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
+    "glm-5.3-flash": { "model_id": "z-ai/glm-5.3-flash" },
+    "glm-5.3":       { "model_id": "z-ai/glm-5.3" },
+    "glm-5.4":       { "model_id": "z-ai/glm-5.4" },
+    "kimi-k3":       { "model_id": "moonshotai/kimi-k3" },
+    "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" }
   },
-  "default_models": ["glm-flash", "kimi", "deepseek", "nemotron"],
   "thinking_level": "none",
   "max_output_tokens": 65536,
   "max_turns_per_agent": 40,
@@ -30,7 +34,7 @@
   "max_identical_tool_turns": 3,
   "max_run_tokens": 0,
   "max_run_cost_usd": 0,
-  "comms": { "mode": "native", "allow_broadcast": true, "allow_channels": true, "unread_badge": true, "max_read_chars": 24000 },
+  "comms": { "mode": "native", "unread_badge": true, "max_read_chars": 24000 },
   "sandbox": {
     "image": "swarmorg-sci:latest",
     "account_memory_default_mb": 512,

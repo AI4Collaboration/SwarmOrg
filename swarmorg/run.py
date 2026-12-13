@@ -31,7 +31,6 @@ PROTOCOL = "swarmorg-v4"
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-_GEMINI_HOST = "generativelanguage.googleapis.com"
 
 
 def _expand(obj: Any) -> Any:
@@ -45,10 +44,28 @@ def _expand(obj: Any) -> Any:
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
     cfg = json.loads(Path(__file__).with_name("config.json").read_bytes())
     if path is not None:
-        for key, value in json.loads(Path(path).expanduser().read_text()).items():
-            if isinstance(value, dict) and key != "models":
-                value = {**cfg.get(key, {}), **value}
-            cfg[key] = value
+        overrides = json.loads(Path(path).expanduser().read_text())
+        if not isinstance(overrides, dict) or overrides.keys() - cfg.keys():
+            raise ValueError("Expected a JSON object with settings from config.json")
+        for key, value in overrides.items():
+            if key == "models":
+                if not isinstance(value, dict) or value.keys() - cfg["models"].keys():
+                    raise ValueError("Per-model settings must use catalog aliases")
+                for alias, settings in value.items():
+                    entry = cfg["models"][alias]
+                    if (not isinstance(settings, dict) or settings.keys() - {"model_id", "tpm_limit", "rpm_limit", "max_inflight"}
+                            or settings.get("model_id", entry["model_id"]) != entry["model_id"]):
+                        raise ValueError("Only pacing can be overridden per model; use --model-map for deployment IDs")
+                    entry.update(settings)
+            elif key in ("default_suite", "focused", "repeats", "oss_only", "comms"):
+                if value != cfg[key]:
+                    raise ValueError(f"Cannot override {key} in the focused matrix")
+            elif isinstance(cfg[key], dict):
+                if not isinstance(value, dict) or value.keys() - cfg[key].keys():
+                    raise ValueError(f"Invalid {key} settings")
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
     cfg = _expand(cfg)
     if os.environ.get("OPENAI_BASE_URL"):
         cfg["api_base"] = os.environ["OPENAI_BASE_URL"].strip()
@@ -58,73 +75,55 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
 
 
 def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
-    url = urlparse(api_base)
-    gemini = url.hostname == _GEMINI_HOST
-    if gemini and (url.scheme != "https" or url.netloc.lower() not in (_GEMINI_HOST, f"{_GEMINI_HOST}:443")
-                   or url.path.rstrip("/") != "/v1beta/openai" or url.params or url.query or url.fragment):
-        raise ValueError("Use https://generativelanguage.googleapis.com/v1beta/openai/ for Gemini")
+    """Use one credential for the supplied gateway, regardless of model family."""
+    if key_file is None and (filename := os.getenv("OPENAI_API_KEY_FILE")):
+        key_file = Path(filename)
     if key_file:
         key = key_file.expanduser().read_text().strip()
         if not key:
-            raise ValueError("Empty --key-file")
+            raise ValueError("Empty gateway key file")
         return key
-    if url.hostname in _LOCAL_HOSTS:
+    if key := os.getenv("OPENAI_API_KEY", "").strip():
+        return key
+    if urlparse(api_base).hostname in _LOCAL_HOSTS:
         return "not-required"
-    if gemini:
-        # Do not fall back to another provider's credentials, or vice versa.
-        if (cand := os.environ.get("GEMINI_API_KEY_FILE")) and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
-            return v
-        if key := os.environ.get("GEMINI_API_KEY", "").strip():
-            return key
-        raise RuntimeError("Missing Gemini API key. Set GEMINI_API_KEY, GEMINI_API_KEY_FILE, or pass --key-file.")
-    for cand in (os.environ.get("OPENAI_API_KEY_FILE"), os.environ.get("OPENROUTER_API_KEY_FILE")):
-        if cand and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
-            return v
-    for env in ("OPENAI_API_KEY", "OPENROUTER_API_KEY"):
-        if v := os.environ.get(env, "").strip():
-            return v
-    raise RuntimeError("Missing API key. Set OPENAI_API_KEY (or OPENROUTER_API_KEY) or --key-file (optional for localhost).")
+    raise RuntimeError("Set OPENAI_API_KEY, OPENAI_API_KEY_FILE or --key-file for the gateway.")
 
 
-def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_only: bool | None = None, custom_models: list[str] | None = None, model_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    if custom_models:
-        out, seen = [], set()
-        catalog = {m["model_id"]: m for m in cfg["models"].values()}
-        for mid in dict.fromkeys(m.strip() for m in custom_models if m.strip()):
-            if mid in cfg["models"]:
-                e = {"alias": mid, **cfg["models"][mid]}
-                if model_map and mid in model_map: e["model_id"] = model_map[mid]
-                out.append(e); seen.add(mid); continue
-            base = re.sub(r"[^a-zA-Z0-9._-]+", "-", mid.rsplit("/", 1)[-1]).strip("-._").lower() or "model"
-            al, i = base, 2
-            while al in seen or al in cfg["models"]:
-                al, i = f"{base}-{i}", i + 1
-            seen.add(al)
-            # Passing a served ID instead of its alias must not drop its pacing limits.
-            out.append({"model_id": mid, "free_oss": False, "tpm_limit": 0,
-                        "max_inflight": cfg["scheduler"]["max_agents_per_model"],
-                        **catalog.get(mid, {}), "alias": al})
-        return out
-    enforce = cfg.get("oss_only", True) if oss_only is None else oss_only
-    chosen = list(dict.fromkeys(aliases or cfg["default_models"]))
-    if bad := [n for n in chosen if n not in cfg["models"]]:
-        raise ValueError(f"Unknown model alias(es): {bad}. Pass --model <served-id> for arbitrary models.")
-    models = [{"alias": n, **cfg["models"][n]} for n in chosen]
-    for model in models:
-        if model_map and model["alias"] in model_map:
-            model["model_id"] = model_map[model["alias"]]
-    free = _free_models(cfg)
-    if enforce and (blocked := [m["alias"] for m in models if m["model_id"] not in free]):
-        raise ValueError(f"Non-OSS models blocked under oss_only: {blocked}")
-    return models
+def select_models(cfg: dict, aliases: list[str] | None = None, *, model_map: dict[str, str] | None = None) -> list[dict]:
+    """The catalog is the roster. CLI filters cannot add or silently substitute models."""
+    catalog = cfg["models"]
+    if not isinstance(catalog, dict) or not catalog:
+        raise ValueError("Expected a nonempty model catalog")
+    by_id = {entry["model_id"]: name for name, entry in catalog.items()}
+    if len(by_id) != len(catalog):
+        raise ValueError("Duplicate model IDs in config.json")
+    if model_map is None:
+        model_map = {}
+    if not isinstance(model_map, dict) or model_map.keys() - catalog.keys():
+        raise ValueError("--model-map must map known catalog aliases to gateway IDs")
+    served = {name: model_map.get(name, m["model_id"]) for name, m in catalog.items()}
+    if not all(isinstance(mid, str) and mid and mid == mid.strip() for mid in served.values()):
+        raise ValueError("Expected nonempty gateway model IDs without surrounding whitespace")
+    if len(set(served.values())) != len(served) or any(by_id.get(mid, name) != name for name, mid in served.items()):
+        raise ValueError("Gateway IDs cannot collide with a different catalog entry")
+    chosen = dict.fromkeys(by_id.get(name, name) for name in (catalog if aliases is None else aliases))
+    if not chosen or chosen.keys() - catalog.keys():
+        raise ValueError("Select aliases or model IDs from config.json")
+    return [
+        {**catalog[name], "alias": name, "catalog_id": catalog[name]["model_id"], "model_id": served[name]}
+        for name in chosen
+    ]
 
 
-def _free_models(cfg):
-    return {m["model_id"] for m in cfg["models"].values() if m.get("free_oss") is True}
+def _requires_opt_in(cfg, models):
+    # Open weights do not imply free inference on a collaborator's gateway.
+    free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss") is True}
+    return cfg["oss_only"] and any(m["model_id"] not in free for m in models)
 
 
 def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = PROTOCOL):
-    # Suite names, concurrency and run-wide spend limits do not change a cell.
+    # Model selection, scheduling and run-wide spend limits do not change a cell.
     settings = {k: cfg[k] for k in (
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
@@ -152,25 +151,31 @@ def _validate_limits(cfg):
             raise ValueError(f"{key} must be finite and positive")
     if type(cfg["max_identical_tool_turns"]) is not int or cfg["max_identical_tool_turns"] < 0:
         raise ValueError("max_identical_tool_turns must be a non-negative integer")
-    for section, keys in (("archiving", ("enabled", "remove_source")),
-                          ("comms", ("allow_broadcast", "allow_channels", "unread_badge"))):
+    for section, keys in (("archiving", ("enabled", "remove_source")), ("comms", ("unread_badge",))):
         for key in keys:
             if not isinstance(cfg[section][key], bool):
                 raise ValueError(f"{section}.{key} must be a boolean")
-    url = urlparse(cfg["api_base"])
-    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
-        raise ValueError("Expected an HTTP(S) API base URL without credentials, query or fragment")
-    if url.port == 0:
-        raise ValueError("Invalid API port")
+    if not isinstance(cfg["api_base"], str):
+        raise ValueError("Expected a gateway URL string")
+    if cfg["api_base"]:
+        url = urlparse(cfg["api_base"])
+        if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+            raise ValueError("Expected an HTTP(S) API base URL without credentials, query or fragment")
+        if url.port == 0:
+            raise ValueError("Invalid API port")
     _budget(cfg)
     return min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
 
 
-def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[str] | None, populations: list[int] | None, cfg: dict[str, Any], repeats: int = 1) -> list[dict[str, Any]]:
-    if suite not in {"main", "solo", "all", "focused", "ablations"}:
+def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
+                     tasks: list[str] | None = None, populations: list[int] | None = None,
+                     repeats: int | None = None) -> list[dict]:
+    suite = cfg["default_suite"] if suite is None else suite
+    repeats = cfg["repeats"] if repeats is None else repeats
+    if suite != "focused":
         raise ValueError(f"Unknown suite: {suite}")
-    if type(repeats) is not int or repeats < 1:
-        raise ValueError("repeats must be positive")
+    if type(repeats) is not int or not 1 <= repeats <= cfg["repeats"]:
+        raise ValueError(f"Select between 1 and {cfg['repeats']} repetitions")
     for model in models:
         if not isinstance(model.get("model_id"), str) or not model["model_id"].strip():
             raise ValueError("Expected nonempty model IDs")
@@ -187,47 +192,36 @@ def build_suite_plan(*, suite: str, models: list[dict[str, Any]], tasks: list[st
     ):
         raise ValueError("Invalid or duplicate model alias")
     cap = _validate_limits(cfg)
-    if populations and any(type(n) is not int or n < 1 for n in populations):
-        raise ValueError("Populations must be positive")
+    focused = cfg["focused"]
+    sizes = [*focused["populations"], focused["stress_population"]]
+    if any(type(n) is not int or n < 2 for n in sizes) or len(set(sizes)) != len(sizes):
+        raise ValueError("Expected distinct swarm sizes of at least two agents")
+    if populations is not None and set(populations).difference(sizes):
+        raise ValueError(f"Select populations from {sizes}")
+    if not focused["stress_tasks"] or set(focused["stress_tasks"]).difference(TASKS):
+        raise ValueError("Invalid stress tasks in config.json")
     if tasks and set(tasks).difference(TASKS):
         raise ValueError("Unknown task in selection")
     mode = cfg["comms"]["mode"]
-    if mode not in ("native", "blackboard_only", "no_broadcast"):
-        raise ValueError(f"Unknown communication mode: {mode}")
-    if suite in ("ablations", "all") and mode != "native":
-        raise ValueError("Select a suite or override the communication mode, not both")
+    if mode != "native":
+        raise ValueError("The focused matrix requires native messaging")
     rows = []
-
-    def add(sizes, problems, comms, repeat: int):
-        for n in dict.fromkeys(sizes):
+    for repeat in range(1, repeats + 1):
+        for n in sizes:
             if populations is not None and n not in populations:
                 continue
-            if type(n) is not int or not 1 <= n <= cap:
+            if n > cap:
                 raise ValueError(f"N={n} outside the configured agent budget (1..{cap})")
-            effective = "solo" if n == 1 else comms
-            for task in dict.fromkeys(problems):
+            problems = focused["stress_tasks"] if n == focused["stress_population"] else TASKS
+            for task in problems:
                 if tasks is not None and task not in tasks:
                     continue
                 for model in models:
                     rows.append({
-                        "suite": "main" if effective == "native" else effective,
-                        "comms_mode": effective, "alias": model["alias"], "model_cfg": model,
+                        "suite": suite, "comms_mode": mode, "alias": model["alias"], "model_cfg": model,
                         "task": task, "population": n, "repeat": repeat,
-                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, effective, repeat),
+                        "cohort_id": _cohort_id(cfg, model["model_id"], task, n, mode, repeat),
                     })
-
-    for repeat in range(1, repeats + 1):
-        if suite in ("solo", "all"):
-            add([1], TASKS, "solo", repeat)
-        if suite in ("main", "all"):
-            add(populations if suite == "main" and populations else cfg["populations"], TASKS, mode, repeat)
-        if suite == "focused":
-            focused = cfg["focused"]
-            add(focused["populations"], TASKS, mode, repeat)
-            add([focused["stress_population"]], focused["stress_tasks"], mode, repeat)
-        if suite in ("ablations", "all"):
-            for restriction in ("no_broadcast", "blackboard_only"):
-                add(cfg["ablations"]["populations"], cfg["ablations"]["tasks"], restriction, repeat)
     if not rows:
         raise ValueError("No matching cohorts; check --suite, --tasks and --populations")
     if len({r["cohort_id"] for r in rows}) != len(rows):
@@ -328,7 +322,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     inputs = build_cohort_inputs(
-        task_id, population, comms_mode=cfg["comms"]["mode"],
+        task_id, population,
         max_turns=int(cfg["max_turns_per_agent"]),
         command_timeout=cfg["command_timeout_seconds"],
     )
@@ -345,22 +339,21 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
 
 async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir, *, repeat: int = 1):
     ccfg = cfg["comms"]
-    mode, population = inputs["comms_mode"], inputs["population"]
-    allow_bc = mode not in ("no_broadcast", "blackboard_only", "solo") and bool(ccfg.get("allow_broadcast", True))
-    allow_ch = mode not in ("blackboard_only", "solo") and bool(ccfg.get("allow_channels", True))
-    bus = MessageBus(inputs["actors"], allow_broadcast=allow_bc, allow_channels=allow_ch, max_read_chars=int(ccfg.get("max_read_chars", 24000))) if mode not in ("blackboard_only", "solo") else None
-    tools = [{"type": "function", "function": t} for t in ([BASH_TOOL] + (comms_tools(allow_broadcast=allow_bc, allow_channels=allow_ch) if bus else []))]
+    population = inputs["population"]
+    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"])
+    tools = [{"type": "function", "function": t} for t in [BASH_TOOL, *comms_tools()]]
 
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     registration = {
         "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
+        "catalog_id": model_cfg.get("catalog_id", model_cfg["model_id"]),
         "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
         "prompt_sha256": hashlib.sha256(json.dumps(inputs["prompts"], sort_keys=True).encode()).hexdigest(),
         "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
         "command_timeout_seconds": cfg["command_timeout_seconds"],
         "request_timeout_seconds": cfg["request_timeout_seconds"], "max_retries": cfg["max_retries"],
-        "comms": {**ccfg, "mode": mode, "allow_broadcast": allow_bc, "allow_channels": allow_ch},
+        "comms": ccfg,
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
         "max_identical_tool_turns": repeat_limit, "max_tool_output_chars": cfg["max_tool_output_chars"],
@@ -394,17 +387,17 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                         pay["output_truncated"] = True
             if res.get("output_truncated"):
                 pay["output_truncated"] = True
-            if bus and ccfg.get("unread_badge", True) and (b := bus.unread_badge(actor)):
+            if ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
             return pay
-        if bus and name == "send_message":
+        if name == "send_message":
             return bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
-        if bus and name == "read_messages":
+        if name == "read_messages":
             try:
                 return bus.read_messages(actor, unread_only=bool(args.get("unread_only", True)), scope=str(args.get("scope", "all")), limit=int(args.get("limit") or 30), after_seq=args.get("after_seq"))
             except (TypeError, ValueError, OverflowError):
                 return {"ok": False, "error": "Expected integer limit and after_seq"}
-        if bus and allow_ch and name == "list_channels":
+        if name == "list_channels":
             return bus.list_channels(actor)
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
@@ -500,8 +493,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         if not errors:
             errors["runner"] = repr(exc)
     finally:
-        if bus:
-            saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
+        saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
         final_meta, *saved = await _finish_io(asyncio.gather(
             asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True))
         if isinstance(final_meta, Exception):
@@ -520,7 +512,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         "complete": not errors and reason == "all_finished" and len(finished) == population,
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
-        "messages": bus.total_messages if bus else 0, "final": final_meta,
+        "messages": bus.total_messages, "final": final_meta,
     }
     _write_json(out_dir / "summary.json", summary)
     if reason == "cancelled":
@@ -538,8 +530,7 @@ def _scratch_root(root: Path, cfg: dict) -> Path:
 
 
 def _paths(root: Path, cfg: dict, row: dict) -> tuple[Path, Path]:
-    prefix = Path() if row["suite"] in ("main", "solo") else Path("ablations") / row["suite"]
-    rel = prefix / row["alias"] / f"n{row['population']}"
+    rel = Path(row["alias"]) / f"n{row['population']}"
     return root / rel, _scratch_root(root, cfg) / rel
 
 
@@ -625,8 +616,7 @@ def _preflight(rows, cfg, out_root):
         if cid != _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], row["repeat"]):
             raise ValueError(f"Settings changed after planning {cid}; rebuild the plan")
         # Also recognize abandoned legacy attempts without any registration.
-        tag = "" if row["comms_mode"] in ("native", "solo") else "|" + row["comms_mode"]
-        key = f"{model}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}{tag}"
+        key = f"{model}|{row['task']}|{row['population']}|{cfg['thinking_level']}|{cfg['max_turns_per_agent']}"
         old_v2 = f"{row['task']}-n{row['population']}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
         old_v3 = _cohort_id(cfg, model, row["task"], row["population"], row["comms_mode"], schema="swarmorg-v3")
         if old_v2 in attempts or old_v3 in attempts:
@@ -658,7 +648,11 @@ def _analyze_archives(root: Path):
 
 
 async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path,
-                         analyze: bool = False) -> dict[str, Any]:
+                         analyze: bool = False, allow_paid: bool = False) -> dict[str, Any]:
+    if not cfg["api_base"]:
+        raise ValueError("Set OPENAI_BASE_URL or pass --base-url before execution")
+    if not allow_paid and _requires_opt_in(cfg, (row["model_cfg"] for row in rows)):
+        raise ValueError("Execution requires explicit --allow-paid consent")
     out_root = out_root.expanduser().resolve()
     if out_root.is_relative_to(REPO):
         raise ValueError("Output must be outside the repository")
@@ -708,11 +702,10 @@ async def _execute(rows, states, cfg, api_key, out_root):
             if al not in clients:
                 clients[al] = _client(cfg, r["model_cfg"], api_key, budget)
                 index["usage"][al] = clients[al].stats
-            rcfg = {**cfg, "comms": {**cfg["comms"], "mode": r["comms_mode"]}}
             for ti in range(1, cfg["max_attempts"] + 1):
                 print(f"START {al} {rdir.name}", flush=True)
                 try:
-                    last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=rcfg, api_key=api_key, out_dir=rdir, client=clients[al], repeat=r.get("repeat", 1))
+                    last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg, api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
                 except Exception as exc:
                     last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
                     if rdir.is_dir() and not (rdir / "summary.json").exists():
@@ -806,57 +799,55 @@ async def _execute(rows, states, cfg, api_key, out_root):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Run SwarmOrg agent swarm sweeps against any OpenAI-compatible API.")
-    ap.add_argument("--config", type=Path, default=None, help="Config JSON path (default: config.json)")
-    ap.add_argument("--base-url", default=None, help="Any OpenAI-compatible API base URL")
-    selection = ap.add_mutually_exclusive_group()
-    selection.add_argument("--model", nargs="+", help="Served model ID(s) (also reads OPENAI_MODEL)")
-    selection.add_argument("--models", nargs="+", help="Catalog model aliases from config.json")
-    ap.add_argument("--model-map", type=Path, default=None, help="JSON mapping catalog aliases to served model IDs")
-    ap.add_argument("--suite", choices=("main", "solo", "ablations", "all", "focused"), default="main")
-    ap.add_argument("--tasks", nargs="+", choices=TASKS, default=None)
-    ap.add_argument("--populations", nargs="+", type=int, default=None)
-    ap.add_argument("--repeats", type=int, default=1, help="Independent repeats per cohort cell (repeat 1 keeps unsuffixed archive name)")
+    ap = argparse.ArgumentParser(description="Preview or run the SwarmOrg focused matrix on one OpenAI-compatible gateway.",
+                                 allow_abbrev=False)
+    ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
+    ap.add_argument("--base-url", help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
+    ap.add_argument("--models", "--model", nargs="+", help="Filter by catalog aliases or IDs (default: full catalog)")
+    ap.add_argument("--model-map", type=Path, help="JSON mapping catalog aliases to gateway deployment IDs")
+    ap.add_argument("--suite", choices=("focused",), help="Study suite from config.json")
+    ap.add_argument("--tasks", nargs="+", metavar="TASK", choices=TASKS, help="Filter by task ID")
+    ap.add_argument("--populations", nargs="+", type=int, metavar="N", help="Filter the configured sizes")
+    ap.add_argument("--repeats", type=int, help="Select the first K repetitions (default: all configured repetitions)")
     ap.add_argument("--max-turns", type=int, default=None)
     ap.add_argument("--cohort-seconds", type=int, default=None)
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
-    ap.add_argument("--comms-mode", choices=("native", "no_broadcast", "blackboard_only"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
     ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
     ap.add_argument("--rpm-limit", type=int, default=None, help="Override per-model requests-per-minute pacing cap")
     ap.add_argument("--max-inflight", type=int, default=None, help="Override per-model concurrent HTTP request cap")
-    ap.add_argument("--allow-paid", action="store_true", help="Allow remote models not marked free_oss in config.json")
+    ap.add_argument("--allow-paid", action="store_true", help="Acknowledge that gateway inference may be billed")
     ap.add_argument("--key-file", type=Path, default=None)
-    ap.add_argument("--out", type=Path, default=Path("../swarmorg-runs"))
+    ap.add_argument("--out", type=Path, default=Path("../swarmorg-v4"))
     ap.add_argument("--no-analyze", action="store_true")
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
-    if args.base_url: cfg["api_base"] = args.base_url.strip()
+    try:
+        cfg = load_config(args.config)
+        mmap = json.loads(args.model_map.expanduser().read_bytes()) if args.model_map else None
+    except (OSError, ValueError) as exc:
+        ap.error(str(exc))
+    if args.base_url is not None: cfg["api_base"] = args.base_url.strip()
+    if args.suite is not None: cfg["default_suite"] = args.suite
     if args.max_turns is not None: cfg["max_turns_per_agent"] = args.max_turns
     if args.cohort_seconds is not None: cfg["cohort_seconds"] = args.cohort_seconds
     if args.thinking_level is not None: cfg["thinking_level"] = args.thinking_level
-    if args.comms_mode is not None: cfg["comms"]["mode"] = args.comms_mode
     if args.max_run_cost_usd is not None: cfg["max_run_cost_usd"] = args.max_run_cost_usd
     if args.max_run_tokens is not None: cfg["max_run_tokens"] = args.max_run_tokens
 
-    mmap = json.loads(args.model_map.expanduser().read_text()) if args.model_map else None
-    custom = args.model or ([x.strip() for x in os.environ.get("OPENAI_MODEL", "").split(",") if x.strip()] if not args.models else None)
     out = args.out.expanduser().resolve()
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
-        models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
+        models = select_models(cfg, args.models, model_map=mmap)
         for m in models:
             if args.rpm_limit is not None:
                 m["rpm_limit"] = args.rpm_limit
             if args.max_inflight is not None:
                 m["max_inflight"] = args.max_inflight
-        rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
-        free = _free_models(cfg)
-        remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS
-        requires_opt_in = remote and any(m["model_id"] not in free for m in models)
+        rows = build_suite_plan(models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
+        requires_opt_in = _requires_opt_in(cfg, models)
         if not args.execute:
             states = list(_preflight(rows, cfg, out))
     except ValueError as exc:
@@ -865,25 +856,29 @@ def main() -> int:
     if not args.execute:
         pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
         print(json.dumps({
-            "protocol": PROTOCOL, "api_base": cfg["api_base"], "suite": args.suite, "total_cohorts": len(rows),
+            "protocol": PROTOCOL, "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"],
+            "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "requires_allow_paid": requires_opt_in,
-            "models": [{"alias": m["alias"], "model_id": m["model_id"]} for m in models],
+            "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"]} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
                      for r, (status, _) in zip(rows, states)],
         }, indent=2))
         return 0
 
+    if not cfg["api_base"]:
+        ap.error("Set OPENAI_BASE_URL or pass --base-url before execution")
     if requires_opt_in and not args.allow_paid:
-        ap.error("Remote model not marked free_oss; explicitly pass --allow-paid to execute")
+        ap.error("Gateway inference may be billed; explicitly pass --allow-paid to execute")
     try:
         api_key = resolve_api_key(args.key_file, api_base=cfg["api_base"])
-        res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out, analyze=not args.no_analyze))
+        res = asyncio.run(execute_matrix(rows=rows, cfg=cfg, api_key=api_key, out_root=out,
+                                         analyze=not args.no_analyze, allow_paid=args.allow_paid))
     except BlockingIOError:
         ap.error(f"Output directory is already in use: {out}")
-    except (ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         ap.error(str(exc))
     bad = res["total"] - res["completed"]
     print(f"Completed or reused {res['total'] - bad}/{res['total']} cohorts ({bad} incomplete)", flush=True)

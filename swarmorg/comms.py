@@ -16,7 +16,7 @@ def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
 
 
 class MessageBus:
-    def __init__(self, actors: list[str], *, allow_broadcast: bool = True, allow_channels: bool = True, max_read_chars: int = 24_000):
+    def __init__(self, actors: list[str], *, max_read_chars: int = 24_000):
         self.actors = list(actors)
         self.actor_set = set(actors)
         self._aliases: dict[str, str] = {}
@@ -26,8 +26,6 @@ class MessageBus:
                 n = int(m.group(1))
                 for k in (f"r{n}", f"r{n:02d}", f"research{n}", f"research{n:02d}"):
                     self._aliases[k] = a
-        self.allow_broadcast = allow_broadcast
-        self.allow_channels = allow_channels
         self.max_read_chars = max_read_chars
         self._lock = threading.Lock()
         self._messages: list[dict[str, Any]] = []
@@ -83,11 +81,6 @@ class MessageBus:
                 bad.append(tok)
         if bad:
             return {"ok": False, "error": f"Invalid target(s): {bad}"}
-        if want_pub and not self.allow_broadcast:
-            return {"ok": False, "error": "Public broadcast (`all`) is disabled."}
-        if chans and not self.allow_channels:
-            return {"ok": False, "error": "Topic #channels are disabled."}
-
         trimmed, subj = body[:MAX_BODY_CHARS], (str(subject).strip()[:200] if subject else None)
         envelopes = ([("public", None, ["all"])] if want_pub else []) + [("channel", c, [c]) for c in chans] + ([("direct", None, sorted(peers))] if peers else [])
         ids: list[str] = []
@@ -211,12 +204,9 @@ class MessageBus:
             return {"schema": "swarmorg-comms-v2", "messages": msgs, "channels": list(self._channels.values()), "receipts": list(self._receipts), "total_messages": len(msgs)}
 
 
-def comms_tools(*, allow_broadcast: bool = True, allow_channels: bool = True) -> list[dict[str, Any]]:
-    targets = ["peer ID(s) (e.g. 'Research02')"] + (["'all'"] if allow_broadcast else []) + (["'#channel' topic name(s)"] if allow_channels else [])
-    tools = [
-        {"name": "send_message", "description": f"Send a message to {', '.join(targets)}. Comma-separated targets supported.", "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}, "subject": {"type": "string"}}, "required": ["to", "body"]}},
+def comms_tools() -> list[dict[str, Any]]:
+    return [
+        {"name": "send_message", "description": "Send a message to peer ID(s) (e.g. 'Research02'), 'all', '#channel' topic name(s). Comma-separated targets supported.", "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}, "subject": {"type": "string"}}, "required": ["to", "body"]}},
         {"name": "read_messages", "description": "Read unread or historical messages with automatic read tracking and pagination.", "parameters": {"type": "object", "properties": {"unread_only": {"type": "boolean"}, "scope": {"type": "string"}, "limit": {"type": "integer"}, "after_seq": {"type": "integer"}}}},
+        {"name": "list_channels", "description": "List active topic #channels with message and unread counts.", "parameters": {"type": "object", "properties": {}}},
     ]
-    if allow_channels:
-        tools.append({"name": "list_channels", "description": "List active topic #channels with message and unread counts.", "parameters": {"type": "object", "properties": {}}})
-    return tools

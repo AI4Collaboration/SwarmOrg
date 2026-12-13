@@ -16,7 +16,7 @@ def answer(usage):
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
     def client(self, *responses, **options):
-        client = ChatClient(api_base="https://openrouter.ai.invalid/v1", api_key="mock", model_id="mock", **options)
+        client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="mock", **options)
         self.addAsyncCleanup(client.close)
         client._client.post = AsyncMock(side_effect=responses)
         return client
@@ -146,7 +146,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_sse_stream_reassembles_tool_calls_extra_content_and_usage(self):
         events = [
             ": keep-alive",
-            'data: {"id":"g1","model":"gemini-4-neon","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"think "}}]}',
+            'data: {"id":"g1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"think "}}]}',
             'data: {"id":"g1","choices":[{"index":0,"delta":{"reasoning":"more","tool_calls":[{"index":0,"id":"c1","type":"function","extra_content":{"google":{"thought_signature":"sig"}},"function":{"name":"bash","arguments":"{\\"command\\":"}}]}}]}',
             'data: {"id":"g1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"arguments":"\\"echo hi\\"}"}}]},"finish_reason":"tool_calls"}]}',
             'data: {"id":"g1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":20}}',

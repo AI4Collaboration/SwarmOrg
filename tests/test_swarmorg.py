@@ -24,7 +24,7 @@ from swarmorg.analyze import (
 )
 from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
-from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, resolve_api_key, run_cohort, select_models
+from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
@@ -44,20 +44,26 @@ class SwarmOrgUnitTests(unittest.TestCase):
     def test_config_tasks_and_suite_plan(self):
         cfg = load_config()
         self.assertEqual(len(TASKS), 10)
-        self.assertEqual(cfg["populations"], [16, 64, 128])
+        self.assertIs(cfg["oss_only"], True)
         models = select_models(cfg)
-        self.assertEqual(len(models), 4)
-        self.assertEqual(len(build_suite_plan(suite="main", models=models, tasks=None, populations=None, cfg=cfg)), 120)
-        self.assertEqual(len(build_suite_plan(suite="solo", models=models, tasks=None, populations=None, cfg=cfg)), 40)
-        self.assertEqual(len(build_suite_plan(suite="ablations", models=models, tasks=None, populations=None, cfg=cfg)), 48)
-        self.assertEqual(len(build_suite_plan(suite="all", models=models, tasks=None, populations=None, cfg=cfg)), 208)
-        custom = select_models(cfg, custom_models=["my-org/custom-model"])
-        self.assertEqual(custom[0]["model_id"], "my-org/custom-model")
-        self.assertEqual(resolve_api_key(api_base="http://127.0.0.1:8000/v1"), "not-required")
-        solo = build_cohort_inputs("open-circle-packing", 1)
-        self.assertEqual(solo["comms_mode"], "solo")
-        self.assertIn("independently", solo["startup"]["Research01"]["/workspace/environment.txt"])
-        self.assertGreaterEqual(compute_container_memory_mb(cfg, 1), cfg["sandbox"]["command_memory_limit_mb"])
+        self.assertEqual({m["model_id"] for m in models}, {
+            "anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5",
+            "google/gemini-4-hydrogen", "google/gemini-4-neon",
+            "deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4.1-flash-1017",
+            "z-ai/glm-5.3-flash", "z-ai/glm-5.3", "z-ai/glm-5.4",
+            "moonshotai/kimi-k3", "moonshotai/kimi-k3.1-pro",
+        })
+        self.assertFalse(any(m.get("free_oss") for m in models))
+        rows = build_suite_plan(models=models, cfg=cfg)
+        actual = {(r["model_cfg"]["model_id"], r["task"], r["population"], r["repeat"]) for r in rows}
+        expected = set(itertools.product(
+            [m["model_id"] for m in models], TASKS, (16, 64), (1, 2, 3)
+        )) | set(itertools.product(
+            [m["model_id"] for m in models], ("navier-stokes-3d-possible", "open-circle-packing"), (128,), (1, 2, 3)
+        ))
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(rows), len(expected))
+        self.assertGreaterEqual(compute_container_memory_mb(cfg, 16), cfg["sandbox"]["command_memory_limit_mb"])
 
     def test_message_bus_channels_aliases_and_pagination(self):
         actors = [f"Research{i:02d}" for i in range(1, 17)]
