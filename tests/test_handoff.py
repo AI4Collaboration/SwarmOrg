@@ -17,32 +17,44 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class HandoffTests(unittest.TestCase):
-    def test_documented_roster_and_preview_commands(self):
+    def test_documented_roster_and_commands(self):
         text = (ROOT / "README.md").read_text()
         config = json.loads((ROOT / "config.json").read_bytes())
         self.assertEqual(config["models"], load_config()["models"])
         roster = re.findall(r"^\| [^|]+ \| `([^`]+)` \| `([^`]+)` \|$", text, re.M)
         self.assertEqual(roster, [(name, model["model_id"]) for name, model in config["models"].items()])
-        examples = re.findall(r"^python3\.12 -m swarmorg\.run .+$", text, re.M)
-        self.assertEqual(len(examples), 2)
+        commands = re.findall(r"^python3\.12 -m swarmorg\.run .+$", text, re.M)
+        suite = config["focused"]
+        cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
+        total = cells * len(roster) * config["repeats"]
+        expected = [
+            (total, False),        # Full matrix preview
+            (1, False),            # Single-cell preview
+            (len(roster), True),   # Live 14-model N=16 smoke execution
+            (total, True),         # Full matrix execution
+        ]
+        self.assertEqual(len(commands), len(expected))
         with tempfile.TemporaryDirectory() as folder:
             env = {"PYTHONPATH": str(ROOT), "OPENAI_BASE_URL": "https://gateway.invalid/v1"}
             work = Path(folder) / "work"
             work.mkdir()
             fingerprints = set()
-            suite = config["focused"]
-            cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
-            total = cells * len(roster) * config["repeats"]
-            for command, count in zip(examples, (total, 1)):
+            for command, (count, is_exec) in zip(commands, expected):
                 args = shlex.split(command)[1:]
-                self.assertNotIn("--execute", args)
-                result = subprocess.check_output([sys.executable, "-B", *args], cwd=work, env=env)
+                if is_exec:
+                    self.assertIn("--execute", args)
+                    self.assertIn("--allow-paid", args)
+                    preview_args = [a for a in args if a not in ("--execute", "--allow-paid")]
+                else:
+                    self.assertNotIn("--execute", args)
+                    preview_args = args
+                result = subprocess.check_output([sys.executable, "-B", *preview_args], cwd=work, env=env)
                 plan = json.loads(result)
                 fingerprints.add(plan["matrix_sha256"])
                 self.assertEqual(plan["total_cohorts"], count)
                 self.assertEqual(plan["pending_cohorts"], count)
                 self.assertTrue(plan["requires_allow_paid"])
-                if count == total:
+                if count == total and not is_exec:
                     self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
                     self.assertIn(f"{count:,} rollouts", text)
                     self.assertIn(f"{cells} task–size combinations", text)

@@ -50,9 +50,19 @@ Each [task](swarmorg/objectives.py) has one fixed target across models, swarm si
 
 The task file specifies the JSON format. At bash completion the runner snapshots changes to each participant's private `/workspace/candidate.json` (128 KiB maximum) into the host's `progress.jsonl`. Only these snapshots count. Intermediate writes within one command, private drafts elsewhere and unsubmitted project files are not scored. The actor is the submitter, not necessarily the sole author. The [construction checks](swarmorg/scoring.py) use exact decimal input and rational comparisons, including squared distances. A proof submission is **pending**, not a result, until independently accepted. A stronger bound on a stated subproblem is not a percentage of a conjecture solved or a claim of novelty.
 
-## Run the matrix
+## Instructions for the executing agent
 
-Use Python 3.12 on Linux with Docker and one OpenAI-compatible gateway for all models. It must support `/chat/completions`, tool calls, streaming and usage reporting. Set `OPENAI_BASE_URL` to the supplied API base, including its version path, and `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` on the host. These are client conventions, not a model selection. Alternatively pass `--base-url` and `--key-file`. Keep credentials and output outside the repository.
+Follow these steps in order to collect the full 1,008-rollout matrix on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 14 models.
+
+### Hard rules (do not change)
+
+- Do **not** edit `config.json`, `swarmorg/*.py`, task definitions, or study budgets (`thinking_level`, `max_turns_per_agent=40`, `max_output_tokens=65536`, `cohort_seconds=3600`, `command_timeout_seconds=30`, `repeats=3`).
+- Do **not** pass `--thinking-level`, `--max-turns`, or `--cohort-seconds` during collection.
+- Do **not** rebuild `swarmorg-sci:latest` after collection begins; the runner checks the resolved Docker image digest on every resume.
+- Keep all credentials, `--model-map` files, `--config` pacing overrides, logs, `scratch_dir`, and `--out` directories **outside** this repository.
+- Never delete or edit `index.json`, `invocations/`, `.swarmorg-scratch.json`, incomplete attempt directories, or orphan archive files.
+
+### Step 1: Install, build the sandbox image, and pass offline CI
 
 ```sh
 python3.12 -m venv .venv
@@ -60,7 +70,21 @@ source .venv/bin/activate
 python3.12 -m pip install -e .
 docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-ci
+```
 
+Do not submit any API request unless `scripts/check-ci` exits `0`. Ensure the filesystem holding `--out` (and optional `scratch_dir`) has tens of GB of free space.
+
+### Step 2: Configure the gateway and check all 14 model IDs
+
+The gateway must support `/chat/completions`, tool calls, SSE streaming, and usage reporting across all 14 models.
+
+1. Set `OPENAI_BASE_URL` to the gateway base URL including its version path (for example `https://<gateway>/v1`), and set `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` (or pass `--base-url` and `--key-file`). These are client conventions, not a model selection.
+2. Check all 14 catalog IDs in the Experiment table against the gateway's served model list (`GET $OPENAI_BASE_URL/models` or provider documentation).
+3. If any deployment name differs from the catalog ID, create a JSON mapping file outside the repository (for example `../model-map.json`: `{"neon":"gateway/neon-deployment"}`) and pass `--model-map ../model-map.json` on **every** preview, run, and resume command.
+
+### Step 3: Dry-run preview (verify fingerprint and counts)
+
+```sh
 # Preview the full matrix without submitting requests.
 python3.12 -m swarmorg.run --out ../swarmorg-v5
 
@@ -68,33 +92,69 @@ python3.12 -m swarmorg.run --out ../swarmorg-v5
 python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5
 ```
 
-Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before execution. The full matrix allows **2,204,160 agent-turns**; this is not a token or price estimate. Open weights do not imply free gateway access. To execute, repeat the intended preview command with **both** `--execute --allow-paid`.
+Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
+- `protocol` is `"swarmorg-v5"`, `total_cohorts` is `1008`, `pending_cohorts` is `1008`, and `max_agent_turns` is `2204160` (the full matrix allows **2,204,160 agent-turns**; this is not a token or price estimate).
+- All 14 `models` show the intended gateway `model_id`.
+- Both preview commands output the exact same `matrix_sha256`.
 
-- `--models`, `--tasks`, `--populations` and `--repeats` select subsets. `--repeats 1` selects the first repetition; the default selects all three.
-- If the gateway uses different deployment names for the same models, pass `--model-map /path/to/map.json`, for example `{"neon":"gateway/neon-deployment"}`. Check `catalog_id` and `model_id` in the preview.
-- `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across all models in one invocation. Caps default to zero (off); in-flight requests can exceed a cap. Only set a USD cap if the gateway reports `usage.cost`.
+### Step 4: Live 14-model smoke test (into the real `--out`)
 
-**Concurrency.** The scheduler admits entire swarms, up to 512 active agents overall, 128 agents and 10 cohorts per model. It preserves each model's queue order and fits larger ready swarms first. As each sandbox closes, the slots become available for inference while a separate queue seals up to two archives at once. Use `--config` for JSON overrides such as `{"scheduler":{"cohort_concurrency":1,"max_concurrent_agents":128}}`. Agent caps must fit the largest selected swarm. HTTP limits are separate and can be smaller than a swarm:
+Run one `N=16`, repeat-1 construction cell for every model first. Because it writes into `../swarmorg-v5` with the exact study settings, all 14 archived cells are reused in Step 5 with zero wasted inference:
 
-- `--max-inflight`, `--rpm-limit`, `--tpm-limit` apply per model. The default request ceiling is the per-model agent cap.
-- `--gateway-max-inflight`, `--gateway-rpm-limit`, `--gateway-tpm-limit` share a single account allowance across the models **in this process**. Defaults are 512 simultaneous requests with no fixed RPM or TPM target. Set these to the gateway's actual limits; they are not a claim about provider capacity.
-- Every attempt uses both rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves its limit once. Successful windows raise it by a quarter up to the configured ceiling. Waiting through a cooldown consumes no HTTP slot.
+```sh
+python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5 --execute --allow-paid
+```
+
+Add `--model-map ../model-map.json` and any gateway pacing flags if used. Before proceeding to Step 5, verify:
+- Command exits `0` and `../swarmorg-v5/index.json` shows `completed == 14`, `stop == ""`, and `missing_usage_responses == 0` for every model.
+- `../swarmorg-v5/analysis.json` has 14 entries with `complete == true`, expected `served_models`, and valid construction `progress`.
+- If any model ID was misrouted or unsupported, fix `../model-map.json` and start over in a **fresh** `--out` directory.
+
+### Step 5: Run the full 1,008-rollout matrix
+
+Run inside `tmux` or `screen` and log to a file outside the repository (for example `2>&1 | tee -a ../swarmorg-v5.log`):
+
+```sh
+python3.12 -m swarmorg.run --out ../swarmorg-v5 --execute --allow-paid
+```
+
+Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/host overrides that do **not** change `matrix_sha256`:
+- Gateway-wide caps across all models in this process: `--gateway-max-inflight`, `--gateway-rpm-limit`, `--gateway-tpm-limit` (defaults: 512 simultaneous requests, unlimited RPM/TPM).
+- Per-model caps: `--max-inflight`, `--rpm-limit`, `--tpm-limit` (default: 128 in-flight per model), or per-model overrides inside `--config ../pacing.json`.
+- Scheduler / host overrides via `--config ../pacing.json`, for example `{"scheduler":{"cohort_concurrency":10,"max_agents_per_model":128,"max_concurrent_agents":512},"archiving":{"concurrency":2,"scratch_dir":"/fast-ssd/swarmorg-scratch"}}`. Keep `max_concurrent_agents` and `max_agents_per_model` at least `128` whenever `N=128` is selected.
+- `--models`, `--tasks`, `--populations`, and `--repeats` can narrow a launch into the same `--out` (for example running one model family at a time).
+- Only pass `--max-run-cost-usd` if you verified the gateway reports numeric `usage.cost`.
+
+### Step 6: Monitor and resume until `pending_cohorts == 0`
+
+- Watch `../swarmorg-v5/index.json` (`completed`, `total`, `in_progress`, `stop`, per-model `usage`, `retries`, `rate_limits`, `missing_usage_responses`).
+- If an invocation exits nonzero, inspect `index.json` (`stop`) and each incomplete attempt's `summary.json` (`reason`, `errors`, `finished`). Lower pacing caps if rate-limited or resolve host/disk errors, then **re-run the exact same Step 5 command** against the same `--out`. Completed archives are checksum-verified and skipped (`skipped_archived`); incomplete attempts stay untouched and retry in fresh `-attempt-NN` directories.
+- If preflight stops with `Missing archive`, `Unpaired archive evidence`, `Missing started attempt`, or `Recorded scratch`, restore the missing file or remount the original scratch volume and preview again. Do not delete `index.json` to force a retry.
+
+### Step 7: Final verification and handback
+
+1. Re-run the full dry-run preview (`python3.12 -m swarmorg.run --out ../swarmorg-v5`, with `--model-map` if used) and verify `pending_cohorts == 0` and all 1,008 rows have `status == "skipped_archived"`.
+2. Rescore and checksum-verify every sealed archive offline:
+   ```sh
+   python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --json-out ../swarmorg-v5/summary.json
+   ```
+   Confirm exit code `0`, 1,008 cohorts in `summary.json`, all `complete: true`, and check `served_models`, `sandbox_image_id`, and `usage.missing_usage_responses`.
+3. Return the entire `--out` directory (`.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json`, `summary.json`, and `.swarmorg-scratch.json` if present; plus any unsealed external scratch directories) through the agreed private channel. Do **not** include API keys or credentials. Do not perform proof review unless asked.
+
+## Concurrency, retries, and completion
+
+**Concurrency.** The scheduler admits entire swarms, up to 512 active agents overall, 128 agents and 10 cohorts per model. It preserves each model's queue order and fits larger ready swarms first. As each sandbox closes, the slots become available for inference while a separate queue seals up to two archives at once. Container memory scales with `max_concurrent_agents` so concurrent stress cohorts stay within `host_memory_fraction`. HTTP limits are separate and can be smaller than a swarm:
+
+- Every attempt uses both per-model and shared gateway rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap.
+- HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves its limit once. Successful windows raise it by a quarter up to the configured ceiling and immediately wake queued callers. Waiting through a cooldown consumes no HTTP slot.
 
 **Retries.** `max_retries` allows 8 HTTP attempts in total per turn, including the first send. Transient network errors, overloads, rate limits and unfinished streams back off with jitter, respecting `Retry-After`. A retry can incur gateway charges. Invalid credentials, explicit quota/billing denials and spend stops halt new requests across models. `max_attempts` allows up to 3 sandbox starts **before registration**, releasing agent slots during backoff. A registered rollout is never automatically rerun; resume explicitly to retry incomplete cells in fresh directories.
 
 **Completion.** A participant hitting `length`, `context_limit` or `content_filter` stops individually, without dispatching truncated tools. If these are the only stops across the entire swarm, the attempt is `all_participants_limited`: it remains incomplete, retains its evidence and does not count toward the matrix. Review `stop_counts` separately from scores: a completed rollout need not have a valid candidate. Older v5 records that incorrectly marked an all-limited cohort complete are flagged on analysis and block resume. Preserve those records and rerun only the affected cell in a separate output directory.
 
-## Return results
-
-Use a fresh `--out` for the study. Resume with the same gateway, deployment mapping, Docker image and settings. The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint or rebuilt `swarmorg-sci` image digest blocks reuse.
-
-The runner records `in_progress` in `index.json` before dispatch and while awaiting archival. On resume it checks the selected cells against the current and previous invocation indexes, including attempts on earlier scratch volumes:
-
+**Recovery guarantees.** The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint or rebuilt `swarmorg-sci` image digest blocks reuse. The runner records `in_progress` in `index.json` before dispatch and while awaiting archival. On resume it checks selected cells against current and previous invocation indexes, including attempts on earlier scratch volumes:
 - A verified archive and manifest are reused. A complete working directory can be sealed without inference, under a fresh name if either final file already exists.
-- If recorded work is missing, or only one final file survives without a complete source, preflight stops **before any model calls**. Restore the evidence or remount the original volume and preview again. Do not clear the indexes to force a retry.
-- An incomplete attempt stays in place; an explicit retry uses a new attempt name.
-
-Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json` and `.swarmorg-scratch.json` if present. Retain unsealed attempt directories on external scratch as well. Do not include credentials. The index records usage, retries, missing-usage counts, peak active agents and HTTP concurrency. Analysis reports include gateway-returned `served_models` and the resolved `sandbox_image_id` when available.
+- If recorded work is missing, or only one final file survives without a complete source, preflight stops **before any model calls**.
 
 ## Offline scoring and proof review
 
