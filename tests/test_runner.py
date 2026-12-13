@@ -145,6 +145,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             explicit = self.root / "fixture.key"
             explicit.write_text("fixture-file")
             self.assertEqual(resolve_api_key(explicit, api_base=base), "fixture-file")
+            with patch.dict("os.environ", {"GEMINI_API_KEY_FILE": str(explicit)}):
+                self.assertEqual(resolve_api_key(api_base=base), "fixture-file")
         with patch.dict("os.environ", {"GEMINI_API_KEY": "fixture-google"}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "Missing API key"):
                 resolve_api_key(api_base="https://generativelanguage.googleapis.com.example.org/v1beta/openai")

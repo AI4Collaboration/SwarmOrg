@@ -72,9 +72,11 @@ def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
         return "not-required"
     if gemini:
         # Do not fall back to another provider's credentials, or vice versa.
+        if (cand := os.environ.get("GEMINI_API_KEY_FILE")) and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
+            return v
         if key := os.environ.get("GEMINI_API_KEY", "").strip():
             return key
-        raise RuntimeError("Missing Gemini API key. Set GEMINI_API_KEY or pass --key-file.")
+        raise RuntimeError("Missing Gemini API key. Set GEMINI_API_KEY, GEMINI_API_KEY_FILE, or pass --key-file.")
     for cand in (os.environ.get("OPENAI_API_KEY_FILE"), os.environ.get("OPENROUTER_API_KEY_FILE")):
         if cand and (p := Path(cand).expanduser()).is_file() and (v := p.read_text().strip()):
             return v
