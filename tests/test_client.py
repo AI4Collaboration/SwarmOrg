@@ -1,0 +1,144 @@
+"""Offline transport, pacing and shared budget regressions."""
+import asyncio
+import json
+import math
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from swarmorg.client import ChatClient, FatalProviderError, RequestRejected, RunBudget, usage_counts
+
+
+def answer(usage):
+    return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": usage})
+
+
+class ClientTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, *responses, **options):
+        client = ChatClient(api_base="https://openrouter.ai.invalid/v1", api_key="mock", model_id="mock", **options)
+        self.addAsyncCleanup(client.close)
+        client._client.post = AsyncMock(side_effect=responses)
+        return client
+
+    async def test_queued_calls_use_the_learned_body_at_dispatch(self):
+        client = self.client(max_inflight=2, max_retries=2)
+        barrier = asyncio.Barrier(2)
+        seen = []
+
+        async def reply(url, content):
+            body = json.loads(content)
+            seen.append(body)
+            if "reasoning_effort" in body:
+                await barrier.wait()
+                return httpx.Response(400, text="Unsupported parameter: reasoning_effort")
+            return answer({"total_tokens": 10})
+
+        client._client.post = reply
+        expected = {"model": "mock", "max_tokens": 512, "reasoning": {"effort": "medium"}}
+        req = {**expected, "reasoning_effort": "medium"}
+        async with asyncio.timeout(2):
+            await asyncio.gather(*(client.chat_completion(req) for _ in range(16)))
+        self.assertEqual(seen, [req, req] + [expected] * 16)
+        self.assertEqual(req["reasoning_effort"], "medium")
+        self.assertEqual(client.stats["retries"], 2)
+
+    async def test_permanent_failures_do_not_replay_or_change_unsent_fields(self):
+        client = self.client(
+            httpx.Response(400, text="unsupported reasoning_effort"),
+            httpx.Response(400, text="rejected by the upstream model"),
+            httpx.Response(200, json={"error": {"code": "invalid_request_error"}}),
+            answer({"cost": 0, "prompt_tokens": 3, "completion_tokens": 2}),
+            max_run_cost_usd=1,
+        )
+        for _ in range(3):
+            with self.assertRaises(RequestRejected):
+                await client.chat_completion({})
+        req = {"reasoning_effort": "low"}
+        await client.chat_completion(req)
+        self.assertEqual(json.loads(client._client.post.await_args.kwargs["content"]), req)
+        self.assertEqual(client.stats["retries"], 0)
+        self.assertEqual(client.budget.tokens, 5)
+
+    def test_invalid_limits_rejected_before_transport(self):
+        for value in (math.nan, math.inf, -1, False):
+            for key in ("max_tokens", "max_cost_usd"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    RunBudget(**{key: value})
+            for key in ("tpm_limit", "request_timeout", "max_retries", "max_inflight"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    self.client(**{key: value})
+
+    def test_unknown_usage_fails_closed_only_for_the_enabled_cap(self):
+        for invalid in (None, "", False, -1, "NaN", math.inf, [], {}):
+            for key, cap in (("total_tokens", "max_tokens"), ("cost", "max_cost_usd")):
+                with self.subTest(key=key, invalid=invalid):
+                    usage = {"total_tokens": 3, "cost": 0.25, key: invalid, "prompt_tokens_details": "?"}
+                    counts = usage_counts(usage)
+                    budget = RunBudget(**{cap: 100})
+                    with self.assertRaises(FatalProviderError):
+                        budget.record(usage, counts)
+                    self.assertEqual((budget.tokens, budget.cost_usd), (0, 0.25) if key == "total_tokens" else (3, 0))
+                    json.dumps(counts, allow_nan=False)
+        self.assertEqual(usage_counts({"prompt_tokens": 2, "completion_tokens": "?"})["tokens"], 0)
+
+    async def test_unreadable_success_with_token_cap_is_not_replayed(self):
+        client = self.client(httpx.Response(200, content=b'{"choices":'), budget=RunBudget(max_tokens=500))
+        with self.assertRaisesRegex(FatalProviderError, "max-run-tokens"):
+            await client.chat_completion({})
+        client._client.post.assert_awaited_once()
+        self.assertEqual(client.stats["tokens"], 0)
+
+    async def test_billed_failure_stops_before_retry(self):
+        client = self.client(httpx.Response(503, json={"usage": {"cost": 0.25}}), max_run_cost_usd=0.25)
+        with self.assertRaisesRegex(FatalProviderError, "cost limit"):
+            await client.chat_completion({})
+        self.assertEqual(client.stats["cost_usd"], 0.25)
+        self.assertEqual(client.stats["retries"], 0)
+        client._client.post.assert_awaited_once()
+
+    async def test_shared_stop_interrupts_long_retry_and_cooldown(self):
+        for status in (429, 503):
+            budget = RunBudget(max_tokens=10)
+            first = self.client(httpx.Response(status, headers={"retry-after": "3600"}), budget=budget)
+            other = self.client(answer({"total_tokens": 10}), budget=budget)
+            pending = asyncio.create_task(first.chat_completion({}))
+            await asyncio.sleep(0)
+            await other.chat_completion({})
+            with self.assertRaisesRegex(FatalProviderError, "token limit"):
+                await asyncio.wait_for(pending, timeout=1)
+            first._client.post.assert_awaited_once()
+            self.assertEqual(first.stats["retries"], 0)
+
+    async def test_terminal_rate_limit_and_unknown_usage_pace_next_calls(self):
+        client = self.client(
+            httpx.Response(429, headers={"retry-after": "1m2.5s"}),
+            answer({"total_tokens": "?", "cost": "NaN"}), answer({"total_tokens": 5}),
+            max_retries=1, tpm_limit=3000,
+        )
+        waits = []
+        with patch("swarmorg.client.time") as clock, patch("swarmorg.client.random.uniform", return_value=0):
+            clock.monotonic.return_value = 100
+
+            async def advance(delay):
+                waits.append(delay)
+                clock.monotonic.return_value += delay
+
+            client.budget._wait = advance
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                await client.chat_completion({})
+            await client.chat_completion({})
+            await client.chat_completion({})
+        self.assertEqual(waits, [62.5, 60])
+        self.assertEqual((client.stats["tokens"], client.stats["cost_usd"]), (5, 0))
+        self.assertEqual(client._win_tok, 5)
+
+    async def test_invalid_header_uses_bounded_backoff_and_reuses_bytes(self):
+        client = self.client(httpx.Response(503, headers={"retry-after": "Infinity"}), answer({}), max_retries=2)
+        client.budget._wait = AsyncMock()
+        with patch("swarmorg.client.random.uniform", return_value=0):
+            await client.chat_completion({"messages": [{"content": "π"}]})
+        client.budget._wait.assert_awaited_once_with(1.5)
+        first, retry = client._client.post.await_args_list
+        self.assertIs(first.kwargs["content"], retry.kwargs["content"])
+        self.assertEqual((client.stats["requests"], client.stats["retries"]), (2, 1))
