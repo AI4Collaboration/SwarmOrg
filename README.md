@@ -21,7 +21,7 @@ For model-family comparisons, match tasks, sizes and settings across generations
 
 *Figure 1 ([PDF](figures/fig1_framework.pdf)). Our illustration uses four examples from [Horling & Lesser (2004)](https://doi.org/10.1017/S0269888905000317). The axes are illustrative, not a rule for classifying models.*
 
-**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v4 runner](swarmorg/run.py) uses each model's native default reasoning effort (`thinking_level: none`, omitting overrides), allows up to 40 turns per agent (disclosed neutrally in `environment.txt` and as `"turn": "k/40"` in tool replies) and 3,600 seconds per cohort, and floors solo container memory to `command_memory_limit_mb` (2 GiB). It stops an agent on a final answer or three consecutive identical tool turns with unchanged results (ignoring `turn`). Earlier runs used different stopping rules.
+**Protocol.** Each swarm uses one model and one isolated Linux container. Agents have private workspaces, shared project files, broadcasts, direct messages and topic channels. Solo runs have no messaging tools. The [v4 runner](swarmorg/run.py) omits reasoning overrides by default (`thinking_level: none`). It allows up to 40 turns per agent and 3,600 seconds per cohort. Agents see the budget in `environment.txt` and `"turn": "k/40"` in tool replies. A final answer or three consecutive identical tool turns with unchanged results (ignoring `turn`) stops that agent. Solo container memory is raised to the per-command limit (2 GiB by default) when the host budget permits.
 
 **Preview one model** with Python 3.12 and Docker. Both plans below are dry runs. Add `--execute` only after checking `pending_cohorts` and `max_agent_turns`.
 
@@ -29,16 +29,19 @@ For model-family comparisons, match tasks, sizes and settings across generations
 python3.12 -m pip install -e .
 docker build -t swarmorg-sci:latest .
 
-# Core: 30 runs (pass --repeats 3 for three seeds in one --out directory).
-python3.12 -m swarmorg.run --suite focused --models deepseek --populations 1 16 64 --out ../swarmorg-v3
+# Core: 30 cells, 90 runs for three independent repetitions.
+python3.12 -m swarmorg.run --suite focused --models deepseek --populations 1 16 64 --repeats 3 --out ../swarmorg-v4
 
 # Optional: only Navier–Stokes and circle packing at N = 128.
-python3.12 -m swarmorg.run --suite focused --models deepseek --populations 128 --out ../swarmorg-v3
+python3.12 -m swarmorg.run --suite focused --models deepseek --populations 128 --repeats 3 --out ../swarmorg-v4
 ```
 
 - **Other suites:** The CLI default, `main`, runs 16, 64 and 128 on all ten tasks, without solo runs. `solo` runs only `N = 1`. `ablations` tests `no_broadcast` and `blackboard_only` on three tasks at 64 and 128. `all` combines these three suites (52 runs per model).
 - **Budget:** Set `OPENAI_API_KEY` or pass `--key-file` for remote endpoints. Unlisted remote models require `--allow-paid`. Check pricing even for listed models. `--max-run-tokens` and `--max-run-cost-usd` stop new requests based on reported usage across models per invocation. In-flight requests can exceed the threshold.
-- **Results:** Use `--repeats 3` to collect independent seeds under one `--out` (repeat 1 keeps the unsuffixed archive name; repeats 2+ append `-r2`, `-r3`). Reusing `--out` skips completed runs and keeps partial attempts separate. `index.json` records usage; `analysis.json` contains communication, file and task metrics. To rescore, run `python3.12 -m swarmorg.analyze ../swarmorg-v3 --score --json-out ../summary.json`.
+- **Scheduling:** `scheduler.cohort_concurrency` and `max_agents_per_model` apply per model. `max_concurrent_agents` applies across all models. Runs start in plan order within a model; other models can proceed independently.
+- **Resume:** Use a separate output root per protocol and keep model aliases and scratch storage stable. `--repeats 3` selects repetitions 1, 2 and 3, not three additional runs or a provider RNG seed. The first archive has no suffix; the others append `-r2`, `-r3`. Reusing `--out` checks existing archives, seals completed directories without new inference and preserves incomplete attempts under their original names.
+- **Results:** `index.json` records the latest invocation's usage, including billed retries with reported usage. Earlier indexes are retained under `invocations/`. `analysis.json` covers sealed archives. To rescore offline, run `python3.12 -m swarmorg.analyze ../swarmorg-v4 --score --json-out ../summary.json`.
+- **Optional bucket sync:** Install `pip install -e '.[hf]'`. Preview with `python3.12 scripts/sync-hf.py ../swarmorg-v4 --prefix swarmorg/v4 --dry-run`. This reads remote metadata without uploading. Sync checks local SHA-256 digests, refuses to replace different sealed files and omits logs unless `--include-logs` is specified.
 
 <details>
 <summary>Ten research tasks and how results are checked</summary>
@@ -62,7 +65,7 @@ See [task prompts](swarmorg/tasks.py) and [scoring code](swarmorg/analyze.py). N
 
 ## Findings
 
-These are earlier observations **within individual swarms**, not results from a completed v3 sweep. Comparing independent runs does not measure interactions between swarms.
+These are earlier observations **within individual swarms**, not results from a completed v4 sweep. Comparing independent runs does not measure interactions between swarms.
 
 **Why keep a 128-agent test?** In the Navier–Stokes pilot, DeepSeek and GLM produced similar numbers of new shared files at 64 agents (220 and 229). At 128 agents the counts differed (693 and 229). GLM's largest connected group grew from 3 of 16 agents to 47 of 64, then shrank to 11 of 128.
 
