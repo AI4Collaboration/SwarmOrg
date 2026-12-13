@@ -844,6 +844,24 @@ def verified_archive_digest(archive: Path, *, require_complete: bool = False) ->
     return digest
 
 
+def _archive_targets(root: Path) -> list[Path]:
+    """Keep orphan manifests as evidence, not as a second result after resealing."""
+    targets, recovered, missing = [], set(), {}
+    for manifest in sorted(root.rglob("*.archive.json")):
+        stem = manifest.name.removesuffix(".archive.json")
+        cohort = (manifest.parent, re.sub(r"-attempt-\d+$", "", stem))
+        arc = manifest.with_name(stem + ".tar.gz")
+        if arc.is_file():
+            targets.append(arc)
+            recovered.add(cohort)
+        else:
+            missing[cohort] = arc
+    for cohort, arc in missing.items():
+        if cohort not in recovered:
+            raise ValueError(f"Missing archive: {arc}; restore it or reseal the completed source")
+    return targets
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Analyze SwarmOrg archives and replay research progress offline.")
     ap.add_argument("root", type=Path)
@@ -859,14 +877,10 @@ def main() -> None:
     if args.at_tokens is not None and args.at_tokens <= 0:
         ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
-    if root.is_file() or (root / "summary.json").is_file():
-        targets = [root]
-    else:
-        targets = sorted(p.with_name(p.name.removesuffix(".archive.json") + ".tar.gz")
-                         for p in root.rglob("*.archive.json"))
-    if not targets:
-        ap.error(f"No sealed cohorts found in {root}")
     try:
+        targets = [root] if root.is_file() or (root / "summary.json").is_file() else _archive_targets(root)
+        if not targets:
+            ap.error(f"No sealed cohorts found in {root}")
         packets = None
         if directory := args.export_reviews or args.reviews:
             if root.is_dir() and (root / "summary.json").is_file():

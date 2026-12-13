@@ -86,9 +86,15 @@ Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before exe
 
 ## Return results
 
-Use a fresh `--out` for the study. Resume with the same gateway, deployment mapping, Docker image and settings. The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint or rebuilt `swarmorg-sci` image digest blocks reuse. Completed archives are checksum-verified and skipped; recorded `scratch_dir` paths and unpaired archive files are reconciled without overwriting or re-running completed swarms. An incomplete attempt stays in place; a retry uses a new attempt name.
+Use a fresh `--out` for the study. Resume with the same gateway, deployment mapping, Docker image and settings. The preview's `matrix_sha256` identifies the experiment, including the full roster, task source, tools and budgets. Filtering the matrix or adjusting request pacing does not change it. A different or missing experiment fingerprint or rebuilt `swarmorg-sci` image digest blocks reuse.
 
-Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/` and `analysis.json`. Do not include credentials. The index records usage, retries, missing-usage counts, peak active agents and HTTP concurrency for the latest invocation, and cohort summaries record gateway-returned `served_models` and `sandbox_image_id`; retain earlier indexes to account for retries.
+The runner records `in_progress` in `index.json` before dispatch and while awaiting archival. On resume it checks the selected cells against the current and previous invocation indexes, including attempts on earlier scratch volumes:
+
+- A verified archive and manifest are reused. A complete working directory can be sealed without inference, under a fresh name if either final file already exists.
+- If recorded work is missing, or only one final file survives without a complete source, preflight stops **before any model calls**. Restore the evidence or remount the original volume and preview again. Do not clear the indexes to force a retry.
+- An incomplete attempt stays in place; an explicit retry uses a new attempt name.
+
+Return the entire output directory through the agreed private channel, including `.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json` and `.swarmorg-scratch.json` if present. Retain unsealed attempt directories on external scratch as well. Do not include credentials. The index records usage, retries, missing-usage counts, peak active agents and HTTP concurrency. Analysis reports include gateway-returned `served_models` and the resolved `sandbox_image_id` when available.
 
 ## Offline scoring and proof review
 

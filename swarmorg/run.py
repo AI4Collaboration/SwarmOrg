@@ -260,7 +260,25 @@ def _write_json(path: Path, data: Any):
     tmp.replace(path)
 
 
-def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, hash_workers: int = 16, remove_source: bool = True) -> dict[str, Any]:
+def _require_complete_source(folder: Path, summary: dict):
+    """A completion flag on its own is not a recoverable experiment."""
+    outcome = checked_outcome(summary)
+    if outcome.get("reason") == "all_participants_limited":
+        raise ValueError(f"All participants were limited in {folder}; preserve it and use a fresh --out")
+    stops = outcome.get("finished")
+    if (outcome.get("complete") is not True or not stops or len(stops) != outcome.get("population")
+            or set(stops) != set(outcome.get("usage", {}))):
+        raise ValueError(f"Incomplete participant evidence in {folder}; restore before resuming")
+    required = ["registration.json", JOURNAL, "comms.json.gz", "final_state.json.gz", "project.tar.gz"]
+    required.extend(f"transcripts/{actor}.json.gz" for actor in stops)
+    for name in required:
+        path = folder / name
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError(f"Missing evidence for completed attempt: {path}; restore before resuming")
+
+
+def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, hash_workers: int = 16,
+                   remove_source: bool = True, require_complete: bool = False) -> dict[str, Any]:
     src, dest = src.resolve(), dest.resolve()
     if dest.is_relative_to(src):
         raise ValueError("Archive destination must be outside the source directory")
@@ -269,6 +287,9 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     arc, man = dest / f"{stem}.tar.gz", dest / f"{stem}.archive.json"
     if arc.exists() or man.exists():
         raise FileExistsError(f"Refusing to replace archive or manifest for {stem}")
+    if require_complete:
+        # Automatic seals must have a complete export, including after a scratch remount.
+        _require_complete_source(src, json.loads((src / "summary.json").read_bytes()))
     files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
         inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(_sha256, files))}
@@ -593,20 +614,54 @@ _ATTEMPT = re.compile(
 _SCRATCH_LEDGER = ".swarmorg-scratch.json"
 
 
-def _recorded_scratch_roots(out_root: Path) -> list[Path]:
-    found = []
-    ledger = out_root / _SCRATCH_LEDGER
-    if ledger.is_file():
-        found.extend(json.loads(ledger.read_bytes()))
-    invocations = sorted((out_root / "invocations").glob("*.json")) if (out_root / "invocations").is_dir() else []
-    for path in (out_root / "index.json", *invocations):
-        if path.is_file():
-            found.extend(json.loads(path.read_bytes()).get("scratch_roots") or ())
-    return [Path(p) for p in dict.fromkeys(found) if isinstance(p, str) and p]
+class _RunHistory:
+    """Receipts survive scratch loss and later invocations on other subsets."""
+
+    def __init__(self, root: Path):
+        ledger = root / _SCRATCH_LEDGER
+        found = json.loads(ledger.read_bytes()) if ledger.is_file() else []
+        self.completed = {}
+        self.started = defaultdict(set)
+        indexes = [root / "index.json", *(root / "invocations").glob("*.json")]
+        seen_index = interrupted_legacy = False
+        for path in indexes:
+            if not path.is_file():
+                continue
+            seen_index = True
+            index = json.loads(path.read_bytes())
+            found.extend(index.get("scratch_roots") or ())
+            runs = index.get("runs", [])
+            if "in_progress" not in index and index.get("total") != len(runs):
+                interrupted_legacy = True
+            for entry in (*runs, *index.get("in_progress", {}).values()):
+                status = entry["status"]
+                cid = entry["cohort_id"]
+                if status in ("archived", "skipped_archived", "complete", "pending_archive", "archive_error"):
+                    self.completed[cid] = entry.get("path") or status
+                elif status == "running":
+                    self.started[cid].add(Path(entry["path"]).name)
+        self.scratch = [Path(p) for p in dict.fromkeys(found) if isinstance(p, str) and p]
+        # Older invocations could die before indexing any individual attempts.
+        self.unknown = (not seen_index or interrupted_legacy) and any(
+            not p.is_dir() or not any(p.iterdir()) for p in self.scratch
+        )
+
+    def check_pending(self, cid: str, folders: list[Path]):
+        # Only a verified pair or a complete source can discharge a completion
+        # receipt. An empty remount is just as inconclusive as a missing disk.
+        if cid in self.completed:
+            raise ValueError(f"Missing archive or missing unarchived cohort {cid}: {self.completed[cid]}. "
+                             "Restore the recorded evidence before resuming")
+        for stem in self.started.get(cid, ()):
+            if not any((folder / stem / filename).is_file() for folder in folders
+                       for filename in ("registration.json", "summary.json")):
+                raise ValueError(f"Missing started attempt {stem}; restore its working directory before resuming")
+        if self.unknown:
+            raise ValueError("Recorded scratch is missing or empty after an interrupted run; restore it before resuming")
 
 
 def _remember_scratch_root(out_root: Path, scratch_root: Path) -> list[str]:
-    recorded = [str(p) for p in _recorded_scratch_roots(out_root)]
+    recorded = [str(p) for p in _RunHistory(out_root).scratch]
     if scratch_root != out_root and str(scratch_root) not in recorded:
         recorded.append(str(scratch_root))
         _write_json(out_root / _SCRATCH_LEDGER, recorded)
@@ -653,11 +708,14 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
                   search_dirs: list[Path] | None = None) -> tuple[str, Path]:
     """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
     folders = list(dict.fromkeys(search_dirs or [dest, work]))
+    orphan = None
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
             verified_archive_digest(arc, require_complete=True)
             return "skipped_archived", arc
+        if arc.exists() or man.exists():
+            orphan = arc if arc.exists() else man
     for name in sorted(names):
         for folder in folders:
             summary = folder / name / "summary.json"
@@ -665,11 +723,10 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
                 continue
             outcome = json.loads(summary.read_bytes())
             if outcome.get("complete") is True:
-                if not checked_outcome(outcome)["complete"]:
-                    raise ValueError(f"All participants were limited in {summary}; preserve it and use a fresh --out")
-                if not (summary.parent / "registration.json").is_file():
-                    raise ValueError(f"Missing registration for completed attempt: {summary.parent}")
+                _require_complete_source(summary.parent, outcome)
                 return "complete", summary.parent
+    if orphan is not None:
+        raise ValueError(f"Unpaired archive evidence: {orphan}. Restore the missing file or complete source before resuming")
     attempt = 1
     name = cid
     while name in names:
@@ -695,23 +752,13 @@ def _free_archive_stem(dest: Path, cid: str, preferred: str, extra_dirs: tuple[P
 
 def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
     cap = _validate_limits(cfg)
-    recorded_scratch = _recorded_scratch_roots(out_root)
+    history = _RunHistory(out_root)
     current_scratch = _scratch_root(out_root, cfg)
-    roots = list(dict.fromkeys([out_root, current_scratch, *(p for p in recorded_scratch if p.exists())]))
+    roots = list(dict.fromkeys([out_root, current_scratch, *(p for p in history.scratch if p.exists())]))
     if any(root.is_relative_to(REPO) for root in roots):
         raise ValueError("Outputs and scratch must be outside the repository")
     matrix_digest = _matrix_digest(cfg)
     attempts = _inventory(roots, matrix_digest, image_id=image_id)
-    missing_scratch = [p for p in recorded_scratch if not p.exists()]
-    unarchived: dict[str, Path] = {}
-    if missing_scratch:
-        invocations = sorted((out_root / "invocations").glob("*.json")) if (out_root / "invocations").is_dir() else []
-        for idx_path in (out_root / "index.json", *invocations):
-            if not idx_path.is_file():
-                continue
-            for entry in json.loads(idx_path.read_bytes()).get("runs") or ():
-                if entry.get("status") in ("complete", "pending_archive", "archive_error") and entry.get("path"):
-                    unarchived[entry["cohort_id"]] = Path(entry["path"])
     deployments = {m["alias"]: m["model_id"] for m in select_models(cfg)}
     for row in rows:
         dest, work = _paths(out_root, cfg, row)
@@ -730,9 +777,8 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
         if any(path.parent not in search_dirs for path in paths):
             raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
         state = _resume_state(dest, work, cid, {path.name for path in paths}, search_dirs=search_dirs)
-        if state[0] == "pending" and (old_path := unarchived.get(cid)):
-            if any(old_path.is_relative_to(m) for m in missing_scratch):
-                raise ValueError(f"Recorded scratch directory is missing unarchived cohort {cid}: {old_path}")
+        if state[0] == "pending":
+            history.check_pending(cid, search_dirs)
         yield state
 
 
@@ -740,7 +786,7 @@ def _startup_retry(root, cfg, row):
     """The root is already locked and preflighted. Other cohorts may be sealing concurrently."""
     dest, work = _paths(root, cfg, row)
     rel = Path(row["alias"]) / f"n{row['population']}"
-    search_dirs = list(dict.fromkeys([dest, work, *(p / rel for p in _recorded_scratch_roots(root) if p.exists())]))
+    search_dirs = list(dict.fromkeys([dest, work, *(p / rel for p in _RunHistory(root).scratch if p.exists())]))
     cid = row["cohort_id"]
     names = {
         match[1] for folder in search_dirs if folder.is_dir() for item in folder.iterdir()
@@ -809,23 +855,33 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
     clients: dict[str, ChatClient] = {}
     queues = defaultdict(deque)
     to_seal = deque()
+    in_progress = {}
     results = []
+
+    def track(row, path, status):
+        cid = row["cohort_id"]
+        in_progress[cid] = {"cohort_id": cid, "path": str(path), "status": status}
+
+    def queue_seal(row, path, remove_source):
+        track(row, path, "pending_archive")
+        to_seal.append((row, path, remove_source))
+
     for row, (status, path) in zip(rows, states, strict=True):
         if status == "pending":
             queues[row["alias"]].append((row, path, 1))
         elif status == "complete" and arch["enabled"]:
-            to_seal.append((row, path, False))  # recovery never deletes the existing source
+            queue_seal(row, path, False)  # recovery never deletes the existing source
         else:
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
     scratch_roots = _remember_scratch_root(out_root, _scratch_root(out_root, cfg)) if queues else [
-        str(p) for p in _recorded_scratch_roots(out_root)
+        str(p) for p in _RunHistory(out_root).scratch
     ]
     index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
-             "scheduler": sched, "peak_active_agents": 0,
+             "scheduler": sched, "peak_active_agents": 0, "in_progress": in_progress,
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
     if not queues and not to_seal:
         return index
@@ -878,9 +934,9 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
         stem = _free_archive_stem(fdir, cid, rdir.name, (wdir, rdir.parent))
         try:
             man = await _finish_io(asyncio.to_thread(
-                archive_cohort, rdir, fdir, archive_name=stem,
+                archive_cohort, rdir, fdir, archive_name=stem, require_complete=True,
                 hash_workers=arch["hash_workers"], remove_source=remove_source))
-        except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
             budget.stop(f"Archive failed: {exc}")
             return {"cohort_id": cid, "status": "archive_error", "path": str(rdir), "reason": str(exc)}
         print(f"DONE  {al} {stem} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
@@ -895,6 +951,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
     total_agents = 0
 
     def record(result):
+        in_progress.pop(result["cohort_id"], None)
         results.append(result)
         if result["status"] in ("archived", "complete", "skipped_archived"):
             index["completed"] += 1
@@ -918,6 +975,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                     queue.popleft()
                     if queue:
                         queues[al] = queue  # Next round starts with models that could not run.
+                    track(row, path, "running")
                     active[asyncio.create_task(_run_row(row, path, attempt))] = row
                     total_agents += pop
                     index["peak_active_agents"] = max(index["peak_active_agents"], total_agents)
@@ -928,6 +986,9 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                     break
             if not active and not sealing and not retrying:
                 break
+            # Publish admission and pending seals before yielding to the workers.
+            # A hard stop must leave evidence even before the first archive exists.
+            _write_json(index_path, index)
             done, _ = await asyncio.wait((*active, *sealing, *retrying), return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 result = task.result()
@@ -944,7 +1005,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                         record({"cohort_id": row["cohort_id"], "status": "incomplete",
                                 "path": result["path"], "summary": result["summary"]})
                     elif result["status"] == "complete" and arch["enabled"]:
-                        to_seal.append((row, Path(result["path"]), False))
+                        queue_seal(row, Path(result["path"]), False)
                     else:
                         record(result)
                     continue
@@ -957,12 +1018,10 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                         row, Path(result["path"]), result["attempt"], result["summary"]
                     ))] = row
                 elif result["status"] == "complete" and arch["enabled"]:
-                    to_seal.append((row, Path(result["path"]), arch["remove_source"]))
+                    queue_seal(row, Path(result["path"]), arch["remove_source"])
                 else:
                     record(result)
             index["stop"] = budget.stopped
-            if not budget.stopped and (active or retrying or queues or to_seal or sealing):
-                _write_json(index_path, index)
     finally:
         for task in (*active, *retrying):
             task.cancel()

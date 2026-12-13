@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
+from swarmorg.analyze import main as analyze
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
 from swarmorg.progress import JOURNAL, score_progress
@@ -44,7 +45,13 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.sandbox = self.enterContext(patch("swarmorg.run.SwarmOrgSandbox")).return_value
         self.sandbox.start.return_value = {}
-        self.sandbox.export_final.return_value = {}
+
+        def export(out_dir):
+            (out_dir / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+            (out_dir / "project.tar.gz").write_bytes(gzip.compress(bytes(1024)))
+            return {}
+
+        self.sandbox.export_final.side_effect = export
         self.sandbox.kill_actor = AsyncMock()
         self.sandbox.exec_command = AsyncMock()
 
@@ -599,6 +606,119 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg2["archiving"]["scratch_dir"] = None
         with self.assertRaisesRegex(ValueError, "missing unarchived cohort"):
             list(_preflight(rows2, cfg2, out2))
+        # The mount path may exist again without the results it used to contain.
+        old_root = Path(json.loads((out2 / "index.json").read_bytes())["scratch_roots"][0])
+        old_root.mkdir(parents=True)
+        with patch.object(ChatClient, "chat_completion") as post, self.assertRaisesRegex(ValueError, "missing unarchived cohort"):
+            await execute_matrix(rows=rows2, cfg=cfg2, api_key="mock", out_root=out2)
+        post.assert_not_awaited()
+
+    async def test_lost_archive_or_manifest_never_dispatches_even_with_fresh_rows_first(self):
+        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            index = await execute_matrix(rows=rows[1:], cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(post.await_count, 16)
+        arc = Path(index["runs"][0]["path"])
+        man = arc.with_name(arc.name.removesuffix(".tar.gz") + ".archive.json")
+        backup = {f: f.read_bytes() for f in (arc, man)}
+        self.sandbox.start.reset_mock()
+        with patch.object(ChatClient, "chat_completion") as post:
+            for missing in ((man,), (arc,), (arc, man)):
+                with self.subTest(missing=missing):
+                    for path in missing:
+                        path.unlink()
+                    with self.assertRaisesRegex(ValueError, "Unpaired archive|Missing archive"):
+                        list(_preflight(rows, self.cfg, self.root))
+                    with self.assertRaisesRegex(ValueError, "Unpaired archive|Missing archive"):
+                        await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+                    for path in missing:
+                        path.write_bytes(backup[path])
+            recovered = await execute_matrix(rows=rows[1:], cfg=self.cfg, api_key="mock", out_root=self.root)
+            self.assertEqual(recovered["runs"][0]["status"], "skipped_archived")
+        self.sandbox.start.assert_not_called()
+        post.assert_not_awaited()
+
+    async def test_historical_subset_receipt_blocks_replay_after_both_files_disappear(self):
+        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            first = await execute_matrix(rows=rows[:1], cfg=self.cfg, api_key="mock", out_root=self.root)
+            await execute_matrix(rows=rows[1:], cfg=self.cfg, api_key="mock", out_root=self.root)
+            arc = Path(first["runs"][0]["path"])
+            arc.unlink()
+            arc.with_name(arc.name.removesuffix(".tar.gz") + ".archive.json").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing archive"):
+                await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(post.await_count, 32)
+
+    async def test_crash_receipts_are_written_before_inference_and_before_sealing(self):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg["archiving"]["scratch_dir"] = str(scratch)
+        rows = self.plan(tasks=["open-collatz"])
+        cid = rows[0]["cohort_id"]
+        snapshots = {}
+
+        def remember(phase):
+            snapshot = (self.root / "index.json").read_bytes()
+            entry = json.loads(snapshot)["in_progress"][cid]
+            self.assertEqual(entry["status"], phase)
+            self.assertTrue(Path(entry["path"]).is_relative_to(scratch))
+            snapshots[phase] = snapshot
+
+        async def infer(req):
+            remember("running")
+            return answer()
+
+        def seal(*args, **kwargs):
+            remember("pending_archive")
+            raise OSError("unavailable")
+
+        with patch.object(ChatClient, "chat_completion", side_effect=infer), patch("swarmorg.run.archive_cohort", seal):
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(result["in_progress"], {})
+        self.assertEqual(set(snapshots), {"running", "pending_archive"})
+        src = Path(result["runs"][0]["path"])
+        shutil.rmtree(src)
+        src.mkdir()
+        # A hard stop leaves only the preceding index, not the final per-row status.
+        for phase, snapshot in snapshots.items():
+            (self.root / "index.json").write_bytes(snapshot)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "Missing"):
+                list(_preflight(rows, self.cfg, self.root))
+        (self.root / "index.json").unlink()
+        scope = Path(result["scratch_roots"][0])
+        self.assertTrue(scope.is_relative_to(scratch))
+        scope.rename(scratch / "detached")
+        with self.assertRaisesRegex(ValueError, "Recorded scratch"):
+            list(_preflight(rows, self.cfg, self.root))
+
+    async def test_reseal_requires_all_evidence_and_orphan_manifest_does_not_break_scoring(self):
+        rows = self.plan(tasks=["open-circle-packing"])
+        self.cfg["archiving"]["remove_source"] = False
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            initial = await execute_matrix(**args)
+            arc = Path(initial["runs"][0]["path"])
+            src = arc.parent / rows[0]["cohort_id"]
+            orphan = arc.with_name(src.name + ".archive.json")
+            original = orphan.read_bytes()
+            arc.unlink()
+            for f in (src / JOURNAL, src / "transcripts/Research01.json.gz", src / "final_state.json.gz"):
+                content = f.read_bytes()
+                f.unlink()
+                with self.assertRaisesRegex(ValueError, "Missing evidence"):
+                    await execute_matrix(**args)
+                f.write_bytes(content)
+            repaired = await execute_matrix(**args, analyze=True)
+            self.assertEqual(repaired["completed"], 1)
+            self.assertTrue(repaired["runs"][0]["path"].endswith("-attempt-02.tar.gz"))
+            self.assertEqual(orphan.read_bytes(), original)
+            self.assertEqual((await execute_matrix(**args))["runs"][0]["status"], "skipped_archived")
+        self.assertEqual(post.await_count, 16)
+        out = self.root / "rescored.json"
+        with patch("sys.argv", ["swarmorg-analyze", str(self.root), "--score", "--json-out", str(out)]), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            analyze()
+        self.assertEqual(len(json.loads(out.read_bytes())), 1)
 
     async def test_sandbox_image_digest_change_blocks_resume(self):
         rows = self.plan(tasks=["open-circle-packing"], repeats=2)
@@ -788,14 +908,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r["status"] for r in result["runs"]}, {"incomplete", "not_started"})
         self.sandbox.start.assert_called_once()
 
-    async def test_completed_retry_skips_and_orphans_survive(self):
+    async def test_completed_retry_skips_and_partial_attempts_survive(self):
         rows = self.plan(tasks=["open-circle-packing"])
         dest = self.root / "mock/n16"
         first = dest / rows[0]["cohort_id"]
         first.mkdir(parents=True)
         marker = first / "summary.json"
         marker.write_text('{"complete": false}')
-        orphan = dest / f"{first.name}-attempt-02.tar.gz"
+        orphan = dest / f".{first.name}-attempt-02.tar.gz.partial"
         orphan.write_bytes(b"partial")
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             for expected in ("archived", "skipped_archived"):
