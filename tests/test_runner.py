@@ -130,6 +130,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--allow-paid", err.getvalue())
         key.assert_not_called()
 
+    def test_served_id_keeps_pacing_and_remap_does_not_inherit_free_status(self):
+        entry = self.cfg["models"]["deepseek"]
+        direct = select_models(self.cfg, custom_models=[entry["model_id"]])[0]
+        self.assertEqual(direct["max_inflight"], entry["max_inflight"])
+        self.assertEqual(direct["tpm_limit"], entry["tpm_limit"])
+        with self.assertRaisesRegex(ValueError, "oss_only"):
+            select_models(self.cfg, ["deepseek"], model_map={"deepseek": "other/paid"})
+
     async def test_missing_price_stops_run_when_cap_is_enabled(self):
         client = self.client(max_run_cost_usd=1)
         client._client.post = AsyncMock(return_value=httpx.Response(200, json=answer()))

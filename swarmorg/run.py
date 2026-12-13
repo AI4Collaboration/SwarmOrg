@@ -20,7 +20,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from swarmorg.analyze import analyze_cohort
+from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RunBudget, usage_counts
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.sandbox import SwarmOrgSandbox
@@ -76,6 +76,7 @@ def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
 def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_only: bool | None = None, custom_models: list[str] | None = None, model_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
     if custom_models:
         out, seen = [], set()
+        catalog = {m["model_id"]: m for m in cfg["models"].values()}
         for mid in dict.fromkeys(m.strip() for m in custom_models if m.strip()):
             if mid in cfg["models"]:
                 e = {"alias": mid, **cfg["models"][mid]}
@@ -86,17 +87,27 @@ def select_models(cfg: dict[str, Any], aliases: list[str] | None = None, *, oss_
             while al in seen or al in cfg["models"]:
                 al, i = f"{base}-{i}", i + 1
             seen.add(al)
-            out.append({"alias": al, "model_id": mid, "free_oss": False,
-                        "tpm_limit": 0, "max_inflight": cfg["scheduler"]["max_agents_per_model"]})
+            # Passing a served ID instead of its alias must not drop its pacing limits.
+            out.append({"model_id": mid, "free_oss": False, "tpm_limit": 0,
+                        "max_inflight": cfg["scheduler"]["max_agents_per_model"],
+                        **catalog.get(mid, {}), "alias": al})
         return out
     enforce = cfg.get("oss_only", True) if oss_only is None else oss_only
     chosen = list(dict.fromkeys(aliases or cfg["default_models"]))
     if bad := [n for n in chosen if n not in cfg["models"]]:
         raise ValueError(f"Unknown model alias(es): {bad}. Pass --model <served-id> for arbitrary models.")
-    if enforce and (blocked := [n for n in chosen if cfg["models"][n].get("free_oss") is not True
-                              or (model_map and n in model_map and model_map[n] != cfg["models"][n]["model_id"])]):
+    models = [{"alias": n, **cfg["models"][n]} for n in chosen]
+    for model in models:
+        if model_map and model["alias"] in model_map:
+            model["model_id"] = model_map[model["alias"]]
+    free = _free_models(cfg)
+    if enforce and (blocked := [m["alias"] for m in models if m["model_id"] not in free]):
         raise ValueError(f"Non-OSS models blocked under oss_only: {blocked}")
-    return [{"alias": n, **cfg["models"][n], **({"model_id": model_map[n]} if model_map and n in model_map else {})} for n in chosen]
+    return models
+
+
+def _free_models(cfg):
+    return {m["model_id"] for m in cfg["models"].values() if m.get("free_oss") is True}
 
 
 def _cohort_id(cfg, model_id, task, pop, mode, repeat: int = 1, *, schema: str = PROTOCOL):
@@ -560,9 +571,7 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str]) -> tuple[st
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
-            meta = json.loads(man.read_text())
-            if meta["archive"] != arc.name or meta["archive_sha256"] != _sha256(arc):
-                raise ValueError(f"Archive checksum mismatch: {arc}")
+            verified_archive_digest(arc)
             return "skipped_archived", arc
     for name in sorted(names):
         for folder in (dest, work):
@@ -616,13 +625,10 @@ def _analyze_archives(root: Path):
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
     rows = []
     for path in sorted(root.rglob("*.archive.json")):
-        manifest = json.loads(path.read_text())
         arc = path.with_name(path.name.removesuffix(".archive.json") + ".tar.gz")
         if not arc.is_file():
             continue
-        digest = manifest["archive_sha256"]
-        if digest != _sha256(arc):
-            raise ValueError(f"Archive checksum mismatch: {arc}")
+        digest = verified_archive_digest(arc)
         if digest not in cached:
             cached[digest] = {**analyze_cohort(arc, include_scores=True),
                               "archive_sha256": digest, "analyzer_sha256": version}
@@ -712,7 +718,7 @@ async def _execute(rows, states, cfg, api_key, out_root):
                 archive_cohort, rdir, fdir, hash_workers=arch["hash_workers"],
                 remove_source=arch["remove_source"] and status == "pending"))
         except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
-            budget.stopped = budget.stopped or f"Archive failed: {exc}"
+            budget.stop(f"Archive failed: {exc}")
             return {"cohort_id": cid, "status": "archive_error", "path": str(rdir), "reason": str(exc)}
         print(f"DONE  {al} {rdir.name} ({man['archive_bytes']/1e6:.1f} MB)", flush=True)
         return {"cohort_id": cid, "status": "archived", "path": str(fdir / man["archive"])}
@@ -739,9 +745,10 @@ async def _execute(rows, states, cfg, api_key, out_root):
                             or agents[al] + pop > sched["max_agents_per_model"]
                             or cohorts[al] >= sched["cohort_concurrency"]):
                         continue
-                    queues[al].popleft()
-                    if not queues[al]:
-                        del queues[al]
+                    queue = queues.pop(al)
+                    queue.popleft()
+                    if queue:
+                        queues[al] = queue  # Next round starts with models that could not run.
                     active[asyncio.create_task(_run_row(row, status, path))] = row
                     total_agents += pop
                     agents[al] += pop
@@ -820,7 +827,7 @@ def main() -> int:
     try:
         models = select_models(cfg, args.models, oss_only=False, custom_models=custom, model_map=mmap)
         rows = build_suite_plan(suite=args.suite, models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
-        free = {m["model_id"] for m in cfg["models"].values() if m.get("free_oss") is True}
+        free = _free_models(cfg)
         remote = urlparse(cfg["api_base"]).hostname not in _LOCAL_HOSTS
         requires_opt_in = remote and any(m["model_id"] not in free for m in models)
         if not args.execute:
