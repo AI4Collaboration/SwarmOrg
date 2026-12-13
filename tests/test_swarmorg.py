@@ -52,7 +52,10 @@ class SwarmOrgUnitTests(unittest.TestCase):
             "deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4.1-flash-1017",
             "z-ai/glm-5.3-flash", "z-ai/glm-5.3", "z-ai/glm-5.4",
             "moonshotai/kimi-k3", "moonshotai/kimi-k3.1-pro",
+            "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",
         })
+        self.assertEqual([m["model_id"] for m in select_models(cfg, ["ultra", "lightning"])],
+                         ["nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning"])
         self.assertFalse(any(m.get("free_oss") for m in models))
         rows = build_suite_plan(models=models, cfg=cfg)
         actual = {(r["model_cfg"]["model_id"], r["task"], r["population"], r["repeat"]) for r in rows}

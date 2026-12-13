@@ -20,7 +20,9 @@
     "glm-5.3":       { "model_id": "z-ai/glm-5.3" },
     "glm-5.4":       { "model_id": "z-ai/glm-5.4" },
     "kimi-k3":       { "model_id": "moonshotai/kimi-k3" },
-    "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" }
+    "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" },
+    "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
+    "lightning":     { "model_id": "nvidia/nemotron-3.5-lightning" }
   },
   "thinking_level": "none",
   "max_output_tokens": 65536,

@@ -4,13 +4,13 @@ SwarmOrg studies how agents organize on open-ended research tasks without assign
 
 ## Experiment
 
-[config.json](config.json) defines one `focused` matrix: **12 models from 5 families, 3 independent repetitions, 792 rollouts**. Each model runs 22 task–size combinations three times. Repetitions are separate runs, not API seed values.
+[config.json](config.json) defines one `focused` matrix: **14 models from 6 families, 3 independent repetitions, 924 rollouts**. Each model runs 22 task–size combinations three times. Repetitions are separate runs, not API seed values.
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
-| 16 | All 10 | 360 |
-| 64 | All 10 | 360 |
-| 128 | `navier-stokes-3d-possible` and `open-circle-packing` only | 72 |
+| 16 | All 10 | 420 |
+| 64 | All 10 | 420 |
+| 128 | `navier-stokes-3d-possible` and `open-circle-packing` only | 84 |
 
 | Family | CLI alias | Model ID |
 | --- | --- | --- |
@@ -26,6 +26,8 @@ SwarmOrg studies how agents organize on open-ended research tasks without assign
 | Z.ai | `glm-5.4` | `z-ai/glm-5.4` |
 | Moonshot | `kimi-k3` | `moonshotai/kimi-k3` |
 | Moonshot | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` |
+| NVIDIA | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| NVIDIA | `lightning` | `nvidia/nemotron-3.5-lightning` |
 
 Agents run concurrently in an isolated, offline Linux container. Each has a private workspace, a shared project directory and messaging tools for broadcasts, direct messages and public topic channels. The [runner](swarmorg/run.py) leaves reasoning effort at the model's native default. Each agent gets up to 40 turns and each request allows up to 65,536 output tokens. A bash command has 30 seconds; the swarm has 3,600 seconds including API queues and backoff. A final answer or three consecutive identical tool turns with unchanged results stops an agent.
 
@@ -47,7 +49,7 @@ python3.12 -m swarmorg.run --out ../swarmorg-v4
 python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v4
 ```
 
-Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before execution. The full matrix allows **1,520,640 agent-turns**; this is not a token or price estimate. Open weights do not imply free gateway access. To execute, repeat the intended preview command with **both** `--execute --allow-paid`.
+Check the gateway, model IDs, `pending_cohorts` and `max_agent_turns` before execution. The full matrix allows **1,774,080 agent-turns**; this is not a token or price estimate. Open weights do not imply free gateway access. To execute, repeat the intended preview command with **both** `--execute --allow-paid`.
 
 - `--models`, `--tasks`, `--populations` and `--repeats` select subsets. `--repeats 1` selects the first repetition; the default selects all three.
 - If the gateway uses different deployment names for the same models, pass `--model-map /path/to/map.json`, for example `{"neon":"gateway/neon-deployment"}`. Check `catalog_id` and `model_id` in the preview.

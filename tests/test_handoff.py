@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from swarmorg.run import load_config
+from swarmorg.tasks import TASKS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,10 @@ class HandoffTests(unittest.TestCase):
             work = Path(folder) / "work"
             work.mkdir()
             fingerprints = set()
-            for command, count in zip(examples, (792, 1)):
+            suite = config["focused"]
+            cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
+            total = cells * len(roster) * config["repeats"]
+            for command, count in zip(examples, (total, 1)):
                 args = shlex.split(command)[1:]
                 self.assertNotIn("--execute", args)
                 result = subprocess.check_output([sys.executable, "-B", *args], cwd=work, env=env)
@@ -38,9 +42,10 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(plan["total_cohorts"], count)
                 self.assertEqual(plan["pending_cohorts"], count)
                 self.assertTrue(plan["requires_allow_paid"])
-                if count == 792:
+                if count == total:
                     self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
-                    self.assertIn(f"{count} rollouts", text)
+                    self.assertIn(f"{count:,} rollouts", text)
+                    self.assertIn(f"{cells} task–size combinations", text)
                     self.assertIn(f"{plan['max_agent_turns']:,} agent-turns", text)
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")

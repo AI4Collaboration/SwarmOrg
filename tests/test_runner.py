@@ -153,14 +153,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 792))
-        self.assertEqual(plan["max_agent_turns"], 1_520_640)
-        self.assertEqual(plan["pending_cohorts"], 792)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 924))
+        self.assertEqual(plan["max_agent_turns"], 1_774_080)
+        self.assertEqual(plan["pending_cohorts"], 924)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 792)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 360, 64: 360, 128: 72})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 264, 2: 264, 3: 264})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 924)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 420, 64: 420, 128: 84})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 308, 2: 308, 3: 308})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 66 for name in load_config()["models"]})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
@@ -197,14 +197,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 "--repeats", "1", "--out", str(self.root), "--execute", "--allow-paid"]
         with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-gateway", "OPENAI_BASE_URL": base}, clear=True), \
              patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
-             patch("swarmorg.run.execute_matrix", return_value={"total": 12, "completed": 12, "stop": "", "usage": {}}) as run:
+             patch("swarmorg.run.execute_matrix", return_value={"total": 14, "completed": 14, "stop": "", "usage": {}}) as run:
             self.assertEqual(main(), 0)
         self.assertNotIn("fixture-gateway", stdout.getvalue())
         params = run.await_args.kwargs
         self.assertEqual(params["api_key"], "fixture-gateway")
         self.assertEqual(params["cfg"]["api_base"], base)
         selected = {row["alias"]: row["model_cfg"] for row in params["rows"]}
-        self.assertEqual(len(selected), 12)
+        self.assertEqual(len(selected), 14)
         self.assertEqual(selected["neon"]["model_id"], "gateway/neon-deployment")
         self.assertEqual(selected["neon"]["catalog_id"], "google/gemini-4-neon")
 
@@ -221,7 +221,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 12)
+        self.assertEqual(len(models), 14)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
