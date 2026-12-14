@@ -571,7 +571,10 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         # Record the partial attempt before propagating the operator's cancellation.
         reason = "cancelled"
     except ExceptionGroup as exc:
-        if exc.subgroup(ModelIdentityError):
+        # A peer can observe the shared stop while the first actor is still
+        # awaiting sandbox cleanup. TaskGroup then cancels that actor, masking
+        # the originating exception but not its recorded stop reason.
+        if "model_identity_error" in finished.values():
             reason = "model_identity_error"
         elif exc.subgroup(FatalProviderError):
             reason = "provider_rejected"

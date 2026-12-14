@@ -349,6 +349,21 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(list(out.rglob("*.archive.json")))
                 self.sandbox.exec_command.assert_not_awaited()
 
+    async def test_model_identity_reason_survives_peer_cancellation_during_cleanup(self):
+        async def cleanup(actor):
+            # Real Docker cleanup yields: a queued peer can raise FatalProviderError first.
+            await asyncio.Event().wait()
+
+        self.sandbox.kill_actor.side_effect = cleanup
+        rows = self.plan(tasks=["open-collatz"])
+        response = httpx.Response(200, json=answer(model="unexpected"))
+        with patch.object(httpx.AsyncClient, "send", return_value=response) as send:
+            result = await asyncio.wait_for(execute_matrix(rows=rows, cfg=self.cfg, api_key="fixture",
+                                                           out_root=self.root), timeout=3)
+        send.assert_awaited_once()
+        self.sandbox.kill_actor.assert_awaited_once()
+        self.assertEqual(result["runs"][0]["summary"]["reason"], "model_identity_error")
+
     async def test_resume_checks_old_and_new_model_evidence_before_reuse(self):
         rows = self.plan(tasks=["open-collatz"])
         self.cfg["archiving"]["enabled"] = False
