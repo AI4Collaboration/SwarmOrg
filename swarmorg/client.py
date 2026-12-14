@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from swarmorg.identity import ModelIdentityError
+
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
 _RESET_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?")
@@ -258,6 +260,7 @@ def _error_status(status: int, error: Any) -> int:
 async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     """Reassemble OpenAI-compatible SSE chunks into a chat.completion object."""
     rid, model, role, finish = "", "", "assistant", None
+    model_conflict = False
     content: list[str] = []
     reasoning: list[str] = []
     reasoning_content: list[str] = []
@@ -282,8 +285,12 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         saw_chunk = True
         if chunk.get("id"):
             rid = str(chunk["id"])
-        if chunk.get("model"):
-            model = str(chunk["model"])
+        if chunk.get("model") is not None:
+            reported = chunk["model"]
+            if not isinstance(reported, str) or (model and reported and model != reported):
+                model_conflict = True
+            elif reported:
+                model = reported
         if chunk.get("usage") is not None:
             usage = chunk["usage"]
         if chunk.get("error") is not None:
@@ -364,6 +371,8 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
     if usage is not None:
         out["usage"] = usage
+    if model_conflict:
+        out["_model_conflict"] = True
     if error is not None:
         out["error"] = error
     return out
@@ -533,6 +542,8 @@ class ChatClient:
                 error = error or choice.get("error")
                 if usage or (status == 200 and not error):
                     self._record(usage or {}, est)
+                if streamed and data.get("_model_conflict"):
+                    raise ModelIdentityError("Gateway returned conflicting model IDs in one stream")
                 if status == 200:
                     if not isinstance(data, dict):
                         raise RequestRejected("Expected a chat completion object")

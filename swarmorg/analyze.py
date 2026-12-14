@@ -13,6 +13,7 @@ import re
 import tarfile
 from typing import Any
 
+from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
 
@@ -713,7 +714,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
             with (path / JOURNAL).open("rb") as log:
                 progress = score_progress(log)
     else:
-        digest = verified_archive_digest(path)
+        digest = verified_archive_digest(path, require_complete=reviews is not None)
         with tarfile.open(path, "r|gz") as tf:
             for m in tf:
                 n = m.name.lstrip("./")
@@ -725,8 +726,18 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
                     progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
     if not reg or not summ or final is None:
         raise ValueError(f"Incomplete cohort evidence: {path}")
+    identity = {}
     if reg.get("schema") == PROTOCOL:
         summ = checked_outcome(summ)
+        if summ.get("complete"):
+            try:
+                check_model_report(model_report(reg, summ))
+                identity["model_identity"] = "matched"
+            except ModelIdentityError as exc:
+                # Preserve older evidence for inspection without counting an
+                # unverified route as a successful result for the named model.
+                identity = {"model_identity": "unverified", "model_identity_error": str(exc)}
+                summ = {**summ, "complete": False, "reason": "model_identity_error"}
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
     aset, seeds = set(actors), set(reg.get("initial_project_sha256", {}))
     sends, bc, dm, ch, ch_names = Counter(), 0, 0, 0, []
@@ -791,6 +802,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     served_models = summ.get("served_models")
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        **identity,
         **({"archive_sha256": digest} if digest else {}),
         **({"progress": progress} if progress is not None else {}),
         **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}
@@ -820,7 +832,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     }
 
 
-def verified_archive_digest(archive: Path, *, require_complete: bool = False) -> str:
+def verified_archive_digest(archive: Path, *, require_complete: bool = False,
+                            expected_model: dict | None = None) -> str:
     """Bind scores and resumptions to the bytes named by the seal, not just the filename."""
     manifest = archive.with_name(archive.name.removesuffix(".tar.gz") + ".archive.json")
     meta = json.loads(manifest.read_bytes())
@@ -832,15 +845,28 @@ def verified_archive_digest(archive: Path, *, require_complete: bool = False) ->
         raise ValueError(f"Archive checksum mismatch: {archive}")
     if require_complete:
         complete = meta.get("cohort_complete")
-        if complete is None:
-            # Before the completion flag was sealed, all-limited cohorts could look successful.
+        report = meta.get("model_report")
+        if complete is None or report is None:
+            # Read pre-check manifests' original evidence; never assume that
+            # cohort_complete alone establishes which model was served.
+            records = {}
             with tarfile.open(archive, "r|gz") as tf:
                 for member in tf:
-                    if member.isfile() and member.name.lstrip("./") == "summary.json":
-                        complete = checked_outcome(json.load(tf.extractfile(member))).get("complete")
+                    name = member.name.lstrip("./")
+                    if member.isfile() and name in ("registration.json", "summary.json"):
+                        records[name] = json.load(tf.extractfile(member))
+                    if len(records) == 2:
                         break
+            summary = checked_outcome(records.get("summary.json", {}))
+            complete = summary.get("complete")
+            report = model_report(records.get("registration.json", {}), summary)
         if complete is not True:
             raise ValueError(f"Archive has no completed cohort: {archive}; preserve it and use a fresh --out")
+        if expected_model is not None or meta.get("protocol") == PROTOCOL:
+            try:
+                check_model_report(report, expected_model)
+            except ModelIdentityError as exc:
+                raise ModelIdentityError(f"Cannot verify model in {archive}: {exc}") from exc
     return digest
 
 

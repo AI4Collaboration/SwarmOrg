@@ -311,7 +311,8 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 else:
                     amsg = {"role": "assistant", "content": "Done."}
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
-                self.wfile.write(json.dumps({"choices": [{"message": amsg}], "usage": {"total_tokens": 50}}).encode())
+                self.wfile.write(json.dumps({"model": "test-model", "choices": [{"message": amsg}],
+                                            "usage": {"total_tokens": 50}}).encode())
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAPI)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -331,6 +332,8 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(rep["matrix_sha256"], man["matrix_sha256"])
                 self.assertEqual((rep["model"], rep["catalog_id"], rep["model_id"]),
                                  ("fixture", "test-model", "test-deployment"))
+                self.assertEqual(rep["served_models"], {"test-model": 32})
+                self.assertEqual(rep["model_identity"], "matched")
                 self.assertEqual(rep["N"], 16)
                 self.assertEqual(rep["channels_created"], 1)
                 self.assertEqual(rep["proj_new"], 16)

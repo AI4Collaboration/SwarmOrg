@@ -27,6 +27,7 @@ class ProgressTests(unittest.TestCase):
         reg = {"schema": "swarmorg-v4" if legacy else PROTOCOL,
                "model_alias": "fixture", "population": 2, "task": task}
         if not legacy:
+            reg.update(catalog_id="fixture", model="gateway/deployment")
             reg["objective"] = OBJECTIVES[task].metadata()
             with (src / JOURNAL).open("xb") as f:
                 log = ProgressLog(f, task, time.monotonic())
@@ -36,7 +37,9 @@ class ProgressTests(unittest.TestCase):
                 log.response("B", 1, 15)
         usage = {"A": {"responses": len(results), "tokens": 10 * len(results)}, "B": {"responses": 1, "tokens": 15}}
         (src / "registration.json").write_text(json.dumps(reg))
-        (src / "summary.json").write_text(json.dumps({"complete": True, "usage": usage}))
+        (src / "summary.json").write_text(json.dumps({
+            "complete": True, "usage": usage, "served_models": {"fixture": len(results) + 1},
+        }))
         (src / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
         return src
 

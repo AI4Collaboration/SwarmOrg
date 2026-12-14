@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
-from swarmorg.analyze import main as analyze
+from swarmorg.analyze import analyze_cohort, main as analyze
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
 from swarmorg.progress import JOURNAL, score_progress
@@ -24,13 +24,14 @@ from swarmorg.run import (
 )
 
 
-def answer(*, command=None, reason="stop"):
+def answer(*, command=None, reason="stop", model="mock"):
     message = {"role": "assistant", "content": "Done."}
     if command:
         message["tool_calls"] = [{"id": "call", "function": {
             "name": "bash", "arguments": json.dumps({"command": command}),
         }}]
     return {
+        "model": model,
         "choices": [{"message": message, "finish_reason": reason}],
         "usage": {"prompt_tokens": 11, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 7}},
     }
@@ -118,8 +119,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(subset, [r for r in full if r["alias"] == "haiku" and r["population"] == 16 and r["repeat"] == 1])
         src = self.root / "haiku/n16" / subset[0]["cohort_id"]
         src.mkdir(parents=True)
-        (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL, "matrix_sha256": _matrix_digest(cfg)}))
-        (src / "summary.json").write_text('{"complete":true}')
+        model = subset[0]["model_cfg"]["model_id"]
+        (src / "registration.json").write_text(json.dumps({
+            "schema": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "catalog_id": model,
+            "model_alias": "haiku", "model": model,
+        }))
+        (src / "summary.json").write_text(json.dumps({
+            "complete": True, "usage": {"a": {"responses": 1}}, "served_models": {model: 1},
+        }))
         archive_cohort(src, src.parent)
         cfg["scheduler"]["cohort_concurrency"] = 1
         self.assertEqual(next(_preflight(full, cfg, self.root))[0], "skipped_archived")
@@ -206,14 +213,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         active = 0
         full = asyncio.Event()
 
-        async def send(*args, **kwargs):
+        async def send(request, **kwargs):
             nonlocal active
             active += 1
             if active == 5:
                 full.set()
             await full.wait()
             active -= 1
-            return httpx.Response(200, json=answer())
+            return httpx.Response(200, json=answer(model=json.loads(request.content)["model"]))
 
         with patch.object(httpx.AsyncClient, "send", side_effect=send):
             index = await asyncio.wait_for(execute_matrix(rows=rows, cfg=self.cfg, api_key="mock",
@@ -274,9 +281,113 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(select_models(cfg, ["neon"]), select_models(cfg, ["google/gemini-4-neon"]))
         with self.assertRaises(ValueError):
             select_models(cfg, ["other/chat"])
-        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"neon": "google/gemini-4-hydrogen"}):
+        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"neon": "google/gemini-4-hydrogen"},
+                        {"neon": "gemini-4-hydrogen"}, {"neon": "gateway/hydrogen"},
+                        {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
+                        {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
+                        {"neon": "gateway/a", "haiku": "gateway/A"}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 select_models({**cfg, "model_map": mapping})
+
+    def test_duplicate_model_map_keys_fail_before_launch(self):
+        mapping = self.root / "map.json"
+        mapping.write_text('{"neon":"a","neon":"b"}')
+        args = ["swarmorg-run", "--model-map", str(mapping), "--execute", "--allow-paid"]
+        with patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO) as errors, \
+                patch("swarmorg.run.execute_matrix") as execute, self.assertRaises(SystemExit):
+            main()
+        self.assertIn("Duplicate JSON field", errors.getvalue())
+        execute.assert_not_called()
+
+    async def test_mapping_changes_request_but_not_accepted_response_ids(self):
+        cfg = load_config()
+        cfg.update(api_base=self.cfg["api_base"], model_map={"neon": "gateway/deployment-42"})
+        model, = select_models(cfg, ["neon"])
+        rows = build_suite_plan(cfg=cfg, models=[model], populations=[16], tasks=["open-collatz"], repeats=1)
+        for i, reported in enumerate(("google/gemini-4-neon", "gemini-4-neon")):
+            args = dict(rows=rows, cfg=cfg, api_key="fixture", allow_paid=True, out_root=self.root / str(i))
+            with self.subTest(reported=reported), patch.object(
+                ChatClient, "chat_completion", return_value=answer(model=reported)
+            ) as send:
+                result = await execute_matrix(**args)
+                self.assertEqual(result["completed"], 1)
+                self.assertEqual({call.args[0]["model"] for call in send.await_args_list}, {"gateway/deployment-42"})
+                archive = Path(result["runs"][0]["path"])
+                row = analyze_cohort(archive)
+                self.assertEqual(row["model_identity"], "matched")
+                self.assertEqual(row["served_models"], {reported: 16})
+                self.assertEqual((await execute_matrix(**args))["runs"][0]["status"], "skipped_archived")
+                self.assertEqual(send.await_count, 16)
+
+    async def test_misrouted_or_missing_model_stops_matrix_before_tool_dispatch(self):
+        self.cfg["model_map"] = {"mock": "gateway/opaque"}
+        self.cfg["scheduler"]["cohort_concurrency"] = 1
+        self.model = select_models(self.cfg)[0]
+        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        call = answer(command="untrusted")["choices"][0]["message"]["tool_calls"]
+        for i, reported in enumerate((None, "", "other", "gateway/opaque", "mock-extra", ["other", "mock"])):
+            if isinstance(reported, list):
+                chunks = [{"model": reported[0], "choices": [{"delta": {"tool_calls": call}}]},
+                          {"model": reported[1], "choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+                           "usage": {"total_tokens": 15}}]
+                response = httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                          content="".join(f"data: {json.dumps(c)}\n\n" for c in chunks))
+            else:
+                data = answer(command="untrusted", model=reported)
+                if reported is None:
+                    del data["model"]
+                response = httpx.Response(200, json=data)
+            out = self.root / str(i)
+            with self.subTest(reported=reported), patch.object(httpx.AsyncClient, "send", return_value=response) as send:
+                index = await execute_matrix(rows=rows, cfg=self.cfg, api_key="fixture", out_root=out, allow_paid=True)
+                send.assert_awaited_once()
+                self.assertEqual(index["completed"], 0)
+                self.assertIn("Model identity error", index["stop"])
+                self.assertEqual([r["status"] for r in index["runs"]], ["incomplete", "not_started"])
+                self.assertEqual(index["runs"][0]["summary"]["reason"], "model_identity_error")
+                self.assertEqual(index["usage"]["mock"]["tokens"], 15)
+                self.assertFalse(list(out.rglob("*.archive.json")))
+                self.sandbox.exec_command.assert_not_awaited()
+
+    async def test_resume_checks_old_and_new_model_evidence_before_reuse(self):
+        rows = self.plan(tasks=["open-collatz"])
+        self.cfg["archiving"]["enabled"] = False
+        with patch.object(ChatClient, "chat_completion", return_value=answer()):
+            index = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        source = Path(index["runs"][0]["path"])
+        summary = source / "summary.json"
+        original = json.loads(summary.read_bytes())
+        for reported in ({"mock": 15}, {"mock": 15, "wrong": 1}, {}, {"wrong": 16}):
+            summary.write_text(json.dumps({**original, "served_models": reported}))
+            with self.subTest(reported=reported), self.assertRaisesRegex(ValueError, "Expected mock"):
+                list(_preflight(rows, self.cfg, self.root))
+        manifest = archive_cohort(source, source.parent)
+        arc = source.parent / manifest["archive"]
+        self.assertFalse(analyze_cohort(arc)["complete"])
+        self.assertEqual(analyze_cohort(arc)["model_identity"], "unverified")
+        with self.assertRaisesRegex(ValueError, "Cannot verify model"):
+            list(_preflight(rows, self.cfg, self.root))
+        del manifest["model_report"]  # pre-guard v5 sidecar: inspect the sealed summary
+        source.with_name(source.name + ".archive.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "Cannot verify model"):
+            list(_preflight(rows, self.cfg, self.root))
+
+    async def test_changed_id_after_a_valid_turn_prevents_new_tools_and_sealing(self):
+        self.cfg["models"]["mock"]["model_id"] = "provider/study"
+        self.model = select_models(self.cfg)[0]
+        self.sandbox.exec_command.return_value = {"exit_code": 0}
+
+        async def reply(req):
+            if len(req["messages"]) == 1:
+                return answer(command="first", model="provider/study")
+            return answer(command="second", model="study")
+
+        result = await self.run_one(reply)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["reason"], "model_identity_error")
+        self.assertIn("study", result["served_models"])
+        self.assertTrue(self.sandbox.exec_command.await_count)
+        self.assertEqual({call.args[1] for call in self.sandbox.exec_command.await_args_list}, {"first"})
 
     def test_pacing_overrides_preserve_catalog_and_reject_retired_settings(self):
         path = self.root / "config.json"
@@ -476,6 +587,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, [(op, r["cohort_id"]) for r in rows for op in ("start", "finish")])
 
     async def test_length_and_context_limits_stop_only_that_actor_and_keep_cohort_complete(self):
+        self.cfg["models"]["mock"]["model_id"] = "gateway/served-v1"
+        self.model = select_models(self.cfg)[0]
+
         async def reply(req):
             if "Research01," in req["messages"][0]["content"]:
                 return {**answer(command="echo truncated", reason="length"), "model": "gateway/served-v1"}

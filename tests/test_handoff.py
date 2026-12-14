@@ -23,6 +23,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(config["models"], load_config()["models"])
         roster = re.findall(r"^\| [^|]+ \| `([^`]+)` \| `([^`]+)` \|$", text, re.M)
         self.assertEqual(roster, [(name, model["model_id"]) for name, model in config["models"].items()])
+        self.assertIn("--json-out ../swarmorg-v5/matrix-summary.json", text)
+        self.assertNotIn("--json-out ../swarmorg-v5/summary.json", text)
         commands = re.findall(r"^python3\.12 -m swarmorg\.run .+$", text, re.M)
         suite = config["focused"]
         cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
@@ -39,6 +41,7 @@ class HandoffTests(unittest.TestCase):
             work = Path(folder) / "work"
             work.mkdir()
             fingerprints = set()
+            selections = []
             for command, (count, is_exec) in zip(commands, expected):
                 args = shlex.split(command)[1:]
                 if is_exec:
@@ -51,6 +54,12 @@ class HandoffTests(unittest.TestCase):
                 result = subprocess.check_output([sys.executable, "-B", *preview_args], cwd=work, env=env)
                 plan = json.loads(result)
                 fingerprints.add(plan["matrix_sha256"])
+                selections.append({r["cohort_id"] for r in plan["rows"]})
+                self.assertEqual(len(selections[-1]), count)
+                for model in plan["models"]:
+                    catalog_id = config["models"][model["alias"]]["model_id"]
+                    self.assertEqual(model["catalog_id"], catalog_id)
+                    self.assertEqual(model["expected_response_ids"], [catalog_id, catalog_id.split("/")[1]])
                 self.assertEqual(plan["total_cohorts"], count)
                 self.assertEqual(plan["pending_cohorts"], count)
                 self.assertTrue(plan["requires_allow_paid"])
@@ -62,4 +71,7 @@ class HandoffTests(unittest.TestCase):
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual(len(fingerprints), 1)
+            full, single, smoke, launch = selections
+            self.assertEqual(full, launch)
+            self.assertTrue(single < smoke < full)
             self.assertEqual(list(Path(folder).iterdir()), [work])

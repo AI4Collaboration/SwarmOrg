@@ -76,11 +76,13 @@ Do not submit any API request unless `scripts/check-ci` exits `0`. Ensure the fi
 
 ### Step 2: Configure the gateway and check all 14 model IDs
 
-The gateway must support `/chat/completions`, tool calls, SSE streaming, and usage reporting across all 14 models.
+The gateway must support `/chat/completions`, tool calls, SSE streaming, usage reporting and a response `model` ID across all 14 models.
 
 1. Set `OPENAI_BASE_URL` to the gateway base URL including its version path (for example `https://<gateway>/v1`), and set `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` (or pass `--base-url` and `--key-file`). These are client conventions, not a model selection.
 2. Check all 14 catalog IDs in the Experiment table against the gateway's served model list (`GET $OPENAI_BASE_URL/models` or provider documentation).
-3. If any deployment name differs from the catalog ID, create a JSON mapping file outside the repository (for example `../model-map.json`: `{"neon":"gateway/neon-deployment"}`) and pass `--model-map ../model-map.json` on **every** preview, run, and resume command.
+3. If a deployment name differs, create a JSON file outside the repository (for example `../model-map.json`: `{"neon":"gateway/neon-deployment"}`) and pass `--model-map ../model-map.json` on **every** preview, run and resume command. This changes only the outbound request address. Duplicate keys, conflicting deployments and known model substitutions are rejected.
+
+**Response identity:** For the example above, the gateway must report `google/gemini-4-neon` or `gemini-4-neon`, consistently throughout a rollout. Echoing `gateway/neon-deployment` alone does not qualify. Each successful stream must identify its model in at least one chunk. A missing, different or changing ID stops new requests, leaves the affected attempt incomplete and prevents its offending reply from invoking tools. The check verifies what the gateway reports; confirm the actual backend with its operator before collection.
 
 ### Step 3: Dry-run preview (verify fingerprint and counts)
 
@@ -94,7 +96,7 @@ python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populati
 
 Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
 - `protocol` is `"swarmorg-v5"`, `total_cohorts` is `1008`, `pending_cohorts` is `1008`, and `max_agent_turns` is `2204160` (the full matrix allows **2,204,160 agent-turns**; this is not a token or price estimate).
-- All 14 `models` show the intended gateway `model_id`.
+- All 14 `models` show the intended `catalog_id`, outbound `model_id` and `expected_response_ids`.
 - Both preview commands output the exact same `matrix_sha256`.
 
 ### Step 4: Live 14-model smoke test (into the real `--out`)
@@ -107,8 +109,8 @@ python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeat
 
 Add `--model-map ../model-map.json` and any gateway pacing flags if used. Before proceeding to Step 5, verify:
 - Command exits `0` and `../swarmorg-v5/index.json` shows `completed == 14`, `stop == ""`, and `missing_usage_responses == 0` for every model.
-- `../swarmorg-v5/analysis.json` has 14 entries with `complete == true`, expected `served_models`, and valid construction `progress`.
-- If any model ID was misrouted or unsupported, fix `../model-map.json` and start over in a **fresh** `--out` directory.
+- `../swarmorg-v5/analysis.json` has 14 entries with `complete == true` and `model_identity == "matched"`. Each `served_models` count must cover all `usage.responses` for that rollout. Inspect construction `progress` separately.
+- On `model_identity_error`, stop and verify the route with the gateway operator. Do not relabel records or accept an opaque echo. If the gateway or mapping changes, use a **fresh** `--out` directory. Existing archives with missing or inconsistent model evidence cannot be reused.
 
 ### Step 5: Run the full 1,008-rollout matrix
 
@@ -138,7 +140,7 @@ Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/ho
    ```sh
    python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --json-out ../swarmorg-v5/matrix-summary.json
    ```
-   Confirm exit code `0`, 1,008 cohorts in `matrix-summary.json`, all `complete: true`, and check `served_models`, `sandbox_image_id`, and `usage.missing_usage_responses`. You can repeat this command. An older top-level `summary.json` can stay in place; never replace an individual attempt's `summary.json`.
+   Confirm exit code `0`, 1,008 cohorts in `matrix-summary.json`, all `complete: true` and `model_identity: "matched"`. Check `served_models`, `sandbox_image_id` and `usage.missing_usage_responses`. You can repeat this command. An older top-level `summary.json` can stay in place; never replace an individual attempt's `summary.json`.
 3. Return the entire `--out` directory (`.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json`, `matrix-summary.json`, and `.swarmorg-scratch.json` if present; plus any unsealed external scratch directories) through the agreed private channel. Do **not** include API keys or credentials. Do not perform proof review unless asked.
 
 ## Concurrency, retries, and completion

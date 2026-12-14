@@ -25,9 +25,13 @@ from swarmorg.client import (
     ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts,
 )
 from swarmorg.comms import MessageBus, comms_tools
+from swarmorg.identity import (
+    ModelIdentityError, check_model_report, model_report, response_ids, validate_deployments,
+)
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, checked_outcome
 from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
 REPO = Path(__file__).resolve().parents[1]
@@ -104,16 +108,13 @@ def select_models(cfg: dict, aliases: list[str] | None = None) -> list[dict]:
     model_map = cfg.get("model_map", {})
     if not isinstance(model_map, dict) or model_map.keys() - catalog.keys():
         raise ValueError("--model-map must map known catalog aliases to gateway IDs")
-    served = {name: model_map.get(name, m["model_id"]) for name, m in catalog.items()}
-    if not all(isinstance(mid, str) and mid and mid == mid.strip() for mid in served.values()):
-        raise ValueError("Expected nonempty gateway model IDs without surrounding whitespace")
-    if len(set(served.values())) != len(served) or any(by_id.get(mid, name) != name for name, mid in served.items()):
-        raise ValueError("Gateway IDs cannot collide with a different catalog entry")
+    deployments = {name: model_map.get(name, m["model_id"]) for name, m in catalog.items()}
+    validate_deployments(catalog, deployments)
     chosen = dict.fromkeys(by_id.get(name, name) for name in (catalog if aliases is None else aliases))
     if not chosen or chosen.keys() - catalog.keys():
         raise ValueError("Select aliases or model IDs from config.json")
     return [
-        {**catalog[name], "alias": name, "catalog_id": catalog[name]["model_id"], "model_id": served[name]}
+        {**catalog[name], "alias": name, "catalog_id": catalog[name]["model_id"], "model_id": deployments[name]}
         for name in chosen
     ]
 
@@ -260,7 +261,7 @@ def _write_json(path: Path, data: Any):
     tmp.replace(path)
 
 
-def _require_complete_source(folder: Path, summary: dict):
+def _require_complete_source(folder: Path, summary: dict, expected_model: dict | None = None):
     """A completion flag on its own is not a recoverable experiment."""
     outcome = checked_outcome(summary)
     if outcome.get("reason") == "all_participants_limited":
@@ -275,6 +276,8 @@ def _require_complete_source(folder: Path, summary: dict):
         path = folder / name
         if not path.is_file() or path.is_symlink() or not path.stat().st_size:
             raise ValueError(f"Missing evidence for completed attempt: {path}; restore before resuming")
+    registration = json.loads((folder / "registration.json").read_bytes())
+    check_model_report(model_report(registration, outcome), expected_model)
 
 
 def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, hash_workers: int = 16,
@@ -312,6 +315,7 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
         if manifest["protocol"] == PROTOCOL and "summary.json" in inv:
             summary = checked_outcome(json.loads((src / "summary.json").read_bytes()))
             manifest["cohort_complete"] = summary.get("complete") is True
+            manifest["model_report"] = model_report(registration, summary)
     # Write both files before publishing either, and roll back the archive link
     # if publishing the manifest fails (e.g. ENOSPC).
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.archive.", suffix=".tmp", delete=False) as f:
@@ -425,6 +429,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     reason = "all_finished"
     usage = {a: {"responses": 0, "tools": 0, "missing_usage_responses": 0, **usage_counts({})} for a in inputs["actors"]}
     served_models: Counter[str] = Counter()
+    expected_ids = response_ids(registration["catalog_id"])
     finished, errors = {}, {}
     tr_dir = out_dir / "transcripts"
     tr_dir.mkdir(exist_ok=True)
@@ -487,8 +492,6 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         try:
             while counts["responses"] < max_turns:
                 data = await client.chat_completion(req)
-                if model_name := data.get("model"):
-                    served_models[str(model_name)] += 1
                 choice = data["choices"][0]
                 msg = choice["message"]
                 msgs.append(msg)
@@ -499,6 +502,16 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                 progress.response(actor, counts["responses"], delta["tokens"])
                 for key, value in delta.items():
                     counts[key] += value
+                # Keep the reply and its usage as evidence, but never dispatch
+                # tools from a missing, unexpected or changing model identity.
+                reported = data.get("model")
+                if isinstance(reported, str) and reported:
+                    served_models[reported] += 1
+                if reported not in expected_ids or len(served_models) != 1:
+                    raise ModelIdentityError(
+                        f"Expected a consistent {registration['catalog_id']} response; "
+                        f"got {reported!r} for {registration['model']}"
+                    )
                 calls = msg.get("tool_calls") or []
                 if choice.get("finish_reason") in ("length", "content_filter"):
                     finished[actor] = choice["finish_reason"]
@@ -530,6 +543,11 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             finished[actor] = "turn_limit"
         except ContextLengthError:
             finished[actor] = "context_limit"
+        except ModelIdentityError as exc:
+            finished[actor] = "model_identity_error"
+            errors[actor] = str(exc)
+            client.budget.stop(f"Model identity error for {registration['model_alias']}: {exc}")
+            raise
         except asyncio.CancelledError:
             finished[actor] = "cancelled"
             raise
@@ -553,7 +571,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         # Record the partial attempt before propagating the operator's cancellation.
         reason = "cancelled"
     except ExceptionGroup as exc:
-        if exc.subgroup(FatalProviderError):
+        if exc.subgroup(ModelIdentityError):
+            reason = "model_identity_error"
+        elif exc.subgroup(FatalProviderError):
             reason = "provider_rejected"
         elif exc.subgroup(RequestRejected):
             reason = "request_rejected"
@@ -705,14 +725,14 @@ def _inventory(roots, matrix_digest, *, image_id: str | None = None):
 
 
 def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
-                  search_dirs: list[Path] | None = None) -> tuple[str, Path]:
+                  expected_model: dict, search_dirs: list[Path] | None = None) -> tuple[str, Path]:
     """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
     folders = list(dict.fromkeys(search_dirs or [dest, work]))
     orphan = None
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
-            verified_archive_digest(arc, require_complete=True)
+            verified_archive_digest(arc, require_complete=True, expected_model=expected_model)
             return "skipped_archived", arc
         if arc.exists() or man.exists():
             orphan = arc if arc.exists() else man
@@ -723,7 +743,7 @@ def _resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
                 continue
             outcome = json.loads(summary.read_bytes())
             if outcome.get("complete") is True:
-                _require_complete_source(summary.parent, outcome)
+                _require_complete_source(summary.parent, outcome, expected_model)
                 return "complete", summary.parent
     if orphan is not None:
         raise ValueError(f"Unpaired archive evidence: {orphan}. Restore the missing file or complete source before resuming")
@@ -759,14 +779,15 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
         raise ValueError("Outputs and scratch must be outside the repository")
     matrix_digest = _matrix_digest(cfg)
     attempts = _inventory(roots, matrix_digest, image_id=image_id)
-    deployments = {m["alias"]: m["model_id"] for m in select_models(cfg)}
+    deployments = {m["alias"]: m for m in select_models(cfg)}
     for row in rows:
         dest, work = _paths(out_root, cfg, row)
         if not 2 <= row["population"] <= cap:
             raise ValueError("Cohort exceeds configured concurrency")
         cid = row["cohort_id"]
         model = row["model_cfg"]["model_id"]
-        if row["alias"] != row["model_cfg"]["alias"] or deployments.get(row["alias"]) != model:
+        expected = deployments.get(row["alias"])
+        if not expected or any(row["model_cfg"].get(k) != expected[k] for k in ("alias", "model_id", "catalog_id")):
             raise ValueError(f"Model deployment changed after planning {cid}")
         if (row["suite"] != cfg["default_suite"] or row["comms_mode"] != cfg["comms"]["mode"]
                 or cid != _cohort_id(matrix_digest, model, row["task"], row["population"], row["repeat"])):
@@ -776,7 +797,8 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
         paths = attempts.get(cid, ())
         if any(path.parent not in search_dirs for path in paths):
             raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
-        state = _resume_state(dest, work, cid, {path.name for path in paths}, search_dirs=search_dirs)
+        state = _resume_state(dest, work, cid, {path.name for path in paths},
+                              expected_model=expected, search_dirs=search_dirs)
         if state[0] == "pending":
             history.check_pending(cid, search_dirs)
         yield state
@@ -792,13 +814,13 @@ def _startup_retry(root, cfg, row):
         match[1] for folder in search_dirs if folder.is_dir() for item in folder.iterdir()
         if (match := _ATTEMPT.fullmatch(item.name)) and match[2] == cid
     }
-    return _resume_state(dest, work, cid, names, search_dirs=search_dirs)
+    return _resume_state(dest, work, cid, names, expected_model=row["model_cfg"], search_dirs=search_dirs)
 
 
 def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
-    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py")
+    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py")
     version = hashlib.sha256("".join(_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
@@ -1053,7 +1075,7 @@ def main() -> int:
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
     ap.add_argument("--base-url", help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
     ap.add_argument("--models", "--model", nargs="+", help="Filter by catalog aliases or IDs (default: full catalog)")
-    ap.add_argument("--model-map", type=Path, help="JSON mapping catalog aliases to gateway deployment IDs")
+    ap.add_argument("--model-map", type=Path, help="Map aliases to request deployments; response IDs must identify catalog models")
     ap.add_argument("--suite", choices=("focused",), help="Study suite from config.json")
     ap.add_argument("--tasks", nargs="+", metavar="TASK", choices=TASKS, help="Filter by task ID")
     ap.add_argument("--populations", nargs="+", type=int, metavar="N", help="Filter the configured sizes")
@@ -1079,7 +1101,7 @@ def main() -> int:
     try:
         cfg = load_config(args.config)
         if args.model_map:
-            cfg["model_map"] = json.loads(args.model_map.expanduser().read_bytes())
+            cfg["model_map"] = json.loads(args.model_map.expanduser().read_bytes(), object_pairs_hook=unique_fields)
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     if args.base_url is not None: cfg["api_base"] = args.base_url.strip()
@@ -1124,6 +1146,7 @@ def main() -> int:
             "requires_allow_paid": requires_opt_in,
             "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},
             "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
+                        "expected_response_ids": response_ids(m["catalog_id"]),
                         "pacing": _pacing(cfg, m)} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
                      for r, (status, _) in zip(rows, states)],
