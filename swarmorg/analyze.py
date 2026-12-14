@@ -877,13 +877,18 @@ def main() -> None:
     if args.at_tokens is not None and args.at_tokens <= 0:
         ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
+    # Older handoffs also wrote a matrix-wide summary.json beside the archives.
+    # Only an individual attempt has its own registration.
+    raw_attempt = root.is_dir() and (root / "registration.json").is_file()
+    if args.json_out and raw_attempt and args.json_out.resolve() == root / "summary.json":
+        ap.error("Do not overwrite the attempt's summary.json; choose a separate report path")
     try:
-        targets = [root] if root.is_file() or (root / "summary.json").is_file() else _archive_targets(root)
+        targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
         packets = None
         if directory := args.export_reviews or args.reviews:
-            if root.is_dir() and (root / "summary.json").is_file():
+            if raw_attempt:
                 ap.error("Proof reviews require sealed archives")
             packets = ReviewPackets(directory.expanduser(), export=bool(args.export_reviews))
         rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]

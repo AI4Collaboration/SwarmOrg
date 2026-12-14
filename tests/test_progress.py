@@ -44,6 +44,51 @@ class ProgressTests(unittest.TestCase):
         dest = self.root / "sealed"
         return dest / archive_cohort(src, dest)["archive"]
 
+    def test_matrix_report_does_not_mask_archives_or_block_proof_export(self):
+        proof = self.seal(self.cohort("open-collatz", [{"bound": .5, "proof": "fixture"}]))
+        self.seal(self.cohort("open-circle-packing", [constructions()["open-circle-packing"]]))
+        root = proof.parent
+
+        def score(output, *extra):
+            args = ["swarmorg-analyze", str(root), "--score", "--json-out", str(output), *map(str, extra)]
+            with patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO):
+                main()
+            return output.read_bytes()
+
+        legacy = root / "summary.json"
+        report = root / "matrix-summary.json"
+        original = score(legacy)
+        self.assertEqual(len(json.loads(original)), 2)
+        self.assertEqual(score(legacy), original)
+        self.assertEqual(score(report), original)
+        self.assertEqual(score(report), original)
+        packets = self.root / "proofs"
+        self.assertEqual(score(report, "--export-reviews", packets), original)
+        packet, = packets.iterdir()
+        review = json.loads(packet.read_bytes())
+        review.update(decision="accepted", reviewer="ref", reason="test only")
+        packet.write_text(json.dumps(review))
+        rows = json.loads(score(report, "--reviews", packets))
+        self.assertEqual(next(r for r in rows if r["task"] == "open-collatz")["progress"]["best"]["value"], .5)
+        self.assertEqual(legacy.read_bytes(), original)
+
+    def test_raw_attempt_summary_remains_evidence(self):
+        src = self.cohort("open-collatz", [])
+        summary = src / "summary.json"
+        original = summary.read_bytes()
+        report = self.root / "report.json"
+        args = ["swarmorg-analyze", str(src), "--score"]
+        with patch("sys.argv", [*args, "--json-out", str(report)]), patch("sys.stdout", new_callable=io.StringIO):
+            main()
+        self.assertEqual(json.loads(report.read_bytes())[0]["task"], "open-collatz")
+        packets = self.root / "packets"
+        for flag, path in (("--export-reviews", packets), ("--json-out", summary)):
+            with self.subTest(flag=flag), patch("sys.argv", [*args, flag, str(path)]), \
+                    patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+                main()
+        self.assertFalse(packets.exists())
+        self.assertEqual(summary.read_bytes(), original)
+
     def test_same_problem_for_all_sizes_and_all_ten_have_an_evidence_path(self):
         fixtures = constructions()
         for task in TASKS:

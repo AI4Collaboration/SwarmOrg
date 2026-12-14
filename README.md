@@ -136,10 +136,10 @@ Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/ho
 1. Re-run the full dry-run preview (`python3.12 -m swarmorg.run --out ../swarmorg-v5`, with `--model-map` if used) and verify `pending_cohorts == 0` and all 1,008 rows have `status == "skipped_archived"`.
 2. Rescore and checksum-verify every sealed archive offline:
    ```sh
-   python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --json-out ../swarmorg-v5/summary.json
+   python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --json-out ../swarmorg-v5/matrix-summary.json
    ```
-   Confirm exit code `0`, 1,008 cohorts in `summary.json`, all `complete: true`, and check `served_models`, `sandbox_image_id`, and `usage.missing_usage_responses`.
-3. Return the entire `--out` directory (`.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json`, `summary.json`, and `.swarmorg-scratch.json` if present; plus any unsealed external scratch directories) through the agreed private channel. Do **not** include API keys or credentials. Do not perform proof review unless asked.
+   Confirm exit code `0`, 1,008 cohorts in `matrix-summary.json`, all `complete: true`, and check `served_models`, `sandbox_image_id`, and `usage.missing_usage_responses`. You can repeat this command. An older top-level `summary.json` can stay in place; never replace an individual attempt's `summary.json`.
+3. Return the entire `--out` directory (`.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json`, `matrix-summary.json`, and `.swarmorg-scratch.json` if present; plus any unsealed external scratch directories) through the agreed private channel. Do **not** include API keys or credentials. Do not perform proof review unless asked.
 
 ## Concurrency, retries, and completion
 
