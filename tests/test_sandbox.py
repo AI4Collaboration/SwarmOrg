@@ -194,9 +194,17 @@ class SandboxDockerTests(unittest.TestCase):
             self.assertTrue(reply["timed_out"])
             self.assertEqual(reply["exit_code"], 124)
 
+            # Detached background jobs (& / nohup / setsid) must not outlive their bash call.
+            bg = await sb.exec_command(first, "nohup setsid sh -c 'sleep 30' >/dev/null 2>&1 </dev/null & echo $! > /workspace/bg.pid")
+            self.assertEqual(bg["exit_code"], 0)
+            check_bg = await sb.exec_command(first, "pid=$(cat /workspace/bg.pid); kill -0 \"$pid\" 2>/dev/null && echo ALIVE || echo DEAD")
+            self.assertEqual(check_bg["stdout"].strip(), "DEAD")
+
             active = asyncio.create_task(sb.exec_command(second, "touch started; exec sleep 10"))
             ready = await sb.exec_command(second, "until test -e started; do sleep 0.01; done", timeout=3)
             self.assertEqual(ready["exit_code"], 0)
+            still_running = await sb.exec_command(second, "pgrep -f 'sleep 10' >/dev/null && echo STILL_UP || echo GONE", timeout=3)
+            self.assertEqual(still_running["stdout"].strip(), "STILL_UP")
             await asyncio.to_thread(sb.export_final, out)
             self.assertNotEqual((await active)["exit_code"], 0)
             self.assertFalse((await sb.exec_command(first, "echo late"))["ok"])

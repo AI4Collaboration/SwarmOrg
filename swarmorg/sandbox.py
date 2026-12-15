@@ -27,6 +27,8 @@ NS_PIDS: dict[str, tuple[int, int]] = {}
 LAST_CAPTURE = {}
 ANCHORS: list[subprocess.Popen] = []
 ACTIVE_PROCS: set[subprocess.Popen] = set()
+ACTIVE_BY_ACTOR: dict[str, int] = {}
+ACTOR_LOCKS: dict[str, threading.Lock] = {}
 STOPPING = threading.Event()
 
 def emit(obj: dict) -> None:
@@ -118,6 +120,7 @@ def handle_bootstrap(msg: dict) -> dict:
     with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
+            ACTOR_LOCKS[actor] = threading.Lock()
     return {"ok": True, "accounts": len(NS_PIDS)}
 
 def _kill_group(proc):
@@ -158,7 +161,9 @@ def capture_candidate(msg):
 def handle_exec(msg: dict) -> dict:
     if STOPPING.is_set():
         return {"ok": False, "error": "execd process closed"}
-    uid, ns_pid = NS_PIDS[msg["actor"]]
+    actor = msg["actor"]
+    uid, ns_pid = NS_PIDS[actor]
+    actor_lock = ACTOR_LOCKS[actor]
     timeout_s = float(msg.get("timeout", 30.0))
     max_b, kill_b = int(msg.get("max_output_bytes", 65536)), int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
     pre = ["umask 000"]
@@ -181,13 +186,15 @@ def handle_exec(msg: dict) -> dict:
             "bash", "-l", f"/proc/self/fd/{sfd}",
         ]
         t0 = time.monotonic()
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
+        with actor_lock:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
+            with PROCS_LOCK:
+                ACTIVE_PROCS.add(proc)
+                ACTIVE_BY_ACTOR[actor] = ACTIVE_BY_ACTOR.get(actor, 0) + 1
+                if STOPPING.is_set(): _kill_group(proc)  # Capture raced Popen.
     finally:
         try: os.close(sfd)
         except OSError: pass
-    with PROCS_LOCK:
-        ACTIVE_PROCS.add(proc)
-        if STOPPING.is_set(): _kill_group(proc)  # Capture raced Popen.
     out_b, err_b, tot_o, tot_e, timed_out, flood = bytearray(), bytearray(), 0, 0, False, False
     try:
         fo, fe = proc.stdout.fileno(), proc.stderr.fileno()
@@ -226,18 +233,34 @@ def handle_exec(msg: dict) -> dict:
             try: proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired: timed_out = True
         if timed_out or flood:
+            _kill_group(proc)
             for _ in range(2):
                 _kill_tree(proc.pid)
                 try:
-                    proc.wait(timeout=3.0)
+                    proc.wait(timeout=2.0)
                     break
                 except subprocess.TimeoutExpired: pass
     except BaseException:
         _kill_group(proc)
-        proc.wait(timeout=3.0)
+        try: proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired: pass
         raise
     finally:
-        with PROCS_LOCK: ACTIVE_PROCS.discard(proc)
+        # Enforce the per-command timeout even when a command detaches background jobs.
+        _kill_group(proc)
+        if proc.poll() is None:
+            try: proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired: pass
+        with actor_lock:
+            with PROCS_LOCK:
+                ACTIVE_PROCS.discard(proc)
+                rem_actor = ACTIVE_BY_ACTOR.get(actor, 1) - 1
+                if rem_actor <= 0:
+                    ACTIVE_BY_ACTOR.pop(actor, None)
+                else:
+                    ACTIVE_BY_ACTOR[actor] = rem_actor
+            if rem_actor <= 0:
+                _kill_uids({uid})
         for s in (proc.stdout, proc.stderr):
             try:
                 if s: s.close()
@@ -246,13 +269,15 @@ def handle_exec(msg: dict) -> dict:
     stxt = err_b.decode("utf-8", "replace") + (f"\n[command timed out after {int(timeout_s)}s]" if timed_out else ("\n[command terminated: output exceeded 4 MiB safety limit]" if flood else ""))
     return {"ok": True, "exit_code": rc, "stdout": out_b.decode("utf-8", "replace"), "stderr": stxt, "output_truncated": (tot_o > max_b or tot_e > max_b or flood), "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}
 
-def stop_commands(pool) -> None:
+def stop_commands(pool, kill_pool=None) -> None:
     if STOPPING.is_set(): return
     STOPPING.set()
     with PROCS_LOCK:
         for p in ACTIVE_PROCS: _kill_group(p)
     # Drain queued and mid-launch requests before the last sweep and snapshot.
     pool.shutdown(wait=True)
+    if kill_pool is not None:
+        kill_pool.shutdown(wait=True)
     _kill_uids({u for u, _ in NS_PIDS.values()})
 
 def handle_capture_final() -> dict:
@@ -291,7 +316,8 @@ def handle_capture_final() -> dict:
     return {"ok": True, "final_path": str(fpath), "project_count": len(proj)}
 
 def main() -> None:
-    pool = ThreadPoolExecutor(max_workers=128)
+    pool = ThreadPoolExecutor(max_workers=256)
+    kill_pool = ThreadPoolExecutor(max_workers=8)
     def _go(m: dict) -> None:
         op = m.get("op")
         try:
@@ -304,7 +330,7 @@ def main() -> None:
             elif op == "kill_actor" and m["actor"] in NS_PIDS:
                 res = {"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})}
             elif op == "capture_final":
-                stop_commands(pool)
+                stop_commands(pool, kill_pool)
                 res = handle_capture_final()
             else:
                 res = {"ok": False, "error": f"Unknown op: {op}"}
@@ -322,10 +348,12 @@ def main() -> None:
                 emit({"id": m.get("id"), "ok": False, "error": "execd process closed"})
             elif op in ("bootstrap", "capture_final"):
                 _go(m)
+            elif op == "kill_actor":
+                kill_pool.submit(_go, m)
             else:
                 pool.submit(_go, m)
     finally:
-        stop_commands(pool)
+        stop_commands(pool, kill_pool)
         for anchor in ANCHORS: anchor.kill()
         for anchor in ANCHORS: anchor.wait()
 
@@ -543,7 +571,7 @@ class SwarmOrgSandbox:
                 if payload["id"] and payload["id"] not in self._pending:
                     return
             fd = self.proc.stdin.fileno()
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 15
             while raw:
                 try:
                     raw = raw[os.write(fd, raw):]
@@ -592,12 +620,12 @@ class SwarmOrgSandbox:
             "candidate_path": CANDIDATE_PATH, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
-        }, timeout + 20)
+        }, timeout + max(60.0, timeout))
 
     async def kill_actor(self, actor: str) -> dict[str, Any]:
         if self._closed or not self.proc or self.proc.poll() is not None:
             return {"ok": True, "killed": 0}
-        return await self._call({"op": "kill_actor", "actor": actor}, 10)
+        return await self._call({"op": "kill_actor", "actor": actor}, 30)
 
     def export_final(self, out_dir: Path) -> dict[str, Any]:
         res = self._call_sync({"op": "capture_final"}, timeout=120.0)

@@ -250,7 +250,11 @@ def _error_status(status: int, error: Any) -> int:
             return code
     if tags & {"rate_limit_error", "rate_limit_exceeded", "resource_exhausted"}:
         return 429
-    if tags & {"overloaded_error", "server_error", "unavailable", "service_unavailable"}:
+    if tags & {
+        "overloaded_error", "server_error", "unavailable", "service_unavailable",
+        "upstream_stream_interrupted", "stream_interrupted", "upstream_error",
+        "bad_gateway", "gateway_timeout",
+    }:
         return 503
     if "at capacity" in str(error).lower():
         return 503

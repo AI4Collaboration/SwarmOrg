@@ -248,6 +248,17 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits, [1.25, 18.75])
         self.assertEqual((client.stats["rate_limits"], client.stats["retries"]), (1, 2))
 
+    async def test_upstream_stream_interrupted_in_http_200_retries(self):
+        client = self.client(
+            httpx.Response(200, json={"error": {"code": "upstream_stream_interrupted", "message": "Upstream closed"}}),
+            answer({"total_tokens": 7}), max_retries=2,
+        )
+        with patch("swarmorg.client.random.uniform", return_value=0):
+            client.budget._wait = AsyncMock()
+            data = await client.chat_completion({})
+        self.assertEqual(data["choices"][0]["message"]["content"], "ok")
+        self.assertEqual(client.stats["retries"], 1)
+
     async def test_quota_denial_inside_rate_limit_does_not_retry(self):
         client = self.client(httpx.Response(429, json={"error": {"code": "insufficient_quota"}}))
         with self.assertRaises(FatalProviderError):

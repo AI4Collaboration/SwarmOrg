@@ -276,6 +276,19 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 await sb.exec_command("Research05", "dd if=/dev/zero of=/tmp/fill bs=1M 2>/dev/null || true", timeout=10.0)
                 rrec = await sb.exec_command("Research05", "rm -f /tmp/fill && echo recovered", timeout=10.0)
                 self.assertTrue(rrec.get("ok") and rrec["exit_code"] == 0 and rrec["stdout"].strip() == "recovered")
+                # 128 concurrent actors detaching background jobs must leave zero stragglers,
+                # and kill_actor must stay responsive while all 128 actors execute.
+                bg_outs = await asyncio.gather(*(
+                    sb.exec_command(a, "nohup sh -c 'sleep 30' >/dev/null 2>&1 </dev/null & echo $! > /workspace/bg.pid")
+                    for a in inputs["actors"]
+                ))
+                self.assertTrue(all(r["exit_code"] == 0 for r in bg_outs))
+                busy = [asyncio.create_task(sb.exec_command(a, "sleep 0.3", timeout=5.0)) for a in inputs["actors"]]
+                kills = await asyncio.gather(*(sb.kill_actor(a) for a in inputs["actors"][:8]))
+                await asyncio.gather(*busy)
+                self.assertTrue(all(k.get("ok") for k in kills))
+                stragglers = await sb.exec_command("Research01", "ps -eo args= | grep -c '[s]leep 30' || true")
+                self.assertEqual(stragglers["stdout"].strip(), "0")
                 print(f"\n[N=128 SANDBOX] startup={info['startup_seconds']:.2f}s | 128_cmds={dt:.2f}s | cross-UID & containment OK")
 
             asyncio.run(_checks())
