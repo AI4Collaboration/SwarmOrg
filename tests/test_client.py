@@ -259,6 +259,20 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["choices"][0]["message"]["content"], "ok")
         self.assertEqual(client.stats["retries"], 1)
 
+    async def test_policy_filter_errors_raise_content_filter_error(self):
+        from swarmorg.client import ContentFilterError
+        for resp in (
+            httpx.Response(200, json={"error": {"code": "invalid_prompt", "message": "Invalid prompt: flagged as potentially violating our usage policy."}}),
+            httpx.Response(200, json={"error": {"code": "invalid_request_error", "message": "Request blocked."}}),
+            httpx.Response(400, json={"error": {"code": "content_policy_violation", "message": "Blocked"}}),
+        ):
+            client = self.client(resp)
+            with self.assertRaises(ContentFilterError):
+                await client.chat_completion({})
+        client = self.client(httpx.Response(400, json={"error": {"code": "invalid_request_error", "message": "Bad JSON schema"}}))
+        with self.assertRaises(RequestRejected):
+            await client.chat_completion({})
+
     async def test_quota_denial_inside_rate_limit_does_not_retry(self):
         client = self.client(httpx.Response(429, json={"error": {"code": "insufficient_quota"}}))
         with self.assertRaises(FatalProviderError):

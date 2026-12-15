@@ -114,3 +114,12 @@ class MessageBusTests(unittest.TestCase):
         for limit, expected in ((-1, 1), (0, 30), (105, 100)):
             page = bus.read_messages("history", limit=limit, unread_only=False)
             self.assertEqual(page["returned"], expected)
+
+    def test_private_and_dm_scope_aliases_map_to_direct(self):
+        bus = MessageBus(["Research01", "Research02"])
+        bus.send_message("Research01", "Research02", "hello")
+        for alias in ("private", "dm", "dms"):
+            page = bus.read_messages("Research02", scope=alias, unread_only=False)
+            self.assertTrue(page["ok"])
+            self.assertEqual(page["returned"], 1)
+            self.assertEqual(page["messages"][0]["body"], "hello")

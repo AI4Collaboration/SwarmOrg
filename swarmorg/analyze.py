@@ -724,6 +724,10 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif include_scores and n == JOURNAL:
                     progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
+                if reg is not None and summ is not None and final is not None and comms is not None and (
+                    not include_scores or progress is not None
+                ):
+                    break
     if not reg or not summ or final is None:
         raise ValueError(f"Incomplete cohort evidence: {path}")
     identity = {}

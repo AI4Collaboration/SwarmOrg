@@ -127,6 +127,8 @@ class MessageBus:
         sc = (scope or "all").strip().lower()
         if sc == "channels":
             sc = "channel"
+        elif sc in ("private", "dm", "dms"):
+            sc = "direct"
         with self._lock:
             seen, min_seq = self._seen[reader], (int(after_seq) if after_seq is not None else 0)
             unread = self._unread[reader]

@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import (
-    ChatClient, ContextLengthError, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts,
+    ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts,
 )
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.identity import (
@@ -296,14 +296,20 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
         inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(_sha256, files))}
+    # Pack small metadata members first so streaming analyzers can stop before large project/transcript payloads.
+    head = ("registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL)
+    rank = {name: i for i, name in enumerate(head)}
+    ordered = sorted(files, key=lambda p: (rank.get(p.relative_to(src).as_posix(), len(head)), p.relative_to(src).as_posix()))
     # A previous compressor may have left a partial file. Never truncate it.
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)
-    if comp := (shutil.which("pigz") or shutil.which("gzip")):
-        subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "."], check=True)
+    if ordered and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
+        listing = b"\0".join(p.relative_to(src).as_posix().encode("utf-8") for p in ordered)
+        subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "--null", "-T", "-"],
+                       input=listing, check=True)
     else:
         with tarfile.open(tmp, "w:gz", compresslevel=1) as tf:
-            for p in files: tf.add(p, arcname=p.relative_to(src).as_posix())
+            for p in ordered: tf.add(p, arcname=p.relative_to(src).as_posix())
     manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": tmp.stat().st_size,
                 "archive_sha256": _sha256(tmp), "files": inv}
     if "registration.json" in inv:
@@ -543,6 +549,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             finished[actor] = "turn_limit"
         except ContextLengthError:
             finished[actor] = "context_limit"
+        except ContentFilterError:
+            finished[actor] = "content_filter"
         except ModelIdentityError as exc:
             finished[actor] = "model_identity_error"
             errors[actor] = str(exc)

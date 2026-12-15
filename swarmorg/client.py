@@ -27,6 +27,10 @@ class ContextLengthError(RuntimeError):
     """Single actor exceeded provider context window."""
 
 
+class ContentFilterError(RuntimeError):
+    """Single actor was blocked by a provider safety or usage-policy filter."""
+
+
 class RequestRejected(RuntimeError):
     """A request that cannot be retried unchanged."""
 
@@ -259,6 +263,19 @@ def _error_status(status: int, error: Any) -> int:
     if "at capacity" in str(error).lower():
         return 503
     return status
+
+
+def _is_content_filter(low: str, error: Any) -> bool:
+    info = error if isinstance(error, dict) else {}
+    tags = {str(info.get(k, "")).lower() for k in ("code", "type", "status")}
+    if tags & {"content_filter", "content_policy_violation", "moderation_blocked"}:
+        return True
+    if "invalid_prompt" in tags and any(w in low for w in ("usage policy", "safety", "flagged", "policy")):
+        return True
+    return any(p in low for p in (
+        "content_filter", "content_policy_violation", "violating our usage policy",
+        "request blocked", "safety filter", "blocked by safety",
+    ))
 
 
 async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
@@ -505,6 +522,7 @@ class ChatClient:
         for attempt in range(1, self.max_retries + 1):
             retry_after = None
             status = None
+            last_error = None
             try:
                 while True:
                     self.budget.check()
@@ -544,6 +562,7 @@ class ChatClient:
                 choices = data.get("choices") if isinstance(data, dict) else None
                 choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
                 error = error or choice.get("error")
+                last_error = error
                 if usage or (status == 200 and not error):
                     self._record(usage or {}, est)
                 if streamed and data.get("_model_conflict"):
@@ -596,6 +615,8 @@ class ChatClient:
             if status == 400 and self._learn_400(low, adapted) and attempt < self.max_retries:
                 continue
             if status is not None and status not in RETRYABLE:
+                if _is_content_filter(low, last_error):
+                    raise ContentFilterError(detail[:300])
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
             shared_cooldown = status in (429, 503, 529)
             if retry_after is not None:

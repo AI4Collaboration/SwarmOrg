@@ -104,3 +104,15 @@ class ObjectiveTests(unittest.TestCase):
                     '[' * 2000, ' ' * (MAX_CANDIDATE_BYTES + 1)):
             with self.assertRaises(ValueError):
                 parse_candidate("navier-stokes-3d-possible", bad)
+
+    def test_trailing_zeros_do_not_count_against_significant_digits(self):
+        one_50 = "1." + "0" * 50
+        zero_50 = "0." + "0" * 50
+        exact_50 = "0." + "1234567890" * 5
+        over_51 = "0." + "1234567890" * 5 + "1"
+        pts = [f"[{zero_50},{one_50}]"] + [f"[{i/20:.2f},{exact_50}]" for i in range(1, 18)]
+        cand = parse_candidate("open-heilbronn-triangle", '{"points":[' + ",".join(pts) + "]}")
+        self.assertGreaterEqual(cand.key, 0)
+        for bad in (over_51, "1e-81", "1e81"):
+            with self.assertRaises(ValueError):
+                parse_candidate("navier-stokes-3d-possible", f'{{"bound":{bad},"proof":"x"}}')

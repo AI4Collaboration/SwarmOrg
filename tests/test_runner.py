@@ -653,6 +653,26 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["reason"], "all_participants_limited")
         self.sandbox.exec_command.assert_not_awaited()
 
+    async def test_single_actor_content_filter_error_stops_only_that_actor_and_metadata_packs_first(self):
+        from swarmorg.client import ContentFilterError
+        import tarfile
+
+        async def reply(req):
+            if "Research01," in req["messages"][0]["content"]:
+                raise ContentFilterError("Request blocked.")
+            return answer()
+
+        summary = await self.run_one(reply, population=3)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["finished"], {
+            "Research01": "content_filter", "Research02": "final_answer", "Research03": "final_answer",
+        })
+        src = next(self.root.rglob("summary.json")).parent
+        manifest = archive_cohort(src, self.root / "packed", remove_source=False, require_complete=True)
+        with tarfile.open(self.root / "packed" / manifest["archive"], "r:gz") as tf:
+            names = [m.name.lstrip("./") for m in tf.getmembers()]
+        self.assertEqual(names[:5], ["registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL])
+
     def test_legacy_false_completion_never_reused_or_silently_replayed(self):
         row = self.plan(tasks=["open-collatz"])[0]
         src = self.root / "mock/n16" / row["cohort_id"]

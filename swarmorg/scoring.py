@@ -1,6 +1,6 @@
 """Exact comparisons of fixed-instance data. A proof claim is never a verified score here."""
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal
 from fractions import Fraction
 from itertools import combinations
 import json
@@ -28,11 +28,17 @@ def unique_fields(pairs: list) -> dict:
     return obj
 
 
+_PREC_CTX = Context(prec=128)
+
+
 def _number(token: str) -> Decimal:
     if len(token) > 128:
         raise ValueError("Number too long")
     x = Decimal(token)
-    if not x.is_finite() or len(x.as_tuple().digits) > 50 or abs(x.as_tuple().exponent) > 80:
+    if not x.is_finite():
+        raise ValueError("Expected a finite decimal within the stated precision limits")
+    x = _PREC_CTX.normalize(x)
+    if len(x.as_tuple().digits) > 50 or abs(x.as_tuple().exponent) > 80:
         raise ValueError("Expected a finite decimal within the stated precision limits")
     return x
 

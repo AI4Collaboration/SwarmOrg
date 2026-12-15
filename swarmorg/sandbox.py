@@ -48,9 +48,10 @@ def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: 
     with anchor.stdout as ready:
         poller = select.poll()
         poller.register(ready, select.POLLIN)
-        pid = ready.readline().strip() if poller.poll(15000) else b""
+        pid = ready.readline().strip() if poller.poll(30000) else b""
     if not pid.isdigit():
-        raise RuntimeError(f"Namespace anchor failed for {actor}: {err_file.read_text(errors='replace')[:300] if err_file.is_file() else ''}")
+        err = err_file.read_text(errors='replace')[:300] if err_file.is_file() else ''
+        raise RuntimeError(f"Namespace anchor failed for {actor} (rc={anchor.poll()}): {err}")
     ns_pid = int(pid)
     root = Path(f"/proc/{ns_pid}/root")
     for rel, body in files.items():
@@ -117,7 +118,7 @@ def handle_bootstrap(msg: dict) -> dict:
     def setup(it):
         files = it["files"] if "files" in it else msg["shared_files"]
         return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb)
-    with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(16, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
