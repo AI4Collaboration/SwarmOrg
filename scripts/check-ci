@@ -5,4 +5,5 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-raise SystemExit(subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(REPO / "tests"), "-v"], cwd=REPO).returncode)
+command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(REPO / "tests"), "-v"]
+raise SystemExit(subprocess.run(command, cwd=REPO).returncode)

@@ -1,0 +1,3 @@
+# The science image only installs its toolchain. No checkout, venv, or data is copied.
+**
+!Dockerfile
