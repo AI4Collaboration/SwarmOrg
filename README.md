@@ -1,3 +1,5 @@
+all pushed ready2run
+
 # SwarmOrg
 
 ## Final pilot instructions
