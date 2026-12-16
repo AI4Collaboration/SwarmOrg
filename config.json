@@ -13,16 +13,12 @@
   "oss_only": true,
   "models": {
     "haiku":         { "model_id": "anthropic/claude-haiku-5.5" },
-    "sonnet":        { "model_id": "anthropic/claude-sonnet-5.5" },
+    "opus":          { "model_id": "anthropic/claude-opus-5.5" },
     "hydrogen":      { "model_id": "google/gemini-4-hydrogen" },
     "neon":          { "model_id": "google/gemini-4-neon" },
-    "ds-v4-flash":   { "model_id": "deepseek/deepseek-v4-flash-0731" },
-    "ds-v4-pro":     { "model_id": "deepseek/deepseek-v4-pro-0813" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
     "glm-5.3-flash": { "model_id": "z-ai/glm-5.3-flash" },
     "glm-5.3":       { "model_id": "z-ai/glm-5.3" },
-    "glm-5.4":       { "model_id": "z-ai/glm-5.4" },
-    "kimi-k3":       { "model_id": "moonshotai/kimi-k3" },
     "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" },
     "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
     "lightning":     { "model_id": "nvidia/nemotron-3.5-lightning" }

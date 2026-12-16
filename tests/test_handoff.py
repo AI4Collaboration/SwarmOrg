@@ -29,10 +29,13 @@ class HandoffTests(unittest.TestCase):
         suite = config["focused"]
         cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
         total = cells * len(roster) * config["repeats"]
+        extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
         expected = [
             (total, False),        # Full matrix preview
             (1, False),            # Single-cell preview
-            (len(roster), True),   # Live 14-model N=16 smoke execution
+            (len(roster), True),   # N=16 smoke execution
+            (total - extension, True),
+            (extension, True),
             (total, True),         # Full matrix execution
         ]
         self.assertEqual(len(commands), len(expected))
@@ -71,7 +74,9 @@ class HandoffTests(unittest.TestCase):
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual(len(fingerprints), 1)
-            full, single, smoke, launch = selections
+            full, single, smoke, main, stress, launch = selections
             self.assertEqual(full, launch)
-            self.assertTrue(single < smoke < full)
+            self.assertTrue(single < smoke < main)
+            self.assertTrue(main.isdisjoint(stress))
+            self.assertEqual(main | stress, full)
             self.assertEqual(list(Path(folder).iterdir()), [work])
