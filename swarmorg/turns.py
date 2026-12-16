@@ -4,6 +4,8 @@ import gzip
 import json
 from statistics import median
 
+from swarmorg.timeline import CLOCK
+
 
 def turn_budget(registration: dict, summary: dict) -> dict:
     """A final answer on the last allowed turn is not a turn-limit stop."""
@@ -17,8 +19,13 @@ def turn_budget(registration: dict, summary: dict) -> dict:
             or any(type(t) is not int or not 0 <= t <= cap for t in turns)
             or any(v["stop"] == "turn_limit" and v["turns"] != cap for v in agents.values())):
         raise ValueError("Inconsistent participant turn counts")
+    for actor, detail in summary.get("exit_details", {}).items():
+        if actor not in agents or detail["turn"] != agents[actor]["turns"] or detail["reason"] != stops.get(actor, "error"):
+            raise ValueError("Inconsistent participant exit evidence")
+        agents[actor]["exit"] = detail
     return {
         "max_turns_per_agent": cap, "cohort_seconds": registration.get("cohort_seconds"),
+        "max_identical_tool_turns": registration.get("max_identical_tool_turns"),
         "min_turns": min(turns), "median_turns": median(turns), "max_turns": max(turns),
         "reached_cap": turns.count(cap),
         "stopped_by_cap": sum(v["stop"] == "turn_limit" for v in agents.values()),
@@ -35,6 +42,7 @@ class TurnAudit:
         self.sent = {}
         self.first_read = {}
         self.deliveries = Counter()
+        self.stamps = {}
 
     def add(self, actor: str, compressed: bytes) -> None:
         """Retain only turn numbers and message identities, one transcript at a time."""
@@ -45,7 +53,11 @@ class TurnAudit:
             if msg["role"] == "assistant":
                 turn += 1
                 calls = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls") or []}
-            elif msg["role"] == "tool":
+            if stamp := msg.get("_clock"):
+                if stamp["turn"] != turn or stamp["seq"] in self.stamps:
+                    raise ValueError("Inconsistent transcript clock")
+                self.stamps[stamp["seq"]] = (actor, turn, stamp["elapsed_ns"], msg.get("tool_call_id"))
+            if msg["role"] == "tool":
                 name = calls.pop(msg["tool_call_id"], None)
                 if not name:
                     raise ValueError(f"Unmatched tool result for {actor}")
@@ -68,6 +80,19 @@ class TurnAudit:
                         if m["sender"] != actor:
                             self.first_read.setdefault((actor, mid), turn)
         self.responses[actor] = turn
+
+    def check_timeline(self, registration: dict, summary: dict, timeline: dict | None) -> dict | None:
+        if not registration.get("clock") and timeline is None and not self.stamps:
+            return None
+        if (registration.get("clock") != CLOCK or not timeline
+                or timeline["events"] != summary.get("timeline_events")
+                or timeline["exits"] != summary.get("exit_details")
+                or timeline["exits"].keys() != self.responses.keys()
+                or timeline["opens"] != summary["final"].get("project_open_count", 0)
+                or timeline["messages"] != self.stamps):
+            raise ValueError("Missing or inconsistent cohort timeline")
+        return {"clock": CLOCK, "events": timeline["events"], "project_opens": timeline["opens"],
+                "first_project_open": timeline["first"]}
 
     def annotate(self, budget: dict, comms: dict | None) -> None:
         """Enrich a checked budget in place. No raw messages enter the report."""

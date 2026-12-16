@@ -17,6 +17,7 @@ from swarmorg.identity import ModelIdentityError, check_model_report, model_repo
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
+from swarmorg.timeline import TIMELINE, audit_timeline
 from swarmorg.turns import TurnAudit, turn_budget
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
@@ -48,6 +49,7 @@ def __getattr__(name):
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
                    reviews: ReviewPackets | None = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
+    timeline = None
     audit = TurnAudit() if audit_turns else None
     if reviews is not None and (path.is_dir() or not include_scores):
         raise ValueError("Proof reviews require --score and sealed archives")
@@ -59,6 +61,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
             with (path / JOURNAL).open("rb") as log:
                 progress = score_progress(log)
         if audit and summ.get("complete"):
+            if (path / TIMELINE).is_file():
+                with (path / TIMELINE).open("rb") as stream:
+                    timeline = audit_timeline(stream)
             for transcript in (path / "transcripts").glob("*.json.gz"):
                 audit.add(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
@@ -72,6 +77,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif include_scores and n == JOURNAL:
                     progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
+                elif audit and n == TIMELINE and (not summ or summ.get("complete")):
+                    timeline = audit_timeline(tf.extractfile(m))
                 elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
                     audit.add(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
                 if not audit and reg is not None and summ is not None and final is not None and comms is not None and (
@@ -97,10 +104,12 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         budget = turn_budget(reg, summ)
         if audit and summ.get("complete"):
             audit.annotate(budget, comms)
+            timeline = audit.check_timeline(reg, summ, timeline)
         elif audit:
             # Cancellation can leave a delivered tool result out of a transcript.
             # Preserve actual turn counts but do not infer interaction from partial evidence.
             budget["communication"] = None
+            timeline = None
     elif audit:
         raise ValueError("Turn audits require a registered v5 turn budget")
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
@@ -171,6 +180,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **identity,
         **({"turn_budget": budget} if budget else {}),
+        **({"timeline": timeline} if timeline else {}),
         **({"archive_sha256": digest} if digest else {}),
         **({"progress": progress} if progress is not None else {}),
         **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}

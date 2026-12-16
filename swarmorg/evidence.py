@@ -14,6 +14,7 @@ from typing import Any
 
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.progress import JOURNAL, PROTOCOL, checked_outcome
+from swarmorg.timeline import TIMELINE
 
 
 def file_sha256(p: Path) -> str:
@@ -56,6 +57,11 @@ def require_complete_source(folder: Path, summary: dict, expected_model: dict | 
         if not path.is_file() or path.is_symlink() or not path.stat().st_size:
             raise ValueError(f"Missing evidence for completed attempt: {path}; restore before resuming")
     registration = json.loads((folder / "registration.json").read_bytes())
+    if registration.get("clock"):
+        timeline = folder / TIMELINE
+        if (not timeline.is_file() or timeline.is_symlink() or not timeline.stat().st_size
+                or not summary.get("timeline_events") or set(summary.get("exit_details", {})) != set(stops)):
+            raise ValueError(f"Missing evidence for completed attempt: {timeline}; restore before resuming")
     check_model_report(model_report(registration, outcome), expected_model)
 
 
@@ -73,7 +79,7 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
         # Automatic seals must have a complete export, including after a scratch remount.
         require_complete_source(src, json.loads((src / "summary.json").read_bytes()))
     # Pack small metadata members first so streaming analyzers can stop before large project/transcript payloads.
-    head = ("registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL)
+    head = ("registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL, TIMELINE)
     rank = {name: i for i, name in enumerate(head)}
     files = {p.relative_to(src).as_posix(): p for p in src.rglob("*") if p.is_file() and not p.is_symlink()}
     ordered = sorted(files, key=lambda name: (rank.get(name, len(head)), name))
@@ -206,7 +212,7 @@ def report_path(path: Path) -> Path:
     """Only aggregate reports may be replaced, never run evidence or receipts."""
     path = path.expanduser()
     target = path.resolve()
-    if (path.is_symlink() or target.name in {"index.json", "registration.json", JOURNAL, _SCRATCH_LEDGER}
+    if (path.is_symlink() or target.name in {"index.json", "registration.json", JOURNAL, TIMELINE, _SCRATCH_LEDGER}
             or target.name.endswith((".archive.json", ".gz", ".partial", ".tmp"))
             or re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.json", target.name)
             or any(parent.name == "invocations" or _ATTEMPT.fullmatch(parent.name)

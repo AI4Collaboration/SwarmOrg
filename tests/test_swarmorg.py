@@ -264,6 +264,8 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
         inputs = build_cohort_inputs("navier-stokes-3d-possible", 128)
         sb = SwarmOrgSandbox(inputs, cfg)
         try:
+            opens = []
+            sb.on_project_open = opens.append
             info = sb.start()
             self.assertLess(info["startup_seconds"], 10.0)
 
@@ -272,13 +274,20 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 outs = await asyncio.gather(*(sb.exec_command(a, f"echo {a} > /workspace/me.txt && cat /workspace/me.txt") for a in inputs["actors"]))
                 dt = time.monotonic() - t0
                 self.assertTrue(all(r["exit_code"] == 0 and r["stdout"].strip() == a for r, a in zip(outs, inputs["actors"])))
+                self.assertEqual(opens, [])  # private workspaces are not observed
                 # Cross-UID co-authoring in /var/tmp/exports/project (protected_regular=2 check!)
-                r1 = await sb.exec_command("Research01", "echo line1 > /var/tmp/exports/project/shared.md")
-                r2 = await sb.exec_command("Research02", "echo line2 >> /var/tmp/exports/project/shared.md && cat /var/tmp/exports/project/shared.md")
+                r1 = await sb.exec_command("Research01", "echo line1 > /var/tmp/exports/project/shared.md", turn=8)
+                r2 = await sb.exec_command("Research02", "echo line2 >> /var/tmp/exports/project/shared.md && cat /var/tmp/exports/project/shared.md", turn=2)
                 self.assertEqual(r1["exit_code"], 0)
                 self.assertEqual(r2["exit_code"], 0)
                 self.assertIn("line1", r2["stdout"])
                 self.assertIn("line2", r2["stdout"])
+                self.assertEqual([(x["actor"], x["turn"], x["path"]) for x in opens], [
+                    ("Research01", 8, "shared.md"), ("Research02", 2, "shared.md")])
+                await asyncio.gather(*(sb.exec_command(a, "cat /var/tmp/exports/project/shared.md", turn=9)
+                                       for a in inputs["actors"]))
+                self.assertCountEqual([x["actor"] for x in opens if x["turn"] == 9], inputs["actors"])
+                self.assertEqual(len({x["inode"] for x in opens}), 1)
                 # Output-flood, timeout & full-/tmp containment
                 rf = await sb.exec_command("Research03", "yes AAAAA", timeout=10.0)
                 self.assertTrue(rf["output_flood"] and rf["exit_code"] == 137)
@@ -306,12 +315,14 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 exp = sb.export_final(Path(td))
                 self.assertGreaterEqual(exp["project_count"], 3)
+                self.assertEqual(exp["project_open_count"], 130)
                 self.assertTrue((Path(td) / "project.tar.gz").is_file())
         finally:
             sb.close()
 
     def test_e2e_n16_cohort_with_retries_archiving_and_analysis(self):
         calls = {"n": 0}
+        sent_clocks = []
         lock = threading.Lock()
         packed = json.dumps(constructions()["open-circle-packing"])
         command = f"echo hi > /var/tmp/exports/project/note_$(id -u).md; echo '{packed}' > candidate.json"
@@ -326,6 +337,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 if idx in (2, 5):
                     self.send_response(429); self.send_header("Retry-After", "0.05"); self.end_headers(); return
                 msgs = body["messages"]
+                sent_clocks.extend(m["_clock"] for m in msgs if "_clock" in m)
                 turn = sum(1 for m in msgs if m.get("role") == "assistant")
                 if turn == 0:
                     amsg = {"role": "assistant", "content": None, "tool_calls": [
@@ -354,8 +366,18 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                                               cfg=cfg, api_key="k", out_dir=run_dir))
                 self.assertTrue(summ["complete"])
                 self.assertEqual(summ["messages"], 16)
+                self.assertFalse(sent_clocks)
                 man = archive_cohort(run_dir, arc_dir)
-                rep = analyze_cohort(arc_dir / man["archive"], include_scores=True)
+                rep = analyze_cohort(arc_dir / man["archive"], include_scores=True, audit_turns=True)
+                self.assertIn("timeline.jsonl", man["files"])
+                self.assertEqual(rep["timeline"]["project_opens"], 16)
+                first = rep["timeline"]["first_project_open"]
+                self.assertEqual({v["actor"] for v in first.values()}, set(summ["finished"]))
+                for entry in first.values():
+                    exit_info = rep["turn_budget"]["agents"][entry["actor"]]["exit"]
+                    self.assertEqual(entry["turn"], 1)
+                    self.assertLess(entry["seq"], exit_info["seq"])
+                    self.assertLessEqual(entry["elapsed_ns"], exit_info["elapsed_ns"])
                 self.assertEqual(rep["matrix_sha256"], man["matrix_sha256"])
                 self.assertEqual((rep["model"], rep["catalog_id"], rep["model_id"]),
                                  ("fixture", "test-model", "test-deployment"))

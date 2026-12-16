@@ -16,7 +16,7 @@ def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
 
 
 class MessageBus:
-    def __init__(self, actors: list[str], *, max_read_chars: int = 24_000):
+    def __init__(self, actors: list[str], *, max_read_chars: int = 24_000, start: float | None = None):
         self.actors = list(actors)
         self.actor_set = set(actors)
         self._aliases: dict[str, str] = {}
@@ -40,11 +40,15 @@ class MessageBus:
         self._unread: dict[str, dict[str, int]] = {a: {"direct": 0, "public": 0, "channel": 0} for a in actors}
         self._unread_ch: dict[str, dict[str, int]] = {a: {} for a in actors}
         self._receipts: list[dict[str, Any]] = []
-        self._t0 = time.monotonic()
+        self._t0 = time.monotonic() if start is None else start
 
     @property
     def total_messages(self) -> int:
         return len(self._messages)
+
+    def unread_counts(self, actor: str) -> dict[str, int]:
+        with self._lock:
+            return self._unread[actor].copy()
 
     def unread_badge(self, actor: str) -> str:
         with self._lock:

@@ -48,7 +48,7 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-ci
 ```
 
-Require exit `0` and tens of GB of free disk space. Do not rebuild the image on resume.
+Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify` on the sandbox's shared filesystem. If tracing is unavailable, stop before inference. Do not rebuild the image on resume.
 
 ### Step 2: Configure the gateway and check all 11 model IDs
 
@@ -105,6 +105,7 @@ Report one row per model, task and repetition:
 
 - **Budget:** elapsed time, tokens, `stop_counts`, median turns and `turn_budget.stopped_by_cap / N`. An answer on turn 50 counts as `reached_cap`, not a forced stop. Distinguish swarm deadlines from command timeouts.
 - **Coordination:** `turn_budget.communication.capped_on_fresh_read` counts agents receiving new peer information with no turn left. `read_send_read_with_followup` requires three distinct turns and another response. Inspect turns 46–50 for actual handoffs, checks or corrections; message counts alone do not establish collaboration.
+- **Order:** `timeline.jsonl` and transcript `_clock` stamps share one host sequence and monotonic clock per swarm. `timeline.first_project_open` identifies the first observed opener per path. Repeated opens of the same file by one actor in one turn count once. An open is not proof of authorship, reading or a write.
 - **Outcome:** best circle packing at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`. Collatz claims stay pending independent review, never zero by default.
 
 Flag model/task pairs where repeated forced stops interrupt ongoing work. Never extend a running swarm based on communication or score.

@@ -29,6 +29,7 @@ from swarmorg.scoring import unique_fields
 from swarmorg.settings import load_config, resolve_api_key, select_models
 from swarmorg.tasks import TASKS, build_cohort_inputs
 from swarmorg.telemetry import performance
+from swarmorg.timeline import CLOCK, TIMELINE, Timeline
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -47,7 +48,9 @@ def _matrix_digest(cfg):
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
-    inputs = [file_sha256(Path(__file__).with_name(f)) for f in ("tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py")]
+    inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
+        "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py",
+    )]
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL, comms_tools()]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
@@ -123,11 +126,10 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
 
 def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
     """Freeze the inputs and settings that govern this attempt before any turn."""
-    repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
     catalog_id = model_cfg.get("catalog_id", model_cfg["model_id"])
     cache_fields = prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], catalog_id)
     return {
-        "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
+        "schema": PROTOCOL, "clock": CLOCK, "task": inputs["task_id"], "domain": inputs["domain"],
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -143,7 +145,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "comms": cfg["comms"],
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
-        "max_identical_tool_turns": repeat_limit, "max_tool_output_chars": cfg["max_tool_output_chars"],
+        "max_identical_tool_turns": cfg["max_identical_tool_turns"], "max_tool_output_chars": cfg["max_tool_output_chars"],
         "sandbox": sb_info, "opening_sha256": inputs["opening_sha256"],
         "initial_project_sha256": inputs["initial_project_sha256"], "started_unix": time.time(),
     }
@@ -167,10 +169,10 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg, budget_mb=sandbox_budget)
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await finish_io(asyncio.to_thread(sandbox.start))
-        with (out_dir / JOURNAL).open("xb") as journal:
+        with (out_dir / JOURNAL).open("xb") as journal, (out_dir / TIMELINE).open("xb") as events:
             tools = [{"type": "function", "function": t} for t in [BASH_TOOL, *comms_tools()]]
             registration = _registration(inputs, cfg, model_cfg, sb_info, tools, repeat)
-            return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal)
+            return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, Timeline(events))
 
 
 @dataclass(frozen=True)
@@ -225,7 +227,7 @@ def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py", "telemetry.py",
-                  "legacy.py", "evidence.py", "turns.py")
+                  "legacy.py", "evidence.py", "turns.py", "timeline.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}

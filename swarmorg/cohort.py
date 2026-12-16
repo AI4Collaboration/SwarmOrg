@@ -16,6 +16,7 @@ from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.progress import ProgressLog, checked_outcome
 from swarmorg.telemetry import actor_counts, response_metrics, timing_counts, usage_counts
+from swarmorg.timeline import Timeline
 
 
 def _bound(text: str, limit: int) -> str:
@@ -43,16 +44,18 @@ async def finish_io(awaitable):
         raise
 
 
-async def run_agents(inputs, registration, tools, sandbox, client, out_dir, journal):
+async def run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, timeline: Timeline):
     """Use only the registered settings for this attempt."""
     ccfg = registration["comms"]
     population = registration["population"]
-    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"])
+    t0 = timeline.start_ns / 1e9
+    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"], start=t0)
+    sandbox.on_project_open = timeline.project_open
     repeat_limit = registration["max_identical_tool_turns"]
     cache_fields = registration["cache_hints"]
     (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
 
-    t0, horizon = time.monotonic(), float(registration["cohort_seconds"])
+    horizon = float(registration["cohort_seconds"])
     progress = ProgressLog(journal, inputs["task_id"], t0)
     max_turns = registration["max_turns_per_agent"]
     cmd_to = float(registration["command_timeout_seconds"])
@@ -61,7 +64,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     usage = {a: actor_counts() for a in inputs["actors"]}
     served_models: Counter[str] = Counter()
     expected_ids = response_ids(registration["catalog_id"])
-    finished, errors = {}, {}
+    finished, errors, exits = {}, {}, {}
     retry_after = 0.0
     tr_dir = out_dir / "transcripts"
     tr_dir.mkdir(exist_ok=True)
@@ -74,7 +77,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             cmd = args.get("command")
             if not isinstance(cmd, str):
                 return {"exit_code": 2, "stderr": "Expected bash `command` string"}
-            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to)
+            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to, turn=usage[actor]["responses"])
             if not res.get("ok", True):
                 raise RuntimeError(res.get("error", "Sandbox execution failed"))
             # A program can itself exit 124. Count the daemon's actual timeout
@@ -116,26 +119,32 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     async def _one(actor, tc, turn_label: str):
         usage[actor]["tools"] += 1
         fn = tc["function"]
+        turn = usage[actor]["responses"]
+        start = timeline.record("tool_start", actor, turn, tool=fn["name"], call_id=tc["id"])
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except (ValueError, TypeError):
             args = None
         result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
                   else {"ok": False, "error": "Expected a JSON object"})
+        end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"])
         output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
-        return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}
+        return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
     saves = {}
 
     async def _run_actor(actor: str) -> None:
         nonlocal retry_after
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
+        # Only the private evidence copy carries timestamps. Never feed clock
+        # metadata back into a model's messages or into the repeat detector.
+        transcript = list(msgs)
         req = ActorRequest(model=registration["model"], tools=tools, messages=msgs, stream=True,
                            stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
                            **prompt_cache.new_conversation(cache_fields))
         if effort:
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
-        previous, streak = None, 0
+        previous, streak, finish = None, 0, None
         counts = usage[actor]
         try:
             while counts["responses"] < max_turns:
@@ -144,6 +153,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 msg = choice["message"]
                 msgs.append(msg)
                 counts["responses"] += 1
+                finish = choice.get("finish_reason")
+                stamp = timeline.record("response", actor, counts["responses"], finish_reason=finish)
+                transcript.append({**msg, "_clock": stamp})
                 delta = usage_counts(data.get("usage") or {})
                 timing = data.get("_timing")
                 if not delta["tokens"]:
@@ -163,8 +175,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                         f"got {reported!r} for {registration['model']}"
                     )
                 calls = msg.get("tool_calls") or []
-                if choice.get("finish_reason") in ("length", "content_filter"):
-                    finished[actor] = choice["finish_reason"]
+                if finish in ("length", "content_filter"):
+                    finished[actor] = finish
                     return
                 if not calls:
                     if not msg.get("content") and not msg.get("refusal"):
@@ -180,10 +192,12 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                     async with asyncio.TaskGroup() as group:
                         pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
                     paired = [task.result() for task in pending]
-                msgs.extend(reply for _, reply in paired)
+                for _, reply, stamp in paired:
+                    msgs.append(reply)
+                    transcript.append({**reply, "_clock": stamp})
                 if repeat_limit:
                     # A silent optimizer may produce a different candidate on every invocation.
-                    signature = ([(c["function"], raw) for c, (raw, _) in zip(calls, paired)],
+                    signature = ([(c["function"], raw) for c, (raw, _, _) in zip(calls, paired)],
                                  progress.last.get(actor))
                     streak = streak + 1 if signature == previous else 1
                     previous = signature
@@ -210,7 +224,11 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             raise
         finally:
             # Save each transcript as soon as its actor stops, even on cancellation.
-            saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", msgs))
+            detail = {"reason": finished.get(actor, "error"), "last_finish_reason": finish,
+                      "identical_tool_streak": streak, "unread_at_exit": bus.unread_counts(actor),
+                      "messages_at_exit": bus.total_messages}
+            exits[actor] = {**timeline.record("exit", actor, counts["responses"], **detail), **detail}
+            saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", transcript))
             if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 
@@ -266,6 +284,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
         **({"retry_after_seconds": retry_after} if reason == "transient_error" else {}),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
+        "exit_details": exits, "timeline_events": timeline.seq,
         "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
     })

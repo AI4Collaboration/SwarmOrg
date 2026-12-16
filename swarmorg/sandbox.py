@@ -18,7 +18,7 @@ from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES
 
 EXECD_PY = r'''#!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-import gzip, hashlib, json, os, select, signal, stat, subprocess, sys, threading, time
+import ctypes, gzip, hashlib, json, os, select, signal, stat, struct, subprocess, sys, threading, time
 from pathlib import Path
 
 PROJECT = Path("/var/tmp/exports/project")
@@ -29,12 +29,79 @@ ANCHORS: list[subprocess.Popen] = []
 ACTIVE_PROCS: set[subprocess.Popen] = set()
 ACTIVE_BY_ACTOR: dict[str, int] = {}
 ACTOR_LOCKS: dict[str, threading.Lock] = {}
+ACTOR_TURNS = {}
 STOPPING = threading.Event()
 
 def emit(obj: dict) -> None:
-    line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line = json.dumps(obj, ensure_ascii=obj.get("id") == 0, separators=(",", ":")) + "\n"
     with WRITE_LOCK:
         sys.stdout.write(line); sys.stdout.flush()
+
+class ProjectOpens:
+    """One ordered kernel queue for the shared tmpfs across all mount namespaces."""
+    META = struct.Struct("=IBBHQii")  # linux/fanotify.h: fanotify_event_metadata
+    CONTENT, NONBLOCK, CLOEXEC = 0x04, 0x02, 0x01
+    MARK_FILESYSTEM, MARK_ADD, AT_FDCWD = 0x100, 1, -100
+    OPEN_PERM, OVERFLOW, ALLOW = 0x10000, 0x4000, 1
+
+    def start(self):
+        self.actors = {uid: a for a, (uid, _) in NS_PIDS.items()}
+        self.seen, self.count, self.error = {}, 0, None
+        libc = ctypes.CDLL(None, use_errno=True)
+        # OPEN_PERM keeps even a short-lived process present for UID lookup.
+        # Mark only the sandbox export tmpfs, never the host or private workspaces.
+        fd = libc.fanotify_init(self.CONTENT | self.NONBLOCK | self.CLOEXEC, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        if fd < 0 or libc.fanotify_mark(fd, self.MARK_FILESYSTEM | self.MARK_ADD, ctypes.c_uint64(self.OPEN_PERM),
+                                       self.AT_FDCWD, os.fsencode(PROJECT)) < 0:
+            err = ctypes.get_errno()
+            if fd >= 0: os.close(fd)
+            raise RuntimeError(f"Shared project tracing needs fanotify: {os.strerror(err)}")
+        self.done = threading.Event()
+        self.worker = threading.Thread(target=self._watch, args=(fd,), daemon=True)
+        self.worker.start()
+
+    def _watch(self, fd):
+        try:
+            while not self.done.is_set():
+                if not select.select([fd], [], [], 0.05)[0]: continue
+                try: data = os.read(fd, self.META.size)
+                except BlockingIOError: continue
+                size, version, _, _, mask, target, pid = self.META.unpack(data)
+                if mask & self.OVERFLOW or target < 0:
+                    raise RuntimeError("Lost project open events")
+                try:
+                    if version != 3 or size != self.META.size or not mask & self.OPEN_PERM:
+                        raise RuntimeError("Unexpected fanotify event")
+                    path = Path(os.readlink(f"/proc/self/fd/{target}"))
+                    info = os.fstat(target)
+                    if not path.is_relative_to(PROJECT) or not stat.S_ISREG(info.st_mode):
+                        continue
+                    actor = self.actors[os.stat(f"/proc/{pid}").st_uid]
+                    turn = ACTOR_TURNS[actor]
+                    if actor not in self.seen or self.seen[actor][0] != turn:
+                        self.seen[actor] = (turn, set())
+                    key = (str(path.relative_to(PROJECT)), info.st_ino)
+                    seen = self.seen[actor][1]
+                    if key not in seen:
+                        seen.add(key)
+                        emit({"id": 0, "op": "project_open", "actor": actor, "turn": turn,
+                              "path": key[0], "inode": key[1]})
+                        self.count += 1
+                finally:
+                    # Never decide access based on file, actor or study outcome.
+                    try: os.write(fd, struct.pack("=iI", target, self.ALLOW))
+                    finally: os.close(target)
+        except BaseException as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            os.close(fd)
+
+    def stop(self):
+        if hasattr(self, "done"):
+            self.done.set()
+            self.worker.join()
+
+OPENS = ProjectOpens()
 
 def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int) -> tuple[str, int, int]:
     home = Path(f"/run/swarmorg/{uid}")
@@ -122,6 +189,7 @@ def handle_bootstrap(msg: dict) -> dict:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
+    OPENS.start()
     return {"ok": True, "accounts": len(NS_PIDS)}
 
 def _kill_group(proc):
@@ -164,6 +232,7 @@ def handle_exec(msg: dict) -> dict:
         return {"ok": False, "error": "execd process closed"}
     actor = msg["actor"]
     uid, ns_pid = NS_PIDS[actor]
+    ACTOR_TURNS[actor] = msg["turn"]
     actor_lock = ACTOR_LOCKS[actor]
     timeout_s = float(msg.get("timeout", 30.0))
     max_b, kill_b = int(msg.get("max_output_bytes", 65536)), int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
@@ -280,6 +349,7 @@ def stop_commands(pool, kill_pool=None) -> None:
     if kill_pool is not None:
         kill_pool.shutdown(wait=True)
     _kill_uids({u for u, _ in NS_PIDS.values()})
+    OPENS.stop()
 
 def handle_capture_final() -> dict:
     time.sleep(0.05)
@@ -314,7 +384,8 @@ def handle_capture_final() -> dict:
     fpath = Path("/var/tmp/exports/.swarmorg_final.json.gz")
     with gzip.open(fpath, "wt", compresslevel=1, encoding="utf-8") as gz:
         json.dump({"project": proj, "workspaces": ws_map}, gz, ensure_ascii=False, separators=(",", ":"))
-    return {"ok": True, "final_path": str(fpath), "project_count": len(proj)}
+    return {"ok": True, "final_path": str(fpath), "project_count": len(proj),
+            "project_open_count": OPENS.count, "project_open_error": OPENS.error}
 
 def main() -> None:
     pool = ThreadPoolExecutor(max_workers=256)
@@ -480,6 +551,8 @@ class SwarmOrgSandbox:
         self._wlock, self._plock = threading.Lock(), threading.Lock()
         self._pending: dict[int, tuple[asyncio.AbstractEventLoop | None, Any]] = {}
         self._disconnected = False
+        self.on_project_open = None
+        self._open_count = 0
         self._seq, self._closed, self.startup_seconds = 0, False, 0.0
 
     def start(self) -> dict[str, Any]:
@@ -575,6 +648,11 @@ class SwarmOrgSandbox:
                 msg = json.loads(raw)
                 if not isinstance(msg, dict) or not isinstance(msg.get("id"), int):
                     break
+                if msg["id"] == 0 and msg.get("op") == "project_open":
+                    if self.on_project_open is not None:
+                        self.on_project_open(msg)
+                    self._open_count += 1
+                    continue
                 with self._plock:
                     waiter = self._pending.pop(msg["id"], None)
                 if waiter:
@@ -641,12 +719,12 @@ class SwarmOrgSandbox:
             with self._plock:
                 self._pending.pop(rid, None)
 
-    async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0) -> dict[str, Any]:
+    async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0, turn: int = 0) -> dict[str, Any]:
         if "\x00" in command:
             return {"ok": True, "exit_code": 2, "stdout": "", "stderr": "NUL byte in command", "output_truncated": False}
         sb = self.cfg["sandbox"]
         return await self._call({
-            "op": "exec", "actor": actor, "command": command, "timeout": timeout,
+            "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
             "candidate_path": CANDIDATE_PATH, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
@@ -665,6 +743,8 @@ class SwarmOrgSandbox:
             subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=60)
         with _export_file(out_dir / "project.tar.gz") as fh:
             self._export_project(fh)
+        if res.get("project_open_error") or res.get("project_open_count") != self._open_count:
+            raise RuntimeError(f"Incomplete project open history: {res.get('project_open_error') or 'count mismatch'}")
         return res
 
     def _export_project(self, fh) -> None:
