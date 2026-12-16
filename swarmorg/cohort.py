@@ -1,0 +1,275 @@
+"""Participant turns, local tool dispatch and final evidence for a single swarm."""
+import asyncio
+from collections import Counter
+import gzip
+import json
+from pathlib import Path
+import time
+from typing import Any
+
+from swarmorg import prompt_cache
+from swarmorg.client import (
+    ActorRequest, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RetryExhausted,
+)
+from swarmorg.comms import MessageBus
+from swarmorg.evidence import write_json
+from swarmorg.identity import ModelIdentityError, response_ids
+from swarmorg.progress import ProgressLog, checked_outcome
+from swarmorg.telemetry import actor_counts, response_metrics, timing_counts, usage_counts
+
+
+def _bound(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    marker = "\n...[truncated]...\n"
+    if limit <= len(marker):
+        return text[:limit]
+    keep = limit - len(marker)
+    return text[:keep // 2] + marker + text[-(keep - keep // 2):]
+
+
+def _save_gzip(path: Path, data: Any):
+    with gzip.open(path, "xt", compresslevel=1, encoding="utf-8") as gz:
+        gz.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+
+
+async def finish_io(awaitable):
+    """Don't tear down a sandbox or release the output lock while a worker still writes."""
+    worker = asyncio.ensure_future(awaitable)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
+
+
+async def run_agents(inputs, registration, tools, sandbox, client, out_dir, journal):
+    """Use only the registered settings for this attempt."""
+    ccfg = registration["comms"]
+    population = registration["population"]
+    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"])
+    repeat_limit = registration["max_identical_tool_turns"]
+    cache_fields = registration["cache_hints"]
+    (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
+
+    t0, horizon = time.monotonic(), float(registration["cohort_seconds"])
+    progress = ProgressLog(journal, inputs["task_id"], t0)
+    max_turns = registration["max_turns_per_agent"]
+    cmd_to = float(registration["command_timeout_seconds"])
+    max_chars = registration["max_tool_output_chars"]
+    reason = "all_finished"
+    usage = {a: actor_counts() for a in inputs["actors"]}
+    served_models: Counter[str] = Counter()
+    expected_ids = response_ids(registration["catalog_id"])
+    finished, errors = {}, {}
+    retry_after = 0.0
+    tr_dir = out_dir / "transcripts"
+    tr_dir.mkdir(exist_ok=True)
+    effort = registration["thinking_level"]
+    if str(effort).lower() in ("none", "off"):
+        effort = None
+
+    async def _dispatch(actor: str, name: str, args: dict[str, Any]) -> dict:
+        if name == "bash":
+            cmd = args.get("command")
+            if not isinstance(cmd, str):
+                return {"exit_code": 2, "stderr": "Expected bash `command` string"}
+            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to)
+            if not res.get("ok", True):
+                raise RuntimeError(res.get("error", "Sandbox execution failed"))
+            # A program can itself exit 124. Count the daemon's actual timeout
+            # flag and keep timing out of tool replies and repeated-tool checks.
+            stats = usage[actor]
+            stats["bash_calls"] += 1
+            stats["bash_timeouts"] += int(bool(res.get("timed_out")))
+            stats["bash_output_floods"] += int(bool(res.get("output_flood")))
+            if "elapsed_ms" in res:
+                stats["bash_ms_sum"] += res["elapsed_ms"]
+                stats["bash_timed_calls"] += 1
+            # The snapshot is private evidence, not part of the tool result or a shared board.
+            progress.observe(actor, usage[actor]["responses"], res)
+            pay = {"exit_code": res["exit_code"]}
+            for field in ("stdout", "stderr"):
+                if text := res.get(field):
+                    pay[field] = _bound(text, max_chars)
+                    if len(text) > max_chars:
+                        pay["output_truncated"] = True
+            if res.get("output_truncated"):
+                pay["output_truncated"] = True
+            if ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
+                pay["notifications"] = b
+            return pay
+        if name == "send_message":
+            return bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
+        if name == "read_messages":
+            try:
+                return bus.read_messages(
+                    actor, unread_only=bool(args.get("unread_only", True)), scope=str(args.get("scope", "all")),
+                    limit=int(args.get("limit") or 30), after_seq=args.get("after_seq"),
+                )
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "error": "Expected integer limit and after_seq"}
+        if name == "list_channels":
+            return bus.list_channels(actor)
+        return {"ok": False, "error": f"Unknown tool: {name}"}
+
+    async def _one(actor, tc, turn_label: str):
+        usage[actor]["tools"] += 1
+        fn = tc["function"]
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (ValueError, TypeError):
+            args = None
+        result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
+                  else {"ok": False, "error": "Expected a JSON object"})
+        output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
+        return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}
+
+    saves = {}
+
+    async def _run_actor(actor: str) -> None:
+        nonlocal retry_after
+        msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
+        req = ActorRequest(model=registration["model"], tools=tools, messages=msgs, stream=True,
+                           stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
+                           **prompt_cache.new_conversation(cache_fields))
+        if effort:
+            req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
+        previous, streak = None, 0
+        counts = usage[actor]
+        try:
+            while counts["responses"] < max_turns:
+                data = await client.chat_completion(req)
+                choice = data["choices"][0]
+                msg = choice["message"]
+                msgs.append(msg)
+                counts["responses"] += 1
+                delta = usage_counts(data.get("usage") or {})
+                timing = data.get("_timing")
+                if not delta["tokens"]:
+                    counts["missing_usage_responses"] += 1
+                progress.response(actor, counts["responses"], delta["tokens"], metrics=response_metrics(delta, timing))
+                delta.update(timing_counts(timing))
+                for key, value in delta.items():
+                    counts[key] += value
+                # Keep the reply and its usage as evidence, but never dispatch
+                # tools from a missing, unexpected or changing model identity.
+                reported = data.get("model")
+                if isinstance(reported, str) and reported:
+                    served_models[reported] += 1
+                if reported not in expected_ids or len(served_models) != 1:
+                    raise ModelIdentityError(
+                        f"Expected a consistent {registration['catalog_id']} response; "
+                        f"got {reported!r} for {registration['model']}"
+                    )
+                calls = msg.get("tool_calls") or []
+                if choice.get("finish_reason") in ("length", "content_filter"):
+                    finished[actor] = choice["finish_reason"]
+                    return
+                if not calls:
+                    if not msg.get("content") and not msg.get("refusal"):
+                        raise RequestRejected("Empty assistant response")
+                    finished[actor] = "refusal" if msg.get("refusal") else "final_answer"
+                    return
+                # Do not retry a partially executed turn: a sibling may already have
+                # written a file or delivered a message. Keep replies in call order.
+                turn_label = f"{counts['responses']}/{max_turns}"
+                if len(calls) == 1:
+                    paired = [await _one(actor, calls[0], turn_label)]
+                else:
+                    async with asyncio.TaskGroup() as group:
+                        pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
+                    paired = [task.result() for task in pending]
+                msgs.extend(reply for _, reply in paired)
+                if repeat_limit:
+                    # A silent optimizer may produce a different candidate on every invocation.
+                    signature = ([(c["function"], raw) for c, (raw, _) in zip(calls, paired)],
+                                 progress.last.get(actor))
+                    streak = streak + 1 if signature == previous else 1
+                    previous = signature
+                    if streak >= repeat_limit:
+                        finished[actor] = "repeated_tools"
+                        return
+            finished[actor] = "turn_limit"
+        except ContextLengthError:
+            finished[actor] = "context_limit"
+        except ContentFilterError:
+            finished[actor] = "content_filter"
+        except ModelIdentityError as exc:
+            finished[actor] = "model_identity_error"
+            errors[actor] = str(exc)
+            client.budget.stop(f"Model identity error for {registration['model_alias']}: {exc}")
+            raise
+        except asyncio.CancelledError:
+            finished[actor] = "cancelled"
+            raise
+        except Exception as exc:
+            if isinstance(exc, RetryExhausted):
+                retry_after = max(retry_after, exc.retry_after)
+            errors[actor] = repr(exc)
+            raise
+        finally:
+            # Save each transcript as soon as its actor stops, even on cancellation.
+            saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", msgs))
+            if actor in finished and finished[actor] != "cancelled":
+                await sandbox.kill_actor(actor)
+
+    try:
+        # One wall clock for the entire group, including provider queues and backoff.
+        async with asyncio.timeout(horizon), asyncio.TaskGroup() as group:
+            for actor in inputs["actors"]:
+                group.create_task(_run_actor(actor))
+    except TimeoutError:
+        reason = "time_limit"
+    except asyncio.CancelledError:
+        # Record the partial attempt before propagating the operator's cancellation.
+        reason = "cancelled"
+    except ExceptionGroup as exc:
+        # A peer can observe the shared stop while the first actor is still
+        # awaiting sandbox cleanup. TaskGroup then cancels that actor, masking
+        # the originating exception but not its recorded stop reason.
+        if "model_identity_error" in finished.values():
+            reason = "model_identity_error"
+        elif exc.subgroup(FatalProviderError):
+            reason = "provider_rejected"
+        elif exc.split((RetryExhausted, TimeoutError))[1] is None:
+            # Only if every failure was transient. A command reaching its own
+            # deadline returns exit 124, not an RPC TimeoutError.
+            reason = "transient_error"
+        elif exc.subgroup(RequestRejected):
+            reason = "request_rejected"
+        else:
+            reason = "participant_error"
+        if not errors:
+            errors["runner"] = repr(exc)
+    finally:
+        saves["progress"] = asyncio.to_thread(journal.flush)
+        saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
+        final_meta, *saved = await finish_io(asyncio.gather(
+            asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True))
+        if isinstance(final_meta, Exception):
+            errors["export_final"] = str(final_meta)
+            final_meta = {}
+        for name, result in zip(saves, saved):
+            if isinstance(result, BaseException):
+                errors[f"save_{name}"] = repr(result)
+
+    if reason == "transient_error" and any(k == "export_final" or k.startswith("save_") for k in errors):
+        reason = "export_error"
+    if reason == "all_finished":
+        if errors:
+            reason = "export_error"
+        elif any(v == "cancelled" for v in finished.values()):
+            reason = "incomplete_response"
+    summary = checked_outcome({
+        "complete": not errors and reason == "all_finished" and len(finished) == population,
+        "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
+        **({"retry_after_seconds": retry_after} if reason == "transient_error" else {}),
+        "population": population, "usage": usage, "finished": finished, "errors": errors,
+        "served_models": dict(served_models),
+        "messages": bus.total_messages, "final": final_meta,
+    })
+    write_json(out_dir / "summary.json", summary)
+    if reason == "cancelled":
+        raise asyncio.CancelledError
+    return summary
