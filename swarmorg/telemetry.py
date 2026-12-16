@@ -110,6 +110,9 @@ def performance(counts: dict, elapsed: float | None = None) -> dict:
         return round(numerator / denominator, 6) if denominator else None
 
     samples = counts.get("usage_records", counts.get("responses", 0))
+    # The invocation ledger includes attempts cancelled before receiving usage.
+    attempts = counts.get("requests", samples)
+    costs = counts.get("cost_reports")
     reads = counts.get("cache_read_reports")
     timed = counts.get("timed_responses")
     full_read = samples and reads == samples == counts.get("prompt_reports")
@@ -118,7 +121,8 @@ def performance(counts: dict, elapsed: float | None = None) -> dict:
         "cache_hit_fraction": ratio(counts.get("cache_hit_responses", 0), reads),
         "cache_read_coverage": ratio(reads, samples) if reads is not None else None,
         "cache_write_coverage": ratio(counts["cache_write_reports"], samples) if "cache_write_reports" in counts else None,
-        "cost_usd": counts["cost_usd"] if samples and counts.get("cost_reports") == samples else None,
+        "cost_coverage": ratio(costs, attempts) if costs is not None else None,
+        "cost_usd": counts["cost_usd"] if attempts and costs == attempts else None,
         "mean_ttft_ms": ratio(counts.get("ttft_ms_sum", 0), counts.get("ttft_samples")),
         "mean_http_ms": ratio(counts.get("http_ms_sum", 0), timed),
         "mean_turn_ms": ratio(counts.get("turn_ms_sum", 0), timed),

@@ -522,6 +522,8 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(budget.stopped, "")
         self.assertEqual(client.pacing.inflight_estimate, 0)
+        self.assertEqual(client.stats["cancelled_requests"], 1)
+        self.assertEqual(client.stats["usage_records"], 0)
 
     async def test_concurrency_recovery_immediately_wakes_queued_waiter(self):
         window = RequestWindow(max_inflight=4)

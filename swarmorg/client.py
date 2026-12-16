@@ -468,7 +468,7 @@ class ChatClient:
         self._use_mct = False
         self._drop_stream_options = False
         self._drop_cache_fields: set[str] = set()
-        self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
+        self.stats = {"requests": 0, "cancelled_requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
                       "disabled_cache_fields": [], "usage_records": 0, "missing_usage_responses": 0,
                       "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
@@ -534,6 +534,11 @@ class ChatClient:
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw)
                 return resp.status_code, resp.headers, None, resp.content
+        except asyncio.CancelledError:
+            # A peer can fail while this request is connecting or streaming.
+            # We cannot infer whether the gateway received or billed it.
+            self.stats["cancelled_requests"] += 1
+            raise
         except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected):
             if saw_200:
                 # As with unreadable JSON, do not retry unknown spend under a hard cap.

@@ -100,6 +100,8 @@ def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
         return key
     if urlparse(api_base).hostname in _LOCAL_HOSTS:
         return "not-required"
+    if prompt_cache.is_openrouter(api_base):
+        raise RuntimeError("Set OPENROUTER_API_KEY for OpenRouter or pass --key-file.")
     raise RuntimeError("Set OPENAI_API_KEY, OPENAI_API_KEY_FILE or --key-file for the gateway.")
 
 
@@ -1297,10 +1299,11 @@ def main() -> int:
         cache = f"{share:.1%}" if share is not None else "n/a"
         first = f"{perf['mean_ttft_ms']:.0f}ms" if perf["mean_ttft_ms"] is not None else "n/a"
         cost = f"${perf['cost_usd']:.6f}" if perf["cost_usd"] is not None else "n/a"
-        print(f"{alias}: {stats['requests']} requests ({stats['retries']} retries), "
+        print(f"{alias}: {stats['requests']} HTTP attempts ({stats['retries']} retries, "
+              f"{stats['cancelled_requests']} cancelled), "
               f"peak {stats['concurrency']['peak_inflight']} in flight, "
               f"{stats['tokens']} tokens, cache read {cache} ({stats['cache_read_reports']}/{stats['usage_records']} reports), "
-              f"mean TTFT {first}, reported cost {cost}")
+              f"mean TTFT {first}, reported cost {cost} ({stats['cost_reports']}/{stats['requests']} reports)")
     return 1 if bad else 0
 
 

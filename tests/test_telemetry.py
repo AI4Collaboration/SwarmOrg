@@ -37,6 +37,9 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
                              "prompt_cache_hit_tokens": 20, "cost": 0})
         self.assertEqual(response_metrics(zero, None)["cached_tokens"], 0)
         self.assertEqual(performance({**zero, "responses": 1})["cost_usd"], 0)
+        partial = performance({**zero, "requests": 2, "cancelled_requests": 1, "usage_records": 1})
+        self.assertIsNone(partial["cost_usd"])
+        self.assertEqual(partial["cost_coverage"], 0.5)
         for bad in (None, -1, True, "NaN", 1.5, 26):
             sample = usage_counts({"prompt_tokens": 25, "prompt_tokens_details": {"cached_tokens": bad}})
             self.assertIsNone(response_metrics(sample, None)["cached_tokens"])
