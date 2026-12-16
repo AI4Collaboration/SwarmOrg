@@ -25,15 +25,26 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(roster, [(name, model["model_id"]) for name, model in config["models"].items()])
         self.assertIn("--json-out ../swarmorg-v5/matrix-summary.json", text)
         self.assertNotIn("--json-out ../swarmorg-v5/summary.json", text)
-        commands = re.findall(r"^python3\.12 -m swarmorg\.run .+$", text, re.M)
+        pilot, formal = text.split("### Step 5:", 1)
+        command_pattern = re.compile(r"^python3\.12 -m swarmorg\.run .+$", re.M)
+        pilot_commands = command_pattern.findall(pilot)
+        self.assertEqual(len(pilot_commands), 4)
+        for preview, live in zip(pilot_commands[::2], pilot_commands[1::2], strict=True):
+            self.assertEqual(live, preview + " --execute --allow-paid")
+        self.assertIn("lineup confirmation", pilot.split(pilot_commands[1])[0])
+        self.assertIn("swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score", pilot)
+        self.assertIn("--json-out ../swarmorg-pilot-50/turn-audit.json", pilot)
+        commands = pilot_commands[::2] + command_pattern.findall(formal)
         suite = config["focused"]
         cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
         total = cells * len(roster) * config["repeats"]
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
+        pilot_tasks = {"open-circle-packing", "open-collatz"}
+        pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
         expected = [
+            (len(roster), False),  # Gateway check
+            (pilot_total, False),  # Pilot including the gateway check
             (total, False),        # Full matrix preview
-            (1, False),            # Single-cell preview
-            (len(roster), True),   # N=16 smoke execution
             (total - extension, True),
             (extension, True),
             (total, True),         # Full matrix execution
@@ -45,20 +56,25 @@ class HandoffTests(unittest.TestCase):
             work.mkdir()
             fingerprints = set()
             selections = []
-            for command, (count, is_exec) in zip(commands, expected):
+            for command, (count, is_exec) in zip(commands, expected, strict=True):
                 args = shlex.split(command)[1:]
+                is_pilot = command in pilot_commands
+                self.assertEqual(args[args.index("--out") + 1],
+                                 "../swarmorg-pilot-50" if is_pilot else "../swarmorg-v5")
                 if is_exec:
                     self.assertIn("--execute", args)
                     self.assertIn("--allow-paid", args)
                     preview_args = [a for a in args if a not in ("--execute", "--allow-paid")]
                 else:
                     self.assertNotIn("--execute", args)
+                    self.assertNotIn("--allow-paid", args)
                     preview_args = args
                 result = subprocess.check_output([sys.executable, "-B", *preview_args], cwd=work, env=env)
                 plan = json.loads(result)
                 fingerprints.add(plan["matrix_sha256"])
                 selections.append({r["cohort_id"] for r in plan["rows"]})
                 self.assertEqual(len(selections[-1]), count)
+                self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
                 for model in plan["models"]:
                     catalog_id = config["models"][model["alias"]]["model_id"]
                     self.assertEqual(model["catalog_id"], catalog_id)
@@ -66,8 +82,13 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(plan["total_cohorts"], count)
                 self.assertEqual(plan["pending_cohorts"], count)
                 self.assertTrue(plan["requires_allow_paid"])
+                if is_pilot:
+                    tasks = {"open-circle-packing"} if count == len(roster) else pilot_tasks
+                    self.assertEqual({r["population"] for r in plan["rows"]}, {16})
+                    self.assertEqual({r["task"] for r in plan["rows"]}, tasks)
+                    self.assertEqual(plan["repeats"], 1 if count == len(roster) else config["repeats"])
+                    self.assertEqual(plan["max_agent_turns"], count * 16 * config["max_turns_per_agent"])
                 if count == total and not is_exec:
-                    self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
                     self.assertIn(f"{count:,} rollouts", text)
                     self.assertIn(f"{cells} task–size combinations", text)
                     self.assertIn(f"up to {plan['max_turns_per_agent']} turns", text)
@@ -79,9 +100,10 @@ class HandoffTests(unittest.TestCase):
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual(len(fingerprints), 1)
-            full, single, smoke, main, stress, launch = selections
+            smoke, calibration, full, main, stress, launch = selections
             self.assertEqual(full, launch)
-            self.assertTrue(single < smoke < main)
+            self.assertTrue(smoke < calibration < main)
+            self.assertIn(f"{len(smoke)} `skipped_archived` and {len(calibration - smoke)} pending", pilot)
             self.assertTrue(main.isdisjoint(stress))
             self.assertEqual(main | stress, full)
             self.assertEqual(list(Path(folder).iterdir()), [work])

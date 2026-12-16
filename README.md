@@ -2,9 +2,11 @@
 
 SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
 
+> **Pilot first.** Follow [Steps 1–4](#instructions-for-the-executing-agent): preview the model lineup, get confirmation, run the pilot, report and **stop**. The 720-rollout study requires separate approval, even on a previously verified gateway.
+
 ## Experiment
 
-[config.json](config.json) defines one `focused` matrix: **10 models from 6 families, 3 independent repetitions, 720 rollouts**. Each model runs 24 task–size combinations three times. Repetitions are separate runs, not API seed values.
+[config.json](config.json) defines one `focused` matrix: **10 models from 6 families, 3 independent repetitions, 720 rollouts**. Each model runs 24 task–size combinations three times. Repetitions are separate runs, not API seed values. The counts below exclude the pilot.
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
@@ -52,14 +54,20 @@ See the [circle-packing stress rollouts](rollouts/luna-circle-packing-e0dde4e/) 
 
 ## Instructions for the executing agent
 
-Follow these steps on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 10 models. Start the 50-turn matrix in a fresh `--out` directory. The turn cap is part of the matrix fingerprint; keep earlier runs separate and analyze them with their registered budgets.
+**Default assignment: pilot only.** After the study owner confirms the [model lineup](#experiment), run all 10 models at N=16 with up to 50 turns per participant. The pilot checks whether the turn cap interrupts coordination.
 
-After setup, with `OPENAI_BASE_URL` and `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE`) configured, one Step 5 command schedules, retries, seals and analyzes the selected scope. No separate model processes or external retry loop are needed. Without `--execute` the CLI only previews. Execution of the supplied catalog also requires `--allow-paid`.
+1. Check the gateway with one circle-packing rollout per model (10 rollouts).
+2. Complete three repetitions of both `open-circle-packing` (construction) and `open-collatz` (proof) per model. That is **60 pilot rollouts total, including the first 10**.
+3. Audit the evidence and send the results privately. Do not start formal collection.
+
+Use a Linux host with Python 3.12, Docker and one OpenAI-compatible gateway. Run from the repository root in `tmux` or `screen`. Without `--execute` the CLI only previews. Use `--execute --allow-paid` only for the authorized scope. The CLI does not enforce the pilot requirement: an unfiltered live command can launch all 720 rollouts.
+
+Start the pilot in a fresh `../swarmorg-pilot-50`. Reserve `../swarmorg-v5` for formal collection. **Keep these directories separate.** Filters and `--out` do not change the matrix fingerprint. Sharing a root or copying pilot archives into the formal root would cause pilot cells to be reused.
 
 ### Hard rules (do not change)
 
 - Do **not** edit `config.json`, `swarmorg/*.py`, task definitions, or study budgets (`thinking_level`, `max_turns_per_agent=50`, `max_output_tokens=65536`, `cohort_seconds=3600`, `command_timeout_seconds=30`, `repeats=3`).
-- Do **not** pass `--thinking-level`, `--max-turns`, or `--cohort-seconds` during collection.
+- Do **not** pass `--thinking-level`, `--max-turns`, or `--cohort-seconds` for this pilot or formal collection. Only a separately approved longer pilot may override `--max-turns`.
 - Do **not** rebuild `swarmorg-sci:latest` after collection begins; the runner checks the resolved Docker image digest on every resume.
 - Keep all credentials, `--model-map` files, `--config` pacing overrides, logs, `scratch_dir`, and `--out` directories **outside** this repository.
 - Never delete or edit `index.json`, `invocations/`, `.swarmorg-scratch.json`, incomplete attempt directories, or orphan archive files.
@@ -86,6 +94,9 @@ The gateway must support `/chat/completions`, tool calls, SSE streaming, usage r
 
 **Response identity:** For the example above, the gateway must report `google/gemini-4-neon` or `gemini-4-neon`, consistently throughout a rollout. Echoing `gateway/neon-deployment` alone does not qualify. Each successful stream must identify its model in at least one chunk. A missing, different or changing ID stops new requests, leaves the affected attempt incomplete and prevents its offending reply from invoking tools. The check verifies what the gateway reports; confirm the actual backend with its operator before collection.
 
+<details>
+<summary>Reference: prompt caching, usage and throughput</summary>
+
 ### Prompt caching and independent sampling
 
 The common opening instructions precede each participant's identity. Every actor gets a fresh opaque routing key per attempt, kept across its turns and HTTP retries. Tools and earlier messages stay in order. The runner never substitutes a previous model answer for a new sample.
@@ -103,39 +114,71 @@ The common opening instructions precede each participant's identity. Every actor
 - `performance.cache_read_fraction` is cached input tokens divided by all prompt tokens, not the fraction of requests with hits. `cache_hit_fraction` is the latter among responses reporting reads. Check `cache_read_coverage` and `cache_write_coverage` before comparing providers. Additive counters sum known values only; incomplete reports yield `null` for the overall read fraction or `performance.cost_usd`, not an assumed miss or free run.
 - `mean_ttft_ms` starts at the final HTTP send and ends at the first nonempty SSE content, reasoning, refusal or tool payload. Non-streaming replies have no TTFT. `mean_http_ms` measures the final request; `mean_turn_ms` includes queueing and retries. Per-rollout output throughput uses total completion tokens over elapsed wall time, not single-stream decode speed. `bash_timeouts` counts sandbox timeouts, not all programs returning 124.
 
-### Step 3: Dry-run preview (verify fingerprint and counts)
+</details>
+
+### Step 3: Mandatory pilot, first 10 rollouts
+
+Preview the exact first batch. Keep the same gateway, `--model-map` if needed, cache mode and image throughout the pilot.
 
 ```sh
-# Preview the full matrix without submitting requests.
+python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50
+```
+
+On a fresh root expect `total_cohorts = pending_cohorts = 10`, `max_agent_turns = 8000`, `max_turns_per_agent = 50` and `cohort_seconds = 3600`. Record `matrix_sha256`.
+
+**Stop for lineup confirmation before the first live request.** Show the study owner all 10 preview entries as `alias → catalog_id → model_id → expected_response_ids`, including any version suffixes. Do not send credentials or the full gateway configuration. If a model is missing or mapped to a different version, report it; do not substitute another model. Once the owner confirms the lineup and pilot scope, run:
+
+```sh
+python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50 --execute --allow-paid
+```
+
+**Check before expanding:**
+- Require exit `0`. In `../swarmorg-pilot-50/index.json`, check `completed == total == 10`, empty `stop` and `in_progress`, and `missing_usage_responses == 0` for every model.
+- In `../swarmorg-pilot-50/analysis.json`, require one row per model with `complete == true`, `model_identity == "matched"` and `served_models` covering every response. Check the matrix and sandbox image digests.
+
+If any check fails, **stop and report the affected model and reason**. Preserve partial attempts. Missing usage, identity errors and deadlines are not turn-limit stops. Do not disable spend guards, substitute models or raise the cap to work around a failure. After resolving the issue, resume only the affected stage with the same command and root. A changed gateway or mapping needs a fresh pilot root.
+
+### Step 4: Complete the pilot, audit and stop
+
+Preview the two tasks in the **same pilot root**. `--repeats 3` selects repetitions 1–3, not three additional runs.
+
+```sh
+python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50
+```
+
+Immediately after Step 3 expect the same `matrix_sha256`, `total_cohorts = 60`, **10 `skipped_archived` and 50 pending** (`max_agent_turns = 40000`). On resume there may be fewer pending. Run the remaining pilot cells:
+
+```sh
+python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50 --execute --allow-paid
+```
+
+Require exit `0`, `completed == total == 60`, empty `stop` and `in_progress`, and six complete, identity-matched rows per model. Check for missing usage in both `index.json` and the earlier ledgers in `invocations/`. If any check fails, stop and report as in Step 3. Repeat the Step 4 preview and require `pending_cohorts == 0` and 60 `skipped_archived`. Then run the [offline turn audit](#did-the-turn-cap-interrupt-communication):
+
+```sh
+python3.12 -m swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score --at-tokens 1000000 --json-out ../swarmorg-pilot-50/turn-audit.json
+```
+
+**Return the pilot report privately and stop here.** Include the pilot directory, commit, matrix and image digests, plus one row per model, task and repetition. Exclude credentials and private gateway settings.
+
+- Report elapsed time, tokens, `stop_counts`, median turns and `turn_budget.stopped_by_cap / N`. A final answer on turn 50 counts as `reached_cap`, not `stopped_by_cap`.
+- Report `turn_budget.communication.capped_on_fresh_read` and `read_send_read_with_followup`. Check the last five personal turns (46–50) for actual handoffs, verification or corrections. Give evidence of follow-up, not just message counts.
+- Report the best construction at the common token checkpoint and at completion. Retain `not_reached` and `unknown_usage` as such. Keep proof claims pending until independent review; do not score them as zero.
+
+**Budget recommendation:** For each model/task, keep 50 unless multiple repetitions show forced stops interrupting ongoing work. Flag those cases for a separate 60-turn comparison. Consider 80 only if the same problem persists at 60. Never extend an active rollout based on messages or scores.
+
+Only with separate approval, repeat the Step 4 preview, run and audit for the approved model/task. Use `--models`, `--tasks`, three repeats and a fresh sibling root per cap (`--max-turns 60 --out ../swarmorg-pilot-60`, then at most `--max-turns 80 --out ../swarmorg-pilot-80`). Apply the cap only to `swarmorg.run`; analyze each root separately. Compare the same task at equal reported tokens.
+
+### Step 5: Formal collection only after explicit approval
+
+Wait for the study owner to review the pilot and freeze the budget across sizes and repetitions. N=16 alone does not establish adequacy at N=64 or 128. The current runner uses one cap per matrix, not automatic per-model calibration. If a different budget is requested, stop for a revised collection plan. The following commands are for the approved **50-turn** study only.
+
+```sh
 python3.12 -m swarmorg.run --out ../swarmorg-v5
-
-# Preview a single cell.
-python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5
 ```
 
-Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
-- `protocol` is `"swarmorg-v5"`, `total_cohorts` is `720`, `pending_cohorts` is `720`, and `max_agent_turns` is `1968000` (the full matrix allows **1,968,000 agent-turns**; this is not a token or price estimate).
-- `max_turns_per_agent` is `50` and `cohort_seconds` is `3600` at every size. Participants run concurrently. These are ceilings, not a requirement to use every turn or an hour divided by N.
-- All 10 `models` show the intended `catalog_id`, outbound `model_id` and `expected_response_ids`.
-- Both preview commands output the exact same `matrix_sha256`.
+On a fresh formal root confirm `protocol` is `"swarmorg-v5"`, `total_cohorts` and `pending_cohorts` are both `720`, and `max_agent_turns` is `1968000` (**1,968,000 agent-turns**, not a token or price estimate). Verify `max_turns_per_agent = 50`, `cohort_seconds = 3600` and the approved model IDs and fingerprint. All 720 rows must be pending.
 
-### Step 4: Live 10-model smoke test for a new gateway
-
-For a new or changed gateway, check one `N=16`, repeat-1 construction cell per model first. All 10 archived cells are reused in Step 5. Already verified deployments can go straight to Step 5.
-
-```sh
-python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5 --execute --allow-paid
-```
-
-Add `--model-map ../model-map.json` and any gateway pacing flags if used. Before proceeding to Step 5, verify:
-- Command exits `0` and `../swarmorg-v5/index.json` shows `completed == 10`, `stop == ""`, and `missing_usage_responses == 0` for every model.
-- `../swarmorg-v5/analysis.json` has 10 entries with `complete == true` and `model_identity == "matched"`. Each `served_models` count must cover all `usage.responses` for that rollout. Inspect construction `progress` separately.
-- Check `turn_budget` by model. Use the [offline turn audit](#did-the-turn-cap-interrupt-communication) on the pilot and again at each larger size. A successful N=16 run does not establish that larger swarms have the same opportunity to respond.
-- On `model_identity_error`, stop and verify the route with the gateway operator. Do not relabel records or accept an opaque echo. If the gateway or mapping changes, use a **fresh** `--out` directory. Existing archives with missing or inconsistent model evidence cannot be reused.
-
-### Step 5: Run the selected scope
-
-Run inside `tmux` or `screen` and log outside the repository. To stage collection, run the ten-task comparison first and the stress extension separately when needed:
+To stage collection, run the ten-task comparison first and the stress extension separately:
 
 ```sh
 python3.12 -m swarmorg.run --populations 16 64 --out ../swarmorg-v5 --execute --allow-paid
