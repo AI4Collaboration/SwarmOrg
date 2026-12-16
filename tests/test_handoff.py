@@ -1,5 +1,6 @@
 """Keep the published run instructions in sync with the packaged defaults."""
 from collections import Counter
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -38,16 +39,21 @@ class HandoffTests(unittest.TestCase):
         for preview, live in zip(pilot_commands[::2], pilot_commands[1::2], strict=True):
             self.assertEqual(live, preview + " --execute --allow-paid")
         self.assertIn("lineup confirmation", pilot.split(pilot_commands[1])[0])
-        self.assertIn("swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score", pilot)
-        self.assertIn("--json-out ../swarmorg-pilot-50/turn-audit.json", pilot)
+        pilot_root = "../swarmorg-pilot-n64-n128-t50"
+        self.assertIn(f"swarmorg.analyze {pilot_root} --audit-turns --score", pilot)
+        self.assertIn(f"--json-out {pilot_root}/turn-audit.json", pilot)
         commands = pilot_commands[::2] + command_pattern.findall(formal)
         suite = config["focused"]
         cells = len(TASKS) * len(suite["populations"]) + len(suite["stress_tasks"])
         total = cells * len(roster) * config["repeats"]
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
-        pilot_tasks = {"open-circle-packing", "open-collatz"}
-        self.assertEqual(config["pilot"], {"population": 16, "tasks": ["open-circle-packing", "open-collatz"]})
-        pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
+        sizes = [64, 128]
+        pilot_tasks = ["open-circle-packing", "open-collatz"]
+        self.assertEqual(config["pilot"], {"populations": sizes, "tasks": pilot_tasks})
+        checks = len(roster) * len(sizes)
+        pairs = len(roster) * len(pilot_tasks) * config["repeats"]
+        pilot_total = pairs * len(sizes)
+        turns_per_pair = sum(sizes) * config["max_turns_per_agent"]
         top = text.split("## Model lineup", 1)[0]
         self.assertIn("Tonight's assignment: PILOT ONLY", top)
         for command in pilot_commands[::2]:
@@ -55,22 +61,27 @@ class HandoffTests(unittest.TestCase):
         self.assertLess(top.index("before any paid call"), top.index("--execute --allow-paid"))
         self.assertLess(top.index("--pilot check"), top.index("--pilot complete"))
         self.assertLess(top.index("--pilot complete"), top.index("--audit-turns --score"))
-        self.assertIn(f"N={config['pilot']['population']}, up to {config['max_turns_per_agent']} turns", top)
+        self.assertEqual({int(n) for n in re.findall(r"N=(\d+)", pilot)}, set(sizes))
+        self.assertIn("N=64 and N=128", top)
+        self.assertIn(f"up to {config['max_turns_per_agent']} turns", top)
         self.assertIn(f"{config['cohort_seconds']:,} seconds per swarm", top)
         self.assertIn(f"{config['max_identical_tool_turns']} consecutive identical tool turns", top)
-        self.assertIn(f"Do not launch the {total}-rollout study", top)
-        self.assertIn(f"{pilot_total - len(roster)} more rollouts", top)
+        self.assertIn("Do not run `--formal`", top)
+        self.assertIn(f"Run {checks} checks", top)
+        self.assertIn(f"{pilot_total - checks} more rollouts", top)
         self.assertIn(f"{pilot_total} total", top)
+        self.assertIn(f"{pairs} matched comparisons", top)
         self.assertIn("stop and wait for approval", top)
-        self.assertIn(f"{pilot_total} pilot rollouts total, including the first {len(roster)}", pilot)
+        self.assertIn(f"{pilot_total} pilot rollouts total, including the first {checks}", pilot)
         self.assertIn(f"completed == total == {pilot_total}", pilot)
+        self.assertIn(f"{pairs * turns_per_pair:,} agent-turns", pilot)
+        self.assertIn("explicitly approves N=128", formal)
         expected = [
-            (len(roster), False),  # Gateway check
+            (checks, False),       # One check per model and size
             (pilot_total, False),  # Pilot including the gateway check
             (total, False),        # Full matrix preview
             (total - extension, True),
             (extension, True),
-            (total, True),         # Full matrix execution
         ]
         self.assertEqual(len(commands), len(expected))
         with tempfile.TemporaryDirectory() as folder:
@@ -83,9 +94,9 @@ class HandoffTests(unittest.TestCase):
                 args = shlex.split(command)[1:]
                 is_pilot = command in pilot_commands
                 self.assertEqual("--formal" in args, not is_pilot)
-                self.assertEqual(args[args.index("--out") + 1],
-                                 "../swarmorg-pilot-50" if is_pilot else "../swarmorg-v5")
+                self.assertEqual(args[args.index("--out") + 1], pilot_root if is_pilot else "../swarmorg-v5")
                 if is_exec:
+                    self.assertIn("--populations", args)
                     self.assertIn("--execute", args)
                     self.assertIn("--allow-paid", args)
                     preview_args = [a for a in args if a not in ("--execute", "--allow-paid")]
@@ -110,14 +121,14 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(plan["clock"], "swarmorg-monotonic-v1")
                 self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
                 if is_pilot:
-                    self.assertEqual(plan["pilot_stage"], "check" if count == len(roster) else "complete")
-                    tasks = {"open-circle-packing"} if count == len(roster) else pilot_tasks
-                    self.assertEqual({r["population"] for r in plan["rows"]}, {16})
-                    self.assertEqual({r["task"] for r in plan["rows"]}, tasks)
-                    self.assertEqual(Counter(r["alias"] for r in plan["rows"]),
-                                     {alias: count // len(roster) for alias, _ in roster})
-                    self.assertEqual(plan["repeats"], 1 if count == len(roster) else config["repeats"])
-                    self.assertEqual(plan["max_agent_turns"], count * 16 * config["max_turns_per_agent"])
+                    self.assertEqual(plan["pilot_stage"], "check" if count == checks else "complete")
+                    tasks = pilot_tasks[:1] if count == checks else pilot_tasks
+                    repeats = 1 if count == checks else config["repeats"]
+                    self.assertEqual(plan["repeats"], repeats)
+                    self.assertEqual({(r["alias"], r["population"], r["task"], r["repeat"]) for r in plan["rows"]},
+                                     set(product(config["models"], sizes, tasks, range(1, repeats + 1))))
+                    self.assertEqual(plan["pending_by_population"], {str(n): count // len(sizes) for n in sizes})
+                    self.assertEqual(plan["max_agent_turns"], count // len(sizes) * turns_per_pair)
                 else:
                     self.assertIsNone(plan["pilot_stage"])
                 if count == total and not is_exec:
@@ -133,13 +144,14 @@ class HandoffTests(unittest.TestCase):
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual([len(v) for v in fingerprints.values()], [1, 1])
             self.assertTrue(fingerprints[True].isdisjoint(fingerprints[False]))
-            smoke, calibration, full, main, stress, launch = selections
-            self.assertEqual(full, launch)
+            smoke, calibration, full, main, stress = selections
             self.assertTrue(smoke < calibration)
             self.assertTrue(calibration.isdisjoint(full))
             self.assertIn(f"{len(smoke)} `skipped_archived` and {len(calibration - smoke)} pending", pilot)
             for stage in (smoke, calibration - smoke):
-                self.assertIn(f"max_agent_turns = {len(stage) * 16 * config['max_turns_per_agent']}", pilot)
+                per_size = len(stage) // len(sizes)
+                self.assertIn(f"max_agent_turns = {per_size * turns_per_pair}", pilot)
+                self.assertIn(f"pending_by_population = {json.dumps({n: per_size for n in sizes})}", pilot)
             self.assertTrue(main.isdisjoint(stress))
             self.assertEqual(main | stress, full)
             self.assertEqual(list(Path(folder).iterdir()), [work])

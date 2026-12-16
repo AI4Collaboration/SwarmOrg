@@ -3,7 +3,7 @@
   "prompt_cache": "auto",
   "default_suite": "focused",
   "repeats": 3,
-  "pilot": {"population": 16, "tasks": ["open-circle-packing", "open-collatz"]},
+  "pilot": {"populations": [64, 128], "tasks": ["open-circle-packing", "open-collatz"]},
   "focused": {
     "populations": [16, 64],
     "stress_population": 128,

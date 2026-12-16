@@ -3,22 +3,22 @@
 ## Final pilot instructions
 
 > [!IMPORTANT]
-> **Tonight's assignment: PILOT ONLY.** Do not launch the 792-rollout study (`--formal`) or change the budgets.
+> **Tonight's assignment: PILOT ONLY.** Compare **N=64 and N=128** to decide whether the formal study should include N=128. Do not run `--formal` or change the budgets.
 >
-> **66 total** = all [11 models](#model-lineup) × 2 tasks (`open-circle-packing`, `open-collatz`) × 3 repetitions. **N=16, up to 50 turns per agent, 3,600 seconds per swarm.** The loop guard stops after 10 consecutive identical tool turns.
+> **132 total** = all [11 models](#model-lineup) × 2 sizes × 2 tasks (`open-circle-packing`, `open-collatz`) × 3 repetitions. **66 rollouts per size**, up to 50 turns per agent, 3,600 seconds per swarm. The loop guard stops after 10 consecutive identical tool turns.
 
-1. **[Set up](#instructions-for-the-executing-agent).** Start a new pilot on the latest `main` with a fresh `../swarmorg-pilot-50`. Pass offline CI, including shared-file tracing. On resume, keep the same commit, image and output directory.
-2. **[Configure the gateway](#step-2-configure-the-gateway-and-check-all-11-model-ids) and preview:** `python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50`. Keep any gateway flags on every run. Get the owner's approval for all 11 model mappings **before any paid call**.
-3. **[Run the 11 checks](#step-3-mandatory-pilot-first-11-rollouts).** After approval, add `--execute --allow-paid` to the preview command. If any check fails, stop and report it.
-4. **[Complete the pilot](#step-4-complete-the-pilot-audit-and-stop).** Preview `python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50`. Verify that it skips the 11 checks and schedules **55 more rollouts**. Then add `--execute --allow-paid`.
+1. **[Set up](#instructions-for-the-executing-agent).** Start on the latest `main` with a fresh `../swarmorg-pilot-n64-n128-t50`. Pass offline CI, including shared-file tracing. Keep the same commit, image and directory on resume.
+2. **[Configure the gateway](#step-2-configure-the-gateway-and-check-all-11-model-ids) and preview:** `python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50`. Keep gateway flags on every run. Get the owner's approval for the 11 mappings and both sizes **before any paid call**.
+3. **[Run 22 checks](#step-3-mandatory-pilot-first-22-rollouts)** (11 per size). After approval, add `--execute --allow-paid` to the preview command. If either size fails, stop and report it.
+4. **[Complete the pilot](#step-4-complete-the-pilot-audit-and-stop).** Preview `python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50`. Verify that it skips the 22 checks and schedules **110 more rollouts** (55 per size). Then add `--execute --allow-paid`.
 
-**[Audit and stop](#did-the-turn-cap-interrupt-communication).** Require 66 archived and zero pending. Run `--audit-turns --score`, return `turn-audit.json` and the evidence privately, then **stop and wait for approval**.
+**[Audit and stop](#should-the-formal-study-include-n128).** Require 132 archived and zero pending. Run `--audit-turns --score`, return the 66 matched comparisons and evidence privately, then **stop and wait for approval**. The study owner decides whether to keep N=128.
 
 SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
 
 ## Model lineup
 
-[config.json](config.json) lists **11 models from 6 families**. Each model has 6 pilot rollouts.
+[config.json](config.json) lists **11 models from 6 families**. Each model has 12 pilot rollouts, six per size.
 
 | Family | Model | CLI alias | Exact catalog ID |
 | --- | --- | --- | --- |
@@ -38,12 +38,12 @@ Verify both DeepSeek deployments: **V4.1 Flash 1017** and **V4 Flash** (listed a
 
 ## Instructions for the executing agent
 
-Check whether the cap of **up to 50 turns** interrupts coordination. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
+Check whether doubling the swarm changes how agents organize and whether the turn or time limit interrupts coordination. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
 
-- Start in a fresh `../swarmorg-pilot-50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
+- Start in a fresh `../swarmorg-pilot-n64-n128-t50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
 - Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command and 3,600 seconds per swarm. No overrides or mid-run extensions.
 - **Early exit:** allow 10 consecutive identical tool turns before stopping a loop. A change in calls, returned results or candidate resets the count. A final answer or refusal ends that participant immediately; never prompt them to continue.
-- **Use `--pilot check` then `--pilot complete`.** Both include all 11 models and reject selection filters. A missing stage blocks execution. Commands without `--execute` are previews.
+- **Use `--pilot check` then `--pilot complete`.** Both include all 11 models at both sizes and reject selection filters. Commands without `--execute` are previews. The full pilot allows 633,600 agent-turns before retries, not a spending limit.
 
 ### Step 1: Install, build the sandbox image, and pass offline CI
 
@@ -64,61 +64,61 @@ Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify
 3. If needed, add `--model-map ../model-map.json` to **every** `swarmorg.run` command. A mapping such as `{"neon":"gateway/neon-deployment"}` changes only the request address. Responses must consistently identify `google/gemini-4-neon` or `gemini-4-neon`, not just echo the deployment.
 4. Keep `--prompt-cache auto` for OpenRouter. For AxonHub add `--prompt-cache axonhub` to every preview, launch and resume for affinity from the first request.
 
-### Step 3: Mandatory pilot, first 11 rollouts
+### Step 3: Mandatory pilot, first 22 rollouts
 
-Preview one circle-packing rollout per model:
+Preview the first circle-packing repetition for every model at both sizes:
 
 ```sh
-python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50
+python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50
 ```
 
-Expect `pilot_stage = check`, `total_cohorts = pending_cohorts = 11`, `max_agent_turns = 8800`, `max_turns_per_agent = 50`, `max_identical_tool_turns = 10` and `cohort_seconds = 3600`. Record `matrix_sha256`.
+Expect `pilot_stage = check`, `total_cohorts = pending_cohorts = 22`, `pending_by_population = {"64": 11, "128": 11}`, `max_agent_turns = 105600`, `max_turns_per_agent = 50`, `max_identical_tool_turns = 10` and `cohort_seconds = 3600`. Record `matrix_sha256`.
 
-**Stop for lineup confirmation.** Send the owner only the 11 `alias → catalog_id → model_id → expected_response_ids` entries, including version suffixes. Report any mismatch. Run only after approval of the lineup and pilot scope:
+**Stop for lineup confirmation.** Send the owner the 11 `alias → catalog_id → model_id → expected_response_ids` entries with version suffixes and the 132-rollout scope. Report any mismatch. Run only after approval:
 
 ```sh
-python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50 --execute --allow-paid
+python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50 --execute --allow-paid
 ```
 
 **Pass criteria for both stages:**
-- Exit `0`. In `index.json`: `completed == total == 11` for this stage, empty `stop` and `in_progress`, and `missing_usage_responses == 0` per model. Include earlier ledgers in `invocations/` when checking usage.
+- Exit `0`. In `index.json`: `completed == total == 22` for this stage, empty `stop` and `in_progress`, and `missing_usage_responses == 0` per model. Include earlier ledgers in `invocations/` when checking usage.
 - In `analysis.json`: one row per expected cell, `complete == true`, `model_identity == "matched"`, `served_models` covering every response, matching matrix and image digests.
 
-**On failure, stop and report the model and reason.** Preserve partial attempts and spend guards. After resolution, resume only that stage with the same command and root. A different gateway, mapping, cache mode, image or budget needs a fresh root and confirmation.
+**On failure, stop and report the model, N and reason.** Preserve partial attempts and spend guards. A swarm deadline is evidence for the size decision; do not rerun it to obtain a success. After resolution, resume only the approved stage with the same command and root. A different gateway, mapping, cache mode, image or budget needs a fresh root and confirmation.
 
 ### Step 4: Complete the pilot, audit and stop
 
-Use the **same pilot root**. Three repetitions of `open-circle-packing` and `open-collatz` give **66 pilot rollouts total, including the first 11**.
+Use the **same pilot root**. Three repetitions of `open-circle-packing` and `open-collatz` at N=64 and N=128 give **132 pilot rollouts total, including the first 22**.
 
 ```sh
-python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50
+python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50
 ```
 
-Expect `pilot_stage = complete`, the same `matrix_sha256`, **11 `skipped_archived` and 55 pending** (`max_agent_turns = 44000`). A resume can have fewer pending. Live expansion requires all 11 verified checks.
+Expect `pilot_stage = complete`, the same `matrix_sha256`, **22 `skipped_archived` and 110 pending**, `pending_by_population = {"64": 55, "128": 55}` and `max_agent_turns = 528000`. A resume can have fewer pending. Live expansion requires all 22 verified checks.
 
 ```sh
-python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50 --execute --allow-paid
+python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50 --execute --allow-paid
 ```
 
-Apply Step 3 checks with `completed == total == 66` and six rows per model. Re-run the Step 4 preview: require `pending_cohorts == 0` and 66 `skipped_archived`. Audit offline:
+Apply Step 3 checks with `completed == total == 132` and six rows per model at each size. Re-run the Step 4 preview: require `pending_cohorts == 0` and 132 `skipped_archived`. Audit offline:
 
 ```sh
-python3.12 -m swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score --at-tokens 1000000 --json-out ../swarmorg-pilot-50/turn-audit.json
+python3.12 -m swarmorg.analyze ../swarmorg-pilot-n64-n128-t50 --audit-turns --score --at-tokens 1000000 --json-out ../swarmorg-pilot-n64-n128-t50/turn-audit.json
 ```
 
-### Did the turn cap interrupt communication?
+### Should the formal study include N=128?
 
-Report one row per model, task and repetition:
+Pair N=64 with N=128 by **model, task and repetition**. Report both sizes side by side in each of the 66 pairs. Include failures and missing partners separately, not as zero scores.
 
-- **Budget:** elapsed time, tokens, `stop_counts`, median turns and `turn_budget.stopped_by_cap / N`. An answer on turn 50 counts as `reached_cap`, not a forced stop. Distinguish swarm deadlines from command timeouts.
-- **Short runs:** inspect `turn_budget.agents` for actual and unused turns, exit time, reason, last finish reason, repeat streak, unread messages at exit and `peer_messages_after_exit`. Distinguish early final answers from forced stops. N=16 alone cannot establish a swarm-size effect.
-- **Coordination:** `turn_budget.communication.capped_on_fresh_read` counts agents receiving new peer information with no turn left. `read_send_read_with_followup` requires three distinct turns and another response. Inspect turns 46–50 for actual handoffs, checks or corrections; message counts alone do not establish collaboration.
+- **Feasibility:** compare swarm deadlines, command timeouts, elapsed time, reported tokens and `performance.cost_usd` when available. Use the invocation ledgers for billing including retries.
+- **Turns:** compare median turns, `stop_counts` and `turn_budget.stopped_by_cap / N`. An answer on turn 50 is not a forced stop. Inspect `turn_budget.agents` for unused turns, exit reason and time, repeat streak, unread messages at exit and `peer_messages_after_exit`.
+- **Coordination:** compare the share of agents with `read_send_read_with_followup` or `capped_on_fresh_read` in `turn_budget.communication` (divide each count by N). Inspect actual handoffs, checks and corrections. More messages alone do not establish better coordination.
 - **Order:** `timeline.jsonl` and transcript `_clock` stamps share one host sequence and monotonic clock per swarm. `timeline.first_project_open` identifies the first observed opener per path. Repeated opens of the same file by one actor in one turn count once. An open is not proof of authorship, reading or a write.
 - **Outcome:** best circle packing at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`. Collatz claims stay pending independent review, never zero by default.
 
-Flag model/task pairs where repeated forced stops interrupt ongoing work. Never extend a running swarm based on communication or score.
+Flag where N=128 changes coordination across repetitions and where extra cost, queuing or forced stops make the comparison hard to interpret. Never extend a running swarm based on communication or score.
 
-**Stop here.** Return the report, commit, matrix and image digests, pilot directory and any external scratch privately. Exclude credentials and gateway settings. Wait for owner approval.
+**Stop here.** Return the comparison, `turn-audit.json`, commit, matrix and image digests, pilot directory and any external scratch privately. Exclude credentials and gateway settings. Wait for the owner's N=128 decision.
 
 ---
 
@@ -127,25 +127,26 @@ Flag model/task pairs where repeated forced stops interrupt ongoing work. Never 
 
 ### Step 5: Formal collection only after explicit approval
 
-Formal execution requires `--formal`. Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives.
+Formal execution requires `--formal` and explicit `--populations`. Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives.
+
+Preview the maximum matrix, including the optional extension:
 
 ```sh
 python3.12 -m swarmorg.run --formal --out ../swarmorg-v5
 ```
 
-Verify the approved IDs and fingerprint, `swarmorg-v5`, all 792 cells pending, and that `max_agent_turns` is `2164800` (**2,164,800 agent-turns**, not a token or cost estimate).
+Verify the approved IDs and fingerprint, `swarmorg-v5`, all 792 cells pending, and that `max_agent_turns` is `2164800` (**2,164,800 agent-turns**, not a token or cost estimate). Preview each approved selection without `--execute --allow-paid` before running it.
 
-Choose either two stages:
+Main study only (660 rollouts):
 
 ```sh
 python3.12 -m swarmorg.run --formal --populations 16 64 --out ../swarmorg-v5 --execute --allow-paid
-python3.12 -m swarmorg.run --formal --populations 128 --out ../swarmorg-v5 --execute --allow-paid
 ```
 
-Or one full launch:
+Optional extension (132 additional rollouts). **Skip unless the owner explicitly approves N=128 after reviewing the pilot.**
 
 ```sh
-python3.12 -m swarmorg.run --formal --out ../swarmorg-v5 --execute --allow-paid
+python3.12 -m swarmorg.run --formal --populations 128 --out ../swarmorg-v5 --execute --allow-paid
 ```
 
 ### Step 6: Monitor and resume until `pending_cohorts == 0`
@@ -181,7 +182,7 @@ Require exit `0`, 660 rows after the main stage or 792 after both, all complete 
 
 ## Experiment
 
-The formal study has **792 rollouts**: 11 models × 24 task–size combinations × 3 independent repetitions, excluding the pilot. Compare all 10 tasks at N=16 and 64, but only the four shared tasks across all three sizes. N=128 accounts for 844,800 of the full 2,164,800 possible agent-turns (39%).
+The formal study has **660 rollouts** at N=16 and N=64. With the optional N=128 extension it reaches **792 rollouts**: 11 models × 24 task–size combinations × 3 independent repetitions, excluding the pilot. Compare only the four shared tasks across all three sizes. N=128 accounts for 844,800 of the full 2,164,800 possible agent-turns (39%).
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
@@ -191,7 +192,7 @@ The formal study has **792 rollouts**: 11 models × 24 task–size combinations 
 
 ## What counts as progress
 
-Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed; there is no score feedback. Proof and construction tasks each account for 396 rollouts.
+Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed; there is no score feedback. Proof and construction tasks each account for half the rollouts.
 
 | Task ID | Objective | Evidence |
 | --- | --- | --- |

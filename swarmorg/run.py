@@ -97,6 +97,9 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
         raise ValueError(f"Select populations from {sizes}")
     if not focused["stress_tasks"] or set(focused["stress_tasks"]).difference(TASKS):
         raise ValueError("Invalid stress tasks in config.json")
+    if (cfg.get("pilot_stage") and focused["stress_population"] in cfg["pilot"]["populations"]
+            and not set(cfg["pilot"]["tasks"]).issubset(focused["stress_tasks"])):
+        raise ValueError("Every pilot task must be available at both swarm sizes")
     if tasks and set(tasks).difference(TASKS):
         raise ValueError("Unknown task in selection")
     mode = cfg["comms"]["mode"]
@@ -251,21 +254,23 @@ def _analyze_archives(root: Path):
 
 def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
     """Do not start the second paid stage with a missing or unverifiable first stage."""
-    checks = {r["alias"]: state for r, state in zip(rows, plan.states, strict=True)
-              if r["task"] == cfg["pilot"]["tasks"][0] and r["repeat"] == 1}
-    if checks.keys() != cfg["models"].keys() or any(state != "skipped_archived" for state, _ in checks.values()):
-        raise ValueError("Complete --pilot check for every model before --pilot complete")
+    task = cfg["pilot"]["tasks"][0]
+    expected = {(alias, n) for alias in cfg["models"] for n in cfg["pilot"]["populations"]}
+    checks = {(r["alias"], r["population"]): state for r, state in zip(rows, plan.states, strict=True)
+              if r["task"] == task and r["repeat"] == 1}
+    if checks.keys() != expected or any(state != "skipped_archived" for state, _ in checks.values()):
+        raise ValueError("Complete --pilot check for every model at both sizes before --pilot complete")
     responses = Counter()
-    for alias, (_, path) in checks.items():
+    for (alias, n), (_, path) in checks.items():
         row = analyze_cohort(path, audit_turns=True, include_scores=True)
         if (row.get("pilot_stage") != "check" or row["model"] != alias or not row["complete"]
-                or row["task"] != cfg["pilot"]["tasks"][0] or row["repeat"] != 1
-                or row["N"] != cfg["pilot"]["population"] or row["matrix_sha256"] != plan.matrix_digest
+                or row["task"] != task or row["repeat"] != 1
+                or row["N"] != n or row["matrix_sha256"] != plan.matrix_digest
                 or row.get("sandbox_image_id") != plan.recorded_image or not plan.recorded_image
                 or row.get("model_identity") != "matched" or not row.get("timeline")
                 or row["usage"].get("missing_usage_responses") != 0):
-            raise ValueError(f"Invalid pilot check for {alias}; inspect the evidence before expanding")
-        responses[alias] = row["usage"]["responses"]
+            raise ValueError(f"Invalid pilot check for {alias} N={n}; inspect the evidence before expanding")
+        responses[alias] += row["usage"]["responses"]
     passed = False
     metered = Counter()
     for ledger in (root / "index.json", *(root / "invocations").glob("*.json")):
@@ -584,7 +589,7 @@ def main() -> int:
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
     scope = ap.add_mutually_exclusive_group()
     scope.add_argument("--pilot", choices=("check", "complete"),
-                       help="All models: check the gateway first, then complete the independent pilot")
+                       help="All models at both sizes: check the gateway, then complete the paired pilot")
     scope.add_argument("--formal", action="store_true", help="Explicitly select approved formal collection")
     ap.add_argument("--base-url", dest="api_base", type=str.strip, metavar="BASE_URL",
                     help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
@@ -634,22 +639,26 @@ def main() -> int:
 
     if args.execute and not (args.pilot or args.formal):
         ap.error("Select --pilot check or --pilot complete; formal collection requires explicit --formal")
-    pilot_root = f"swarmorg-pilot-{cfg['max_turns_per_agent']}"
+    if args.execute and args.formal and not args.populations:
+        ap.error("Specify the approved --populations for formal collection; the stress size is optional")
+    default_root = PROTOCOL
     if args.pilot:
         if any((args.models, args.tasks, args.populations, args.repeats is not None, args.no_analyze)):
-            ap.error("--pilot includes all models and fixes the tasks, population, repeats and analysis")
+            ap.error("--pilot includes all models and fixes the tasks, populations, repeats and analysis")
         defaults = load_config()
         if (not cfg["archiving"]["enabled"] or any(cfg[k] != defaults[k] for k in (
                 "thinking_level", "cohort_seconds", "max_turns_per_agent", "max_identical_tool_turns",
                 "command_timeout_seconds", "max_output_tokens", "max_tool_output_chars"))):
             ap.error("--pilot requires archiving and the registered study budgets")
         cfg["pilot_stage"] = args.pilot
-        args.populations = [cfg["pilot"]["population"]]
+        args.populations = cfg["pilot"]["populations"]
+        sizes = "-".join(f"n{n}" for n in args.populations)
+        default_root = f"swarmorg-pilot-{sizes}-t{cfg['max_turns_per_agent']}"
         args.tasks = cfg["pilot"]["tasks"]
         if args.pilot == "check":
             args.tasks = args.tasks[:1]
             args.repeats = 1
-    out = (args.out or Path("..") / (pilot_root if args.pilot else PROTOCOL)).expanduser().resolve()
+    out = (args.out or Path("..") / default_root).expanduser().resolve()
     if not args.pilot and out.name.startswith("swarmorg-pilot-"):
         ap.error("The pilot directory requires --pilot check or --pilot complete")
     if args.pilot and out.name == PROTOCOL:
@@ -677,6 +686,7 @@ def main() -> int:
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
+            "pending_by_population": Counter(r["population"] for r in pending),
             "max_turns_per_agent": cfg["max_turns_per_agent"], "cohort_seconds": cfg["cohort_seconds"],
             "max_identical_tool_turns": cfg["max_identical_tool_turns"], "clock": CLOCK,
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],

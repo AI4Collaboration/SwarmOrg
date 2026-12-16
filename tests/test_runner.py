@@ -187,9 +187,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_an_explicit_scope_and_separate_output_roots(self):
-        for flags in ([], ["--pilot", "check", "--formal"],
+        for flags in ([], ["--formal"], ["--pilot", "check", "--formal"],
                       ["--pilot", "check", "--out", str(self.root / PROTOCOL)],
-                      ["--formal", "--out", str(self.root / "swarmorg-pilot-50")]):
+                      ["--formal", "--populations", "64", "--out", str(self.root / "swarmorg-pilot-n64-n128-t50")]):
             args = ["swarmorg-run", "--base-url", "http://localhost/v1", "--execute", "--allow-paid", *flags]
             with self.subTest(flags=flags), patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO), \
                     patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
@@ -210,8 +210,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 main()
             key.assert_not_called()
 
-    def test_pilot_cannot_expand_without_sealed_checks_for_every_model(self):
+    def test_pilot_cannot_expand_without_sealed_checks_for_every_model_and_size(self):
         out = self.root / "pilot"
+        cfg = load_config()
+        sizes = cfg["pilot"]["populations"]
         run.SwarmOrgSandbox.resolve_image.return_value = "fixture"
         self.sandbox.start.return_value = {"image_id": "fixture"}
         counts = Counter()
@@ -234,12 +236,13 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(counts)
         self.assertEqual(launch("check"), 0)
         self.assertEqual(len(counts), 11)
-        self.assertEqual(set(counts.values()), {16})
+        self.assertEqual(set(counts.values()), {sum(sizes)})
         ledger = out / "index.json"
         original = ledger.read_bytes()
         entry = json.loads(original)
+        self.assertEqual(entry["completed"], 22)
         for invalid in ({"usage": {}}, {"stop": "interrupted"},
-                        {"usage": {a: {**u, "usage_records": 0} for a, u in entry["usage"].items()}},
+                        {"usage": {a: {**u, "usage_records": max(sizes)} for a, u in entry["usage"].items()}},
                         {"usage": {"haiku": {"missing_usage_responses": 1}}}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 ledger.write_text(json.dumps({**entry, **invalid}))
@@ -251,13 +254,19 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch("swarmorg.run.analyze_cohort", return_value={"pilot_stage": "complete"}), \
                 self.assertRaises(SystemExit):
             launch("complete")
-        self.assertEqual(set(counts.values()), {16})
+        # A second receipt for the smaller swarm cannot stand in for the larger one.
+        with patch("swarmorg.run.analyze_cohort", side_effect=lambda path, **kw: {
+                **analyze_cohort(path, **kw), "N": min(sizes)}), self.assertRaises(SystemExit):
+            launch("complete")
+        self.assertEqual(set(counts.values()), {sum(sizes)})
         self.assertEqual(launch("complete"), 0)
         self.assertEqual(launch("complete"), 0)
-        self.assertEqual(set(counts.values()), {96})
+        self.assertEqual(set(counts.values()), {6 * sum(sizes)})
         report = json.loads((out / "analysis.json").read_bytes())
-        self.assertEqual(Counter(r["pilot_stage"] for r in report), {"check": 11, "complete": 55})
-        self.assertEqual(Counter(r["model"] for r in report), {alias: 6 for alias in load_config()["models"]})
+        self.assertEqual(Counter(r["pilot_stage"] for r in report), {"check": 22, "complete": 110})
+        self.assertEqual(Counter((r["model"], r["N"]) for r in report),
+                         {(alias, n): 6 for alias in cfg["models"] for n in sizes})
+        self.assertTrue(all(len(r["turn_budget"]["agents"]) == r["N"] for r in report))
 
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
         args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-collatz",
@@ -341,11 +350,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def test_one_gateway_for_all_families_with_explicit_deployment_mapping(self):
         base = "https://gateway.invalid/v1"
         roster = load_config()["models"]
-        result = {"total": len(roster), "completed": len(roster), "stop": "", "usage": {}}
+        result = {"total": 22, "completed": 22, "stop": "", "usage": {}}
         mapping = self.root / "map.json"
         mapping.write_text('{"neon":"gateway/neon-deployment"}')
-        args = ["swarmorg-run", "--pilot", "check", "--model-map", str(mapping),
-                "--out", str(self.root), "--execute", "--allow-paid"]
+        args = ["swarmorg-run", "--pilot", "check", "--model-map", str(mapping), "--execute", "--allow-paid"]
         with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-gateway", "OPENAI_BASE_URL": base}, clear=True), \
              patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
              patch("swarmorg.run.execute_matrix", return_value=result) as run:
@@ -354,6 +362,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         params = run.await_args.kwargs
         self.assertEqual(params["api_key"], "fixture-gateway")
         self.assertEqual(params["cfg"]["api_base"], base)
+        self.assertEqual(params["out_root"], Path("../swarmorg-pilot-n64-n128-t50").resolve())
+        self.assertEqual(Counter(row["population"] for row in params["rows"]), {64: 11, 128: 11})
         selected = {row["alias"]: row["model_cfg"] for row in params["rows"]}
         self.assertEqual(selected.keys(), roster.keys())
         self.assertEqual(selected["neon"]["model_id"], "gateway/neon-deployment")
@@ -499,7 +509,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
                          {"default_models": ["haiku"]}, {"focused": {"populations": [1]}},
-                         {"pilot": {"population": 128, "tasks": ["open-collatz"]}}):
+                         {"pilot": {"populations": [128], "tasks": ["open-circle-packing", "open-collatz"]}}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 path.write_text(json.dumps(override))
                 load_config(path)
