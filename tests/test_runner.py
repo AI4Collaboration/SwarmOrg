@@ -52,7 +52,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         def export(out_dir):
             (out_dir / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
             (out_dir / "project.tar.gz").write_bytes(gzip.compress(bytes(1024)))
-            return {}
+            return {"project_open_count": 0}
 
         self.sandbox.export_final.side_effect = export
         self.sandbox.kill_actor = AsyncMock()
@@ -113,23 +113,15 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "separate --out"):
                 list(_preflight([row], self.cfg, self.root))
 
-    def test_matrix_identity_allows_subsets_but_not_mixed_deployments_or_inputs(self):
+    async def test_matrix_identity_allows_subsets_but_not_mixed_deployments_or_inputs(self):
         cfg = load_config()
         cfg["api_base"] = "https://gateway.invalid/v1"
         full = build_suite_plan(cfg=cfg, models=select_models(cfg))
         subset = build_suite_plan(cfg=cfg, models=select_models(cfg, ["haiku"]), populations=[16], repeats=1)
         self.assertEqual(subset, [r for r in full if r["alias"] == "haiku" and r["population"] == 16 and r["repeat"] == 1])
-        src = self.root / "haiku/n16" / subset[0]["cohort_id"]
-        src.mkdir(parents=True)
         model = subset[0]["model_cfg"]["model_id"]
-        (src / "registration.json").write_text(json.dumps({
-            "schema": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "catalog_id": model,
-            "model_alias": "haiku", "model": model,
-        }))
-        (src / "summary.json").write_text(json.dumps({
-            "complete": True, "usage": {"a": {"responses": 1}}, "served_models": {model: 1},
-        }))
-        archive_cohort(src, src.parent)
+        with patch.object(ChatClient, "chat_completion", return_value=answer(model=model)):
+            await execute_matrix(rows=subset[:1], cfg=cfg, api_key="fixture", out_root=self.root, allow_paid=True)
         cfg["scheduler"]["cohort_concurrency"] = 1
         self.assertEqual(next(_preflight(full, cfg, self.root))[0], "skipped_archived")
         for change in ({"model_map": {"neon": "gateway/neon"}}, {"api_base": "https://other.invalid/v1"},
@@ -140,6 +132,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 list(_preflight(rows, other, self.root))
         with patch("swarmorg.run.BASH_TOOL", {"name": "bash", "description": "changed"}), \
              self.assertRaisesRegex(ValueError, "separate --out"):
+            list(_preflight(subset, cfg, self.root))
+        manifest, = self.root.rglob("*.archive.json")
+        data = json.loads(manifest.read_bytes())
+        del data["files"]["timeline.jsonl"]
+        manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "Missing timeline"):
             list(_preflight(subset, cfg, self.root))
 
     def test_alias_change_cannot_replay_existing_attempt(self):

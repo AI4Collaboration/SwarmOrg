@@ -14,7 +14,7 @@ from typing import Any
 
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.progress import JOURNAL, PROTOCOL, checked_outcome
-from swarmorg.timeline import TIMELINE
+from swarmorg.timeline import CLOCK, TIMELINE
 
 
 def file_sha256(p: Path) -> str:
@@ -50,18 +50,17 @@ def require_complete_source(folder: Path, summary: dict, expected_model: dict | 
     if (outcome.get("complete") is not True or not stops or len(stops) != outcome.get("population")
             or set(stops) != set(outcome.get("usage", {}))):
         raise ValueError(f"Incomplete participant evidence in {folder}; restore before resuming")
-    required = ["registration.json", JOURNAL, "comms.json.gz", "final_state.json.gz", "project.tar.gz"]
+    required = ["registration.json", JOURNAL, TIMELINE, "comms.json.gz", "final_state.json.gz", "project.tar.gz"]
     required.extend(f"transcripts/{actor}.json.gz" for actor in stops)
     for name in required:
         path = folder / name
         if not path.is_file() or path.is_symlink() or not path.stat().st_size:
             raise ValueError(f"Missing evidence for completed attempt: {path}; restore before resuming")
     registration = json.loads((folder / "registration.json").read_bytes())
-    if registration.get("clock"):
-        timeline = folder / TIMELINE
-        if (not timeline.is_file() or timeline.is_symlink() or not timeline.stat().st_size
-                or not summary.get("timeline_events") or set(summary.get("exit_details", {})) != set(stops)):
-            raise ValueError(f"Missing evidence for completed attempt: {timeline}; restore before resuming")
+    if (registration.get("clock") != CLOCK or not summary.get("timeline_events")
+            or "project_open_count" not in summary.get("final", {})
+            or set(summary.get("exit_details", {})) != set(stops)):
+        raise ValueError(f"Missing timeline evidence for completed attempt: {folder}; restore before resuming")
     check_model_report(model_report(registration, outcome), expected_model)
 
 
@@ -162,6 +161,8 @@ def verified_archive_digest(archive: Path, *, require_complete: bool = False,
                 check_model_report(report, expected_model)
             except ModelIdentityError as exc:
                 raise ModelIdentityError(f"Cannot verify model in {archive}: {exc}") from exc
+        if expected_model is not None and TIMELINE not in meta.get("files", {}):
+            raise ValueError(f"Missing timeline evidence in {archive}; preserve it and use a fresh --out")
     return digest
 
 

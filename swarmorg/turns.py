@@ -36,7 +36,7 @@ def turn_budget(registration: dict, summary: dict) -> dict:
 
 
 class TurnAudit:
-    """Join tool results to bus receipts by ID, not timestamps from different clocks."""
+    """Join tool results to bus receipts by ID and check observation order on the swarm clock."""
 
     def __init__(self):
         self.responses = {}
@@ -83,14 +83,12 @@ class TurnAudit:
                             self.first_read.setdefault((actor, mid), turn)
         self.responses[actor] = turn
 
-    def check_timeline(self, registration: dict, summary: dict, timeline: dict | None) -> dict | None:
-        if not registration.get("clock") and timeline is None and not self.stamps:
-            return None
+    def check_timeline(self, registration: dict, summary: dict, timeline: dict | None) -> dict:
         if (registration.get("clock") != CLOCK or not timeline
                 or timeline["events"] != summary.get("timeline_events")
                 or timeline["exits"] != summary.get("exit_details")
                 or timeline["exits"].keys() != self.responses.keys()
-                or timeline["opens"] != summary["final"].get("project_open_count", 0)
+                or timeline["opens"] != summary.get("final", {}).get("project_open_count")
                 or timeline["messages"] != self.stamps):
             raise ValueError("Missing or inconsistent cohort timeline")
         return {"clock": CLOCK, "events": timeline["events"], "project_opens": timeline["opens"],
