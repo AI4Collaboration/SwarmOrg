@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from swarmorg import prompt_cache
 from swarmorg.client import ChatClient, RequestWindow, RunBudget
 from swarmorg.identity import validate_deployments
+from swarmorg.scoring import unique_fields
 
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
@@ -25,9 +26,9 @@ def _expand(obj: Any) -> Any:
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
-    cfg = json.loads(Path(__file__).with_name("config.json").read_bytes())
+    cfg = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
     if path is not None:
-        overrides = json.loads(Path(path).expanduser().read_text())
+        overrides = json.loads(Path(path).expanduser().read_bytes(), object_pairs_hook=unique_fields)
         if not isinstance(overrides, dict) or overrides.keys() - cfg.keys():
             raise ValueError("Expected a JSON object with settings from config.json")
         for key, value in overrides.items():
@@ -123,10 +124,14 @@ def validate_limits(cfg):
     fraction = cfg["sandbox"]["host_memory_fraction"]
     if type(fraction) not in (float, int) or not 0 < fraction <= 1:
         raise ValueError("host_memory_fraction must be in (0, 1]")
-    for key in ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds", "status_interval_seconds"):
-        value = sched[key] if key == "status_interval_seconds" else cfg[key]
-        if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{key} must be finite and positive")
+    for section, keys in (
+        (cfg, ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds")),
+        (sched, ("status_interval_seconds",)),
+    ):
+        for key in keys:
+            value = section[key]
+            if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{key} must be finite and positive")
     if type(cfg["max_identical_tool_turns"]) is not int or cfg["max_identical_tool_turns"] < 0:
         raise ValueError("max_identical_tool_turns must be a non-negative integer")
     for section, keys in (("archiving", ("enabled", "remove_source")), ("comms", ("unread_badge",))):

@@ -294,15 +294,18 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 select_models({**cfg, "model_map": mapping})
 
-    def test_duplicate_model_map_keys_fail_before_launch(self):
-        mapping = self.root / "map.json"
-        mapping.write_text('{"neon":"a","neon":"b"}')
-        args = ["swarmorg-run", "--model-map", str(mapping), "--execute", "--allow-paid"]
-        with patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO) as errors, \
-                patch("swarmorg.run.execute_matrix") as execute, self.assertRaises(SystemExit):
-            main()
-        self.assertIn("Duplicate JSON field", errors.getvalue())
-        execute.assert_not_called()
+    def test_duplicate_config_or_model_map_keys_fail_before_launch(self):
+        for flag, content in (("--model-map", '{"neon":"a","neon":"b"}'),
+                              ("--config", '{"gateway_limits":{"max_inflight":1,"max_inflight":512}}')):
+            with self.subTest(flag=flag):
+                source = self.root / "options.json"
+                source.write_text(content)
+                args = ["swarmorg-run", flag, str(source), "--execute", "--allow-paid"]
+                with patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO) as errors, \
+                        patch("swarmorg.run.execute_matrix") as execute, self.assertRaises(SystemExit):
+                    main()
+                self.assertIn("Duplicate JSON field", errors.getvalue())
+                execute.assert_not_called()
 
     async def test_mapping_changes_request_but_not_accepted_response_ids(self):
         cfg = load_config()

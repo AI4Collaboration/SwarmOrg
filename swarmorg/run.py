@@ -536,16 +536,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Preview or run the SwarmOrg focused matrix on one OpenAI-compatible gateway.",
                                  allow_abbrev=False)
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
-    ap.add_argument("--base-url", help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
+    ap.add_argument("--base-url", dest="api_base", type=str.strip, metavar="BASE_URL",
+                    help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
     ap.add_argument("--prompt-cache", choices=prompt_cache.MODES,
                     help="Prefix routing hints (auto by default); never reuse a sampled response")
     ap.add_argument("--models", "--model", nargs="+", help="Filter by catalog aliases or IDs (default: full catalog)")
     ap.add_argument("--model-map", type=Path, help="Map aliases to request deployments; response IDs must identify catalog models")
-    ap.add_argument("--suite", choices=("focused",), help="Study suite from config.json")
+    ap.add_argument("--suite", dest="default_suite", choices=("focused",), help="Study suite from config.json")
     ap.add_argument("--tasks", nargs="+", metavar="TASK", choices=TASKS, help="Filter by task ID")
     ap.add_argument("--populations", nargs="+", type=int, metavar="N", help="Filter the configured sizes")
     ap.add_argument("--repeats", type=int, help="Select the first K repetitions (default: all configured repetitions)")
-    ap.add_argument("--max-turns", type=int, default=None)
+    ap.add_argument("--max-turns", dest="max_turns_per_agent", type=int, metavar="MAX_TURNS")
     ap.add_argument("--cohort-seconds", type=int, default=None)
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
@@ -572,16 +573,11 @@ def main() -> int:
             cfg["model_map"] = json.loads(args.model_map.expanduser().read_bytes(), object_pairs_hook=unique_fields)
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
-    if args.base_url is not None: cfg["api_base"] = args.base_url.strip()
-    if args.prompt_cache is not None: cfg["prompt_cache"] = args.prompt_cache
-    if args.suite is not None: cfg["default_suite"] = args.suite
-    if args.max_turns is not None: cfg["max_turns_per_agent"] = args.max_turns
-    if args.cohort_seconds is not None: cfg["cohort_seconds"] = args.cohort_seconds
-    if args.thinking_level is not None: cfg["thinking_level"] = args.thinking_level
-    if args.max_run_cost_usd is not None: cfg["max_run_cost_usd"] = args.max_run_cost_usd
-    if args.max_run_tokens is not None: cfg["max_run_tokens"] = args.max_run_tokens
-    if args.max_retries is not None: cfg["max_retries"] = args.max_retries
-    if args.max_attempts is not None: cfg["max_attempts"] = args.max_attempts
+    # Filters (including --repeats) narrow the plan without changing its identity.
+    for key in ("api_base", "prompt_cache", "default_suite", "max_turns_per_agent", "cohort_seconds",
+                "thinking_level", "max_run_cost_usd", "max_run_tokens", "max_retries", "max_attempts"):
+        if (value := getattr(args, key)) is not None:
+            cfg[key] = value
     for key in cfg["gateway_limits"]:
         if (value := getattr(args, f"gateway_{key}")) is not None:
             cfg["gateway_limits"][key] = value
