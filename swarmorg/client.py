@@ -19,6 +19,7 @@ from swarmorg.telemetry import count as _count, nonnegative as _nonnegative, tim
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
 STREAM_INTERRUPTED = frozenset({"upstream_stream_interrupted", "stream_interrupted"})
+_HINT_GRACE_SECONDS = 0.2
 _RESET_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?")
 
 
@@ -414,13 +415,14 @@ def _compact_json(value) -> bytes:
 
 
 class ActorRequest(dict):
-    """One runner-owned, append-only conversation. Ordinary client callers use plain dicts."""
+    """Runner-owned: append-only messages and immutable tools/options."""
 
     def __init__(self, **fields):
         super().__init__(fields)
         self._history = fields["messages"]
         self._encoded = 0
         self._parts: list[bytes] = []
+        self._layout = None
 
     def encode(self, adapted: dict) -> bytes:
         # The runner never edits a previous message. Encode only the new turn,
@@ -432,17 +434,16 @@ class ActorRequest(dict):
             self._parts.append((b"," if self._encoded else b"") + block)
             self._encoded = len(self._history)
 
-        # HTTP 400 adaptation may have changed options on either side of the
-        # message list. Preserve the field order of the full JSON encoding.
-        before, after = {}, {}
-        target = before
-        for key, value in adapted.items():
-            if key == "messages":
-                target = after
-            else:
-                target[key] = value
-        return b"".join((_compact_json(before)[:-1], b"," if before else b"", b'"messages":[',
-                         *self._parts, b"]", b"," if after else b"", _compact_json(after)[1:]))
+        # Encode the tools and options once. Ordered items include the position
+        # of the same message list; option changes invalidate the envelope.
+        layout = tuple(adapted.items())
+        if layout != self._layout:
+            i = tuple(adapted).index("messages")
+            before, after = dict(layout[:i]), dict(layout[i + 1:])
+            self._prefix = _compact_json(before)[:-1] + (b"," if before else b"") + b'"messages":['
+            self._suffix = b"]" + (b"," if after else b"") + _compact_json(after)[1:]
+            self._layout = layout
+        return b"".join((self._prefix, *self._parts, self._suffix))
 
 
 class ChatClient:
@@ -477,11 +478,17 @@ class ChatClient:
         self._use_mct = False
         self._drop_stream_options = False
         self._drop_cache_fields: set[str] = set()
+        router = prompt_cache.is_openrouter(api_base)
+        self._routing = "openrouter" if router and cache_mode == "auto" else cache_mode
+        self._hint_ready = asyncio.Event()
+        self._checking_hints = False
+        if router or cache_mode == "off":
+            self._hint_ready.set()
         self.stats = {"requests": 0, "cancelled_requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
                       "disabled_cache_fields": [], "usage_records": 0, "missing_usage_responses": 0,
                       "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
-        if cache_mode == "openrouter" or prompt_cache.is_openrouter(api_base):
+        if cache_mode == "openrouter" or router:
             # Independent samples even if a gateway preset enables full response caching.
             headers["X-OpenRouter-Cache"] = "false"
         self._client = httpx.AsyncClient(
@@ -523,7 +530,15 @@ class ChatClient:
             changed = True
         return changed
 
-    async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool = False) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
+    def _check_headers(self, headers: httpx.Headers):
+        if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
+            self.budget.stop("Gateway replayed a cached response; independent sampling required")
+            self.budget.check()
+        if self._routing == "auto" and headers.get("AH-Trace-Id"):
+            self._routing = "axonhub"
+
+    async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool,
+                    routing: dict[str, str]) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
         self.pacing.start(est)
         self.gateway.start(est)
         self.stats["requests"] += 1
@@ -531,17 +546,21 @@ class ChatClient:
             self.stats["retries"] += 1
         saw_200 = False
         try:
+            options = {"headers": routing} if routing else {}
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
                 if stream:
-                    async with self._client.stream("POST", url, content=raw) as resp:
+                    async with self._client.stream("POST", url, content=raw, **options) as resp:
+                        self._check_headers(resp.headers)
                         ct = (resp.headers.get("content-type") or "").lower()
                         if resp.status_code == 200:
                             saw_200 = True
+                            self._hint_ready.set()
                             if "text/event-stream" in ct:
                                 return 200, resp.headers, await _parse_sse(resp), b""
                         return resp.status_code, resp.headers, None, await resp.aread()
-                resp = await self._client.post(url, content=raw)
+                resp = await self._client.post(url, content=raw, **options)
+                self._check_headers(resp.headers)
                 return resp.status_code, resp.headers, None, resp.content
         except asyncio.CancelledError:
             # A peer can fail while this request is connecting or streaming.
@@ -579,6 +598,21 @@ class ChatClient:
     async def chat_completion(self, request_body: dict[str, Any]) -> dict[str, Any]:
         self.budget.check()
         turn_start = perf_counter()
+        # Let one real request discover fast schema rejections. Never serialize
+        # a cohort behind a slow first generation or send a separate probe.
+        if not self._hint_ready.is_set() and any(k in request_body for k in prompt_cache.FIELDS):
+            if not self._checking_hints:
+                self._checking_hints = True
+                release = asyncio.get_running_loop().call_later(_HINT_GRACE_SECONDS, self._hint_ready.set)
+                try:
+                    return await self._complete(request_body, turn_start)
+                finally:
+                    release.cancel()
+                    self._hint_ready.set()
+            await self._hint_ready.wait()
+        return await self._complete(request_body, turn_start)
+
+    async def _complete(self, request_body: dict[str, Any], turn_start: float) -> dict[str, Any]:
         url = f"{self.api_base}/chat/completions"
         adapted = None
         for attempt in range(1, self.max_retries + 1):
@@ -606,13 +640,12 @@ class ChatClient:
                                 or self._adapt(request_body) != adapted
                                 or self.pacing.delay(est) or self.gateway.delay(est)):
                             continue
+                        routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()
-                        status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
+                        status, headers, data, raw_resp = await self._post(
+                            url, raw, est, attempt, stream=bool(adapted.get("stream")), routing=routing)
                         http_end = perf_counter()
                     break
-                if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
-                    self.budget.stop("Gateway replayed a cached response; independent sampling required")
-                    self.budget.check()
                 self._note_headers(headers)
                 retry_after = _retry_after(headers)
                 streamed = data is not None
@@ -668,7 +701,7 @@ class ChatClient:
                                 "http_ms": round(1000 * (http_end - http_start), 3),
                                 "turn_ms": round(1000 * (http_end - turn_start), 3),
                                 "attempts": attempt,
-                                "cache_hints": [name for name in prompt_cache.FIELDS if name in adapted],
+                                "cache_hints": [name for name in prompt_cache.FIELDS if name in adapted] + list(routing),
                             }
                             for key, value in timing_counts(timing).items():
                                 self.stats[key] += value
@@ -695,11 +728,13 @@ class ChatClient:
             if "context length" in low or "maximum context" in low or "context_length_exceeded" in low:
                 raise ContextLengthError(detail[:300])
             if status in (400, 422) or (status == 200 and last_error):
-                if rejected := prompt_cache.rejected_fields(low, adapted):
+                if rejected := prompt_cache.rejected_fields(low, adapted, last_error or data):
                     # Adapt per model, including already queued callers. Never
                     # mutate the actor's history or reset the HTTP retry budget.
                     self._drop_cache_fields.update(rejected)
                     self.stats["disabled_cache_fields"] = sorted(self._drop_cache_fields)
+                    if not any(k in request_body and k not in self._drop_cache_fields for k in prompt_cache.FIELDS):
+                        self._hint_ready.set()
                     if attempt < self.max_retries:
                         continue
             if status == 400 and self._learn_400(low, adapted) and attempt < self.max_retries:

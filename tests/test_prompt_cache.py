@@ -37,6 +37,8 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompt_cache.hint_fields("auto", ROUTER, mid), expected)
             self.assertEqual(prompt_cache.hint_fields("openrouter", GENERIC, mid), expected)
             self.assertEqual(prompt_cache.hint_fields("auto", GENERIC, mid), ("prompt_cache_key",))
+            self.assertEqual(prompt_cache.hint_fields("axonhub", GENERIC, mid),
+                             ("prompt_cache_key", "AH-Thread-Id", "AH-Trace-Id"))
             self.assertEqual(prompt_cache.hint_fields("off", ROUTER, mid), ())
         self.assertNotEqual(_matrix_digest(cfg), _matrix_digest({**cfg, "prompt_cache": "off"}))
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "router", "OPENAI_API_KEY": "generic"}, clear=True):
@@ -68,6 +70,88 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
             ])
         self.assertEqual(ActorRequest(messages=msgs).encode({"messages": msgs}),
                          json.dumps({"messages": msgs}, ensure_ascii=False, separators=(",", ":")).encode())
+        reordered = dict(reversed(body.items()))
+        self.assertEqual(req.encode(reordered),
+                         json.dumps(reordered, ensure_ascii=False, separators=(",", ":")).encode())
+
+    async def test_axonhub_affinity_is_per_actor_even_after_body_fallback(self):
+        client = self.client(cache_mode="axonhub", max_retries=2)
+        fields = prompt_cache.hint_fields("axonhub", GENERIC, "test")
+        one, two = [ActorRequest(messages=[], stream=True, **prompt_cache.new_conversation(fields)) for _ in range(2)]
+        requests = []
+
+        async def send(request, **kwargs):
+            requests.append(request)
+            if "prompt_cache_key" in json.loads(request.content):
+                return httpx.Response(400, json={"error": {"code": "unsupported_parameter", "param": "prompt_cache_key"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        client._client.send = send
+        result = await client.chat_completion(one)
+        one["messages"].append({"role": "assistant", "content": "ok"})
+        await client.chat_completion(one)
+        await client.chat_completion(two)
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(result["_timing"]["cache_hints"], list(prompt_cache.AXONHUB_HEADERS))
+        for name in prompt_cache.AXONHUB_HEADERS:
+            ids = [r.headers[name] for r in requests]
+            self.assertEqual(len(set(ids[:3])), 1)
+            self.assertNotEqual(ids[2], ids[3])
+            self.assertTrue(all(name not in json.loads(r.content) for r in requests))
+            self.assertNotIn(ids[0], json.dumps([result, client.stats]))
+
+    async def test_auto_detects_axonhub_without_reusing_remote_ids_or_overriding_key_mode(self):
+        for mode in ("auto", "key", "off"):
+            client = self.client(cache_mode=mode)
+            client._client.send = AsyncMock(return_value=httpx.Response(
+                200, headers={"AH-Trace-Id": "from-server"}, json={"choices": [{"message": {"content": "ok"}}]}))
+            fields = prompt_cache.hint_fields(mode, GENERIC, "test")
+            req = {"messages": [], **prompt_cache.new_conversation(fields)}
+            await client.chat_completion(req)
+            await client.chat_completion(req)
+            first, second = [call.args[0].headers for call in client._client.send.await_args_list]
+            for name in prompt_cache.AXONHUB_HEADERS:
+                self.assertNotIn(name, first)
+                self.assertEqual(name in second, mode == "auto")
+                self.assertNotEqual(second.get(name), "from-server")
+
+    async def test_first_wave_shares_rejection_but_not_session_ids(self):
+        client = self.client(cache_mode="openrouter", max_inflight=128, max_retries=2)
+        sent = []
+
+        async def send(request, **kwargs):
+            body = json.loads(request.content)
+            sent.append((body, request.headers.get("X-Session-Id")))
+            await asyncio.sleep(0)
+            if "session_id" in body:
+                return httpx.Response(422, json={"detail": [
+                    {"loc": ["body", "session_id"], "type": "extra_forbidden", "input": body}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        client._client.send = send
+        fields = prompt_cache.hint_fields("openrouter", GENERIC, "anthropic/test")
+        batch = [{"messages": [], "stream": True, **prompt_cache.new_conversation(fields)} for _ in range(128)]
+        await asyncio.gather(*(client.chat_completion(req) for req in batch))
+        self.assertEqual(client.stats["disabled_cache_fields"], ["session_id"])
+        self.assertEqual(len(sent), 129)
+        self.assertEqual(client.stats["retries"], 1)
+        self.assertCountEqual([sid for _, sid in sent[1:]], [r["session_id"] for r in batch])
+        self.assertTrue(all("cache_control" in body for body, _ in sent))
+
+    async def test_slow_first_response_does_not_serialize_a_cold_cohort(self):
+        client = self.client(max_inflight=16)
+        barrier = asyncio.Barrier(16)
+
+        async def post(*args, **kwargs):
+            await barrier.wait()
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        client._client.post = post
+        with patch("swarmorg.client._HINT_GRACE_SECONDS", 0.01):
+            async with asyncio.timeout(2):
+                await asyncio.gather(*(client.chat_completion({"prompt_cache_key": str(i)}) for i in range(16)))
+        self.assertEqual(client.stats["requests"], 16)
+        self.assertEqual(client.pacing.stats["peak_inflight"], 16)
 
     async def test_openrouter_does_not_accept_replayed_completions(self):
         client = self.client(ROUTER)
