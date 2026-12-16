@@ -267,6 +267,74 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits, [1.25, 18.75])
         self.assertEqual((client.stats["rate_limits"], client.stats["retries"]), (1, 2))
 
+    async def test_retry_reset_deadlines_and_explicit_retry_after_precedence(self):
+        cases = [
+            ({"x-ratelimit-reset-requests": "12s", "x-ratelimit-remaining-requests": "0",
+              "x-ratelimit-reset-tokens": "1m", "x-ratelimit-remaining-tokens": "9000"}, 12),
+            ({"x-ratelimit-reset": "1700000005000"}, 5),
+            ({"x-ratelimit-reset": "1700000002"}, 2),
+            ({"ratelimit-reset": "500ms"}, 0.5),
+            ({"x-ratelimit-reset-tokens": "2m", "retry-after-ms": "50"}, 0.05),
+            ({"x-ratelimit-reset": "Infinity"}, 3),
+        ]
+        for headers, expected in cases:
+            client = self.client(httpx.Response(429, headers=headers), max_retries=1)
+            with self.subTest(headers=headers), patch("swarmorg.client.time") as clock, \
+                    patch("swarmorg.client.random.uniform", return_value=0):
+                clock.time.return_value = 1700000000
+                clock.monotonic.return_value = 10
+                with self.assertRaises(RequestRejected) as err:
+                    await client.chat_completion({})
+                self.assertAlmostEqual(err.exception.retry_after, expected)
+                self.assertAlmostEqual(client.pacing.delay(1), expected)
+
+    async def test_success_with_exhausted_global_rpm_defers_other_model(self):
+        gateway = RequestWindow(max_inflight=4)
+        budget = RunBudget(gateway=gateway)
+        last = answer({"total_tokens": 5})
+        last.headers.update({"x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "3s",
+                             "x-ratelimit-scope": "global"})
+        a, b = self.client(last, budget=budget), self.client(answer({"total_tokens": 5}), budget=budget)
+        waits = []
+        with patch("swarmorg.client.time") as clock, patch("swarmorg.client.random.uniform", return_value=0):
+            clock.monotonic.return_value = 100
+
+            async def advance(delay):
+                waits.append(delay)
+                clock.monotonic.return_value += delay
+
+            budget._wait = advance
+            await a.chat_completion({})
+            await b.chat_completion({})
+        self.assertEqual(waits, [3])
+        self.assertEqual(gateway.stats["backoffs"], 0)
+        self.assertEqual(a.pacing.cooldown, 0)
+
+    async def test_explicit_stream_options_rejection_uses_metered_json_under_cap(self):
+        client = self.client(budget=RunBudget(max_tokens=1000), max_retries=2)
+        rejection = {"detail": [{"type": "extra_forbidden", "loc": ["body", "stream_options"],
+                                  "input": {"prompt_cache_key": "echo", "reasoning": {}}}]}
+        replies = iter([
+            httpx.Response(422, json=rejection), answer({"total_tokens": 15}), answer({}),
+        ])
+        bodies = []
+
+        async def send(request, **kwargs):
+            bodies.append(json.loads(request.content))
+            return next(replies)
+
+        client._client.send = send
+        req = {"stream": True, "stream_options": {"include_usage": True}, "prompt_cache_key": "fixture"}
+        await client.chat_completion(req)
+        with self.assertRaisesRegex(FatalProviderError, "max-run-tokens"):
+            await client.chat_completion(req)
+        fallback = {"stream": False, "prompt_cache_key": "fixture"}
+        self.assertEqual(bodies, [req, fallback, fallback])
+        self.assertTrue(client.stats["json_fallback"])
+        self.assertEqual(client.stats["missing_usage_causes"], {"response": 1})
+        self.assertEqual(client.budget.tokens, 15)
+        self.assertEqual(client.stats["retries"], 1)
+
     async def test_upstream_stream_interrupted_in_http_200_retries(self):
         client = self.client(
             httpx.Response(200, json={"error": {"code": "upstream_stream_interrupted", "message": "Upstream closed"}}),
@@ -322,11 +390,12 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             client._client.post.assert_awaited_once()
 
     async def test_quota_denial_inside_rate_limit_does_not_retry(self):
-        client = self.client(httpx.Response(429, json={"error": {"code": "insufficient_quota"}}))
-        with self.assertRaises(FatalProviderError):
-            await client.chat_completion({})
-        self.assertTrue(client.budget.stopped)
-        client._client.post.assert_awaited_once()
+        for body in ({"error": {"code": "insufficient_quota"}}, {"code": "insufficient_quota"}):
+            client = self.client(httpx.Response(429, json=body))
+            with self.assertRaises(FatalProviderError):
+                await client.chat_completion({})
+            self.assertTrue(client.budget.stopped)
+            client._client.post.assert_awaited_once()
 
     async def test_503_capacity_sets_shared_cooldown_and_rpm_limit_paces(self):
         client = self.client(

@@ -76,7 +76,8 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
             {"choices": [{"delta": {"tool_calls": [{"id": "id1", "index": 0, "function": {"name": "bash"}}]}}]},
             {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]},
                           "finish_reason": "tool_calls"}]},
-            {"choices": [], "usage": {"prompt_tokens": 100, "prompt_tokens_details": {"cache_write_tokens": 5},
+            {"choices": [], "usage": {"prompt_tokens": 100,
+                                      "prompt_tokens_details": {"cached_tokens": None, "cache_write_tokens": 5},
                                       "completion_tokens": 10, "cost": 0.012}},
         ]
         sse = ": ping\n\n" + "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
@@ -87,6 +88,7 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["_timing"], {"http_ms": 1500, "turn_ms": 2500, "ttft_ms": 250,
                                              "attempts": 1, "cache_hints": ["session_id"]})
         self.assertNotIn("_timing", result["choices"][0]["message"])
-        self.assertEqual((client.stats["tokens"], client.stats["cache_write_tokens"]), (110, 5))
+        self.assertEqual((client.stats["tokens"], client.stats["cached_tokens"], client.stats["cache_write_tokens"]),
+                         (110, 80, 5))
         self.assertEqual(performance(client.stats)["cache_read_fraction"], 0.8)
         self.assertEqual(performance(client.stats)["mean_ttft_ms"], 250)

@@ -303,6 +303,31 @@ def _retry_after(headers: httpx.Headers) -> float | None:
     return milliseconds / 1000 if milliseconds is not None else None
 
 
+def _reset_delay(headers: httpx.Headers, *, limited: bool = False) -> float | None:
+    """Prefer exhausted windows; an unrelated token reset must not block a request reset."""
+    exhausted, unspecified = [], []
+    for suffix in ("-requests", "-tokens", ""):
+        value = headers.get("x-ratelimit-reset" + suffix)
+        if not suffix and not value:
+            value = headers.get("ratelimit-reset")
+        delay = _parse_reset(value)
+        if delay is None:
+            continue
+        # Some gateways return Unix seconds or milliseconds instead of a duration.
+        if delay >= 1e9:
+            delay = (delay / 1000 if delay >= 1e12 else delay) - time.time()
+            if delay < 0:
+                continue
+        remaining = headers.get("x-ratelimit-remaining" + suffix)
+        if not suffix and remaining is None:
+            remaining = headers.get("ratelimit-remaining")
+        if _nonnegative(remaining) == 0:
+            exhausted.append(delay)
+        elif limited and remaining is None:
+            unspecified.append(delay)
+    return max(exhausted or unspecified, default=None)
+
+
 def _error_tags(error: Any) -> set[str]:
     if not isinstance(error, dict):
         return set()
@@ -390,7 +415,7 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         if isinstance(chunk.get("usage"), dict):
             for key, value in chunk["usage"].items():
                 if isinstance(value, dict) and isinstance(usage.get(key), dict):
-                    usage[key].update(value)
+                    usage[key].update((k, v) for k, v in value.items() if v is not None)
                 elif value is not None:
                     usage[key] = value
         if chunk.get("error") is not None:
@@ -557,11 +582,8 @@ class ChatClient:
         self.request_timeout = _nonnegative(request_timeout)
         if not self.request_timeout:
             raise ValueError("Request timeout must be finite and positive")
-        self._drop_reasoning = False
-        self._drop_effort = False
         self._use_mct = False
-        self._drop_stream_options = False
-        self._drop_cache_fields: set[str] = set()
+        self._unsupported: set[str] = set()
         router = prompt_cache.is_openrouter(api_base)
         self._routing = "openrouter" if router and cache_mode == "auto" else cache_mode
         self._hint_ready = asyncio.Event()
@@ -570,6 +592,7 @@ class ChatClient:
             self._hint_ready.set()
         self.stats = {"requests": 0, "cancelled_requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
                       "disabled_cache_fields": [], "usage_records": 0, "missing_usage_responses": 0,
+                      "missing_usage_causes": {}, "json_fallback": False,
                       "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
         if cache_mode == "openrouter" or router:
@@ -584,35 +607,31 @@ class ChatClient:
 
     def _adapt(self, req: dict[str, Any]) -> dict[str, Any]:
         body = dict(req)
-        if self._drop_reasoning:
-            body.pop("reasoning", None)
-        if self._drop_effort:
-            body.pop("reasoning_effort", None)
         if self._use_mct and "max_tokens" in body:
             body["max_completion_tokens"] = body.pop("max_tokens")
-        if self._drop_stream_options:
-            body.pop("stream_options", None)
-        for field in self._drop_cache_fields:
+        if self.stats["json_fallback"] and body.get("stream"):
+            body["stream"] = False
+        for field in self._unsupported:
             body.pop(field, None)
         return body
 
-    def _learn_400(self, low: str, sent: dict) -> bool:
-        # Match the rejected payload, even if a peer has already applied this fix.
-        changed = False
-        unsupported = any(w in low for w in ("unknown", "unrecognized", "extra", "unsupported", "not supported", "not allowed"))
-        if unsupported and "reasoning_effort" in sent and "reasoning_effort" in low:
-            self._drop_effort = True
-            changed = True
-        if unsupported and "reasoning" in sent and re.search(r"\breasoning\b", low):
-            self._drop_reasoning = True
-            changed = True
+    def _learn_rejection(self, low: str, sent: dict, error) -> bool:
+        # Match this rejected payload even if a peer already learned the fix.
+        fields = (*prompt_cache.FIELDS, "reasoning_effort", "reasoning", "stream_options")
+        rejected = prompt_cache.rejected_fields(low, sent, error, fields)
+        if rejected:
+            self._unsupported.update(rejected)
+            self.stats["disabled_cache_fields"] = sorted(self._unsupported.intersection(prompt_cache.FIELDS))
+            if "stream_options" in rejected and (self.budget.max_tokens or self.budget.max_cost_usd):
+                # A validation failure is safe to adapt. Never replay a successful
+                # but unmetered stream under a spend cap.
+                self.stats["json_fallback"] = True
+            if not any(k in sent and k not in self._unsupported for k in prompt_cache.FIELDS):
+                self._hint_ready.set()
         if "max_tokens" in sent and "max_completion_tokens" in low and "max_tokens" in low:
             self._use_mct = True
-            changed = True
-        if "stream_options" in sent and "stream_options" in low:
-            self._drop_stream_options = True
-            changed = True
-        return changed
+            return True
+        return bool(rejected)
 
     def _check_headers(self, headers: httpx.Headers):
         if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
@@ -651,33 +670,40 @@ class ChatClient:
             # We cannot infer whether the gateway received or billed it.
             self.stats["cancelled_requests"] += 1
             raise
-        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected):
+        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected) as exc:
             if saw_200:
                 # As with unreadable JSON, do not retry unknown spend under a hard cap.
-                self._record({}, est)
+                self._record({}, est, cause=type(exc).__name__)
             raise
         finally:
             self.gateway.finish(est)
             self.pacing.finish(est)
 
-    def _record(self, usage: dict, est: int):
+    def _record(self, usage: dict, est: int, *, cause: str = "response"):
         counts = usage_counts(usage)
         self.stats["usage_records"] += 1
         for key, value in counts.items():
             self.stats[key] += value
         if not counts["tokens"]:
             self.stats["missing_usage_responses"] += 1
+            causes = self.stats["missing_usage_causes"]
+            causes[cause] = causes.get(cause, 0) + 1
         # Missing usage still consumes pacing capacity, never reported usage.
         self.pacing.record(counts["tokens"] or est)
         self.gateway.record(counts["tokens"] or est)
         self.budget.record(usage, counts)
 
     def _note_headers(self, headers: httpx.Headers):
+        window = self.gateway if headers.get("x-ratelimit-scope", "").strip().lower() == "global" else self.pacing
+        reset = _reset_delay(headers)
+        if reset is not None:
+            window.cooldown = max(window.cooldown, time.monotonic() + reset)
+            return
         rem = _nonnegative(headers.get("x-ratelimit-remaining-tokens"))
         lim = _nonnegative(headers.get("x-ratelimit-limit-tokens"))
-        if lim and rem is not None and rem < max(lim * 0.2, self.pacing.inflight_estimate * 1.2):
+        if lim and rem is not None and rem <= window.inflight_estimate:
             reset = _parse_reset(headers.get("x-ratelimit-reset-tokens")) or 2.0
-            self.pacing.cooldown = max(self.pacing.cooldown, time.monotonic() + min(4.0, max(0.4, reset * 0.15)))
+            window.cooldown = max(window.cooldown, time.monotonic() + min(4.0, max(0.4, reset * 0.15)))
 
     async def chat_completion(self, request_body: dict[str, Any]) -> dict[str, Any]:
         self.budget.check()
@@ -733,19 +759,20 @@ class ChatClient:
                             continue
                         routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()
+                        # Even on JSON fallback, observe the response status before
+                        # reading the body so a broken HTTP 200 stays accountable.
                         status, headers, data, raw_resp = await self._post(
-                            url, raw, est, attempt, stream=bool(adapted.get("stream")), routing=routing)
+                            url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing)
                         http_end = perf_counter()
                     break
-                self._note_headers(headers)
                 retry_after = _retry_after(headers)
                 streamed = data is not None
                 if data is None:
                     try:
                         data = json.loads(raw_resp)
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                         if status == 200:
-                            self._record({}, est)
+                            self._record({}, est, cause=type(exc).__name__)
                             raise
                         data = None
                 usage = data.get("usage") if isinstance(data, dict) else None
@@ -753,11 +780,13 @@ class ChatClient:
                 choices = data.get("choices") if isinstance(data, dict) else None
                 choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
                 error = error or choice.get("error")
+                if status != 200 and not error and isinstance(data, dict):
+                    error = data
                 last_error = error
                 interrupted = bool(error and _error_tags(error) & STREAM_INTERRUPTED)
                 # Partial output can be billable even when a gateway ends the stream with an error.
                 if usage or (status == 200 and (not error or interrupted or (streamed and data.get("_partial_output")))):
-                    self._record(usage or {}, est)
+                    self._record(usage or {}, est, cause="upstream_error" if error else "response")
                 if streamed and data.get("_model_conflict"):
                     raise ModelIdentityError("Gateway returned conflicting model IDs in one stream")
                 if status == 200:
@@ -783,6 +812,7 @@ class ChatClient:
                             ):
                                 raise _IncompleteStream("Incomplete streamed tool call")
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
+                            self._note_headers(headers)
                             await self.pacing.success(generation)
                             await self.gateway.success(shared_generation)
                             first = data.pop("_first_output_at", None) if streamed else None
@@ -819,22 +849,15 @@ class ChatClient:
             if "context length" in low or "maximum context" in low or "context_length_exceeded" in low:
                 raise ContextLengthError(detail[:300])
             if status in (400, 422) or (status == 200 and last_error):
-                if rejected := prompt_cache.rejected_fields(low, adapted, last_error or data):
-                    # Adapt per model, including already queued callers. Never
-                    # mutate the actor's history or reset the HTTP retry budget.
-                    self._drop_cache_fields.update(rejected)
-                    self.stats["disabled_cache_fields"] = sorted(self._drop_cache_fields)
-                    if not any(k in request_body and k not in self._drop_cache_fields for k in prompt_cache.FIELDS):
-                        self._hint_ready.set()
-                    if attempt < self.max_retries:
-                        continue
-            if status == 400 and self._learn_400(low, adapted) and attempt < self.max_retries:
-                continue
+                if self._learn_rejection(low, adapted, last_error) and attempt < self.max_retries:
+                    continue
             if status is not None and status not in RETRYABLE:
                 if _is_content_filter(low, last_error):
                     raise ContentFilterError(detail[:300])
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
             shared_cooldown = status in (429, 503, 529)
+            if shared_cooldown and retry_after is None:
+                retry_after = _reset_delay(headers, limited=True)
             if retry_after is not None:
                 delay = retry_after
             elif shared_cooldown:
@@ -842,11 +865,11 @@ class ChatClient:
                 delay = min(60.0, 3.0 * 2.0 ** (attempt - 1))
             else:
                 delay = min(45.0, 1.5 * 1.8 ** (attempt - 1))
-            delay += random.uniform(0, 0.5)
+            delay += random.uniform(0, min(0.5, max(0.01, delay * 0.1)))
             if status == 429:
                 self.stats["rate_limits"] += 1
             if shared_cooldown:
-                if headers.get("x-ratelimit-scope", "").lower() == "global":
+                if headers.get("x-ratelimit-scope", "").strip().lower() == "global":
                     self.gateway.overload(shared_generation, delay)
                 else:
                     self.pacing.overload(generation, delay)

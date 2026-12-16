@@ -52,13 +52,13 @@ def routing_headers(mode: str, original: dict, sent: dict) -> dict[str, str]:
     return {}
 
 
-def rejected_fields(detail: str, sent: dict, error=None) -> set[str]:
+def rejected_fields(detail: str, sent: dict, error=None, fields=FIELDS) -> set[str]:
     """Trust a validation error's location, not keys in its echoed request body."""
     location = None
     if isinstance(error, dict):
         error = error.get("detail", error)
     if isinstance(error, list):
-        return set().union(*(rejected_fields("", sent, item) for item in error))
+        return set().union(*(rejected_fields("", sent, item, fields) for item in error))
     if isinstance(error, dict):
         location = error.get("param") or error.get("loc")
         detail = " ".join(str(error.get(k, "")) for k in ("code", "type", "message", "msg"))
@@ -67,12 +67,12 @@ def rejected_fields(detail: str, sent: dict, error=None) -> set[str]:
     detail = detail.lower()
     if not any(s in detail for s in (
         "unknown", "unrecognized", "unexpected", "unsupported", "not supported",
-        "not allowed", "not permitted", "extra_forbidden", "additional properties",
+        "not allowed", "not permitted", "extra_forbidden", "extra inputs", "additional properties",
     )):
         return set()
     if location:
         if isinstance(location, list):
             location = next((part for part in location if part != "body"), "")
-        return {name for name in FIELDS if name in sent and name == location}
+        return {name for name in fields if name in sent and name == str(location).split(".")[0]}
     reason = re.split(r"\b(?:input|payload|request body|received)\s*[:=]", detail, maxsplit=1)[0]
-    return {name for name in FIELDS if name in sent and re.search(rf"\b{name}\b", reason)}
+    return {name for name in fields if name in sent and re.search(rf"\b{name}\b", reason)}
