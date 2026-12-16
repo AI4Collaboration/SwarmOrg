@@ -2,38 +2,45 @@
 
 SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
 
-> **Pilot first.** Follow [Steps 1–4](#instructions-for-the-executing-agent): preview the model lineup, get confirmation, run the pilot, report and **stop**. The 720-rollout study requires separate approval, even on a previously verified gateway.
+> **Pilot first.** Follow [Steps 1–4](#instructions-for-the-executing-agent): preview the [model lineup](#model-lineup), get confirmation, run the pilot, report and **stop**. The 792-rollout study requires separate approval, even on a previously verified gateway.
+
+## Model lineup
+
+The pilot and the formal study use the same **11 models from 6 families** in [config.json](config.json). Each row is a separate model, with 6 pilot rollouts and 72 formal rollouts.
+
+| Family | Model | CLI alias | Exact catalog ID |
+| --- | --- | --- | --- |
+| Anthropic | Claude Haiku 5.5 | `haiku` | `anthropic/claude-haiku-5.5` |
+| Anthropic | Claude Opus 5.5 | `opus` | `anthropic/claude-opus-5.5` |
+| Google | Gemini 4 Hydrogen | `hydrogen` | `google/gemini-4-hydrogen` |
+| Google | Gemini 4 Neon | `neon` | `google/gemini-4-neon` |
+| DeepSeek | **DeepSeek V4.1 Flash 1017** | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` |
+| DeepSeek | **DeepSeek V4 Flash** | `ds-v4-flash` | `deepseek/deepseek-v4-flash` |
+| Z.ai | GLM 5.3 Flash | `glm-5.3-flash` | `z-ai/glm-5.3-flash` |
+| Z.ai | GLM 5.3 | `glm-5.3` | `z-ai/glm-5.3` |
+| Moonshot | Kimi K3.1 Pro | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` |
+| NVIDIA | Nemotron 3 Ultra 550B A55B | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| NVIDIA | Nemotron 3.5 Lightning | `lightning` | `nvidia/nemotron-3.5-lightning` |
+
+**Check both DeepSeek rows.** V4.1 Flash is pinned to **1017**, not 1214 or a rolling alias. The [OpenRouter catalog](https://openrouter.ai/api/v1/models) labels the unsuffixed V4 Flash ID **0423**. Confirm the backing versions before collection. Do not substitute 0731, use `latest`, or map the rows to the same deployment.
 
 ## Experiment
 
-[config.json](config.json) defines one `focused` matrix: **10 models from 6 families, 3 independent repetitions, 720 rollouts**. Each model runs 24 task–size combinations three times. Repetitions are separate runs, not API seed values. The counts below exclude the pilot.
+The `focused` matrix has **3 independent repetitions, 792 rollouts**. Each model runs 24 task–size combinations three times. Repetitions are separate runs, not API seed values. The counts below exclude the pilot.
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
-| 16 | All 10 | 300 |
-| 64 | All 10 | 300 |
-| 128 | `navier-stokes-3d-possible`, `open-collatz`, `open-circle-packing`, `open-erdos-autocorrelation` | 120 |
+| 16 | All 10 tasks | 330 |
+| 64 | All 10 tasks | 330 |
+| 128 | `navier-stokes-3d-possible`, `open-collatz`, `open-circle-packing`, `open-erdos-autocorrelation` | 132 |
 
-Use the **600 rollouts at N=16 and 64** for the ten-task comparison. The **120 rollouts at N=128** test whether those patterns persist at a third scale on four shared tasks. Report the latter separately: they account for 768,000 of the full 1,968,000 possible agent-turns (39%). Do not compare the four-task average against a ten-task average. For a fixed resource comparison, also compare the same task at a common reported-token checkpoint.
-
-| Family | CLI alias | Model ID |
-| --- | --- | --- |
-| Anthropic | `haiku` | `anthropic/claude-haiku-5.5` |
-| Anthropic | `opus` | `anthropic/claude-opus-5.5` |
-| Google | `hydrogen` | `google/gemini-4-hydrogen` |
-| Google | `neon` | `google/gemini-4-neon` |
-| DeepSeek | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` |
-| Z.ai | `glm-5.3-flash` | `z-ai/glm-5.3-flash` |
-| Z.ai | `glm-5.3` | `z-ai/glm-5.3` |
-| Moonshot | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` |
-| NVIDIA | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
-| NVIDIA | `lightning` | `nvidia/nemotron-3.5-lightning` |
+Use the **660 rollouts at N=16 and 64** for the ten-task comparison. The **132 rollouts at N=128** test whether those patterns persist at a third scale on four shared tasks. Report the latter separately: they account for 844,800 of the full 2,164,800 possible agent-turns (39%). Do not compare the four-task average against a ten-task average. For a fixed resource comparison, also compare the same task at a common reported-token checkpoint.
 
 Agents run concurrently in an isolated, offline Linux container. Each has a private workspace, a shared project directory and messaging tools for broadcasts, direct messages and public topic channels. The [runner](swarmorg/run.py) leaves reasoning effort at the model's native default. Each agent gets up to 50 turns and each request allows up to 65,536 output tokens. A bash command has 30 seconds; the swarm has 3,600 seconds including API queues and backoff. A final answer or three consecutive identical tool turns with unchanged results stops an agent.
 
 ## What counts as progress
 
-Each [task](swarmorg/objectives.py) has one fixed target across models, swarm sizes and repetitions. There are no difficulty levels, score feedback, synchronized rounds or thresholds that stop a search. Proof and construction tasks each account for 360 rollouts.
+Each [task](swarmorg/objectives.py) has one fixed target across models, swarm sizes and repetitions. There are no difficulty levels, score feedback, synchronized rounds or thresholds that stop a search. Proof and construction tasks each account for 396 rollouts.
 
 | Task ID | Objective | Evidence |
 | --- | --- | --- |
@@ -50,17 +57,17 @@ Each [task](swarmorg/objectives.py) has one fixed target across models, swarm si
 
 The task file specifies the JSON format. At bash completion the runner snapshots changes to each participant's private `/workspace/candidate.json` (128 KiB maximum) into the host's `progress.jsonl`. Only these snapshots count. Intermediate writes within one command, private drafts elsewhere and unsubmitted project files are not scored. The actor is the submitter, not necessarily the sole author. The [construction checks](swarmorg/scoring.py) use exact decimal input and rational comparisons, including squared distances. A proof submission is **pending**, not a result, until independently accepted. A stronger bound on a stated subproblem is not a percentage of a conjecture solved or a claim of novelty.
 
-See the [circle-packing stress rollouts](rollouts/luna-circle-packing-e0dde4e/) for results and independently checkable disk coordinates at N=16, 64 and 128. These three runs are separate from the 720-rollout experiment.
+See the [circle-packing stress rollouts](rollouts/luna-circle-packing-e0dde4e/) for results and independently checkable disk coordinates at N=16, 64 and 128. These three runs are separate from the pilot and formal study.
 
 ## Instructions for the executing agent
 
-**Default assignment: pilot only.** After the study owner confirms the [model lineup](#experiment), run all 10 models at N=16 with up to 50 turns per participant. The pilot checks whether the turn cap interrupts coordination.
+**Default assignment: pilot only.** After the study owner confirms the [model lineup](#model-lineup), run all 11 models at N=16 with up to 50 turns per participant. The pilot checks whether the turn cap interrupts coordination.
 
-1. Check the gateway with one circle-packing rollout per model (10 rollouts).
-2. Complete three repetitions of both `open-circle-packing` (construction) and `open-collatz` (proof) per model. That is **60 pilot rollouts total, including the first 10**.
+1. Check the gateway with one circle-packing rollout per model (11 rollouts).
+2. Complete three repetitions of both `open-circle-packing` (construction) and `open-collatz` (proof) per model. That is **66 pilot rollouts total, including the first 11**.
 3. Audit the evidence and send the results privately. Do not start formal collection.
 
-Use a Linux host with Python 3.12, Docker and one OpenAI-compatible gateway. Run from the repository root in `tmux` or `screen`. Without `--execute` the CLI only previews. Use `--execute --allow-paid` only for the authorized scope. The CLI does not enforce the pilot requirement: an unfiltered live command can launch all 720 rollouts.
+Use a Linux host with Python 3.12, Docker and one OpenAI-compatible gateway. Run from the repository root in `tmux` or `screen`. Without `--execute` the CLI only previews. Use `--execute --allow-paid` only for the authorized scope. The CLI does not enforce the pilot requirement: an unfiltered live command can launch all 792 rollouts.
 
 Start the pilot in a fresh `../swarmorg-pilot-50`. Reserve `../swarmorg-v5` for formal collection. **Keep these directories separate.** Filters and `--out` do not change the matrix fingerprint. Sharing a root or copying pilot archives into the formal root would cause pilot cells to be reused.
 
@@ -84,12 +91,12 @@ python3.12 scripts/check-ci
 
 Do not submit any API request unless `scripts/check-ci` exits `0`. Ensure the filesystem holding `--out` (and optional `scratch_dir`) has tens of GB of free space.
 
-### Step 2: Configure the gateway and check all 10 model IDs
+### Step 2: Configure the gateway and check all 11 model IDs
 
-The gateway must support `/chat/completions`, tool calls, SSE streaming, usage reporting and a response `model` ID across all 10 models.
+The gateway must support `/chat/completions`, tool calls, SSE streaming, usage reporting and a response `model` ID across all 11 models.
 
 1. Set `OPENAI_BASE_URL` to the gateway base URL including its version path (for example `https://<gateway>/v1`), and set `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` (or pass `--base-url` and `--key-file`). For `https://openrouter.ai/api/v1`, the runner prefers `OPENROUTER_API_KEY` over the generic environment variables. An explicit `--key-file` still takes precedence.
-2. Check all 10 catalog IDs in the Experiment table against the gateway's served model list (`GET $OPENAI_BASE_URL/models` or provider documentation).
+2. Check all 11 catalog IDs in the [model lineup](#model-lineup) against the gateway's served model list (`GET $OPENAI_BASE_URL/models` or provider documentation). Confirm the selected routes accept the registered 65,536 output-token limit; provider limits can differ even for the same model.
 3. If a deployment name differs, create a JSON file outside the repository (for example `../model-map.json`: `{"neon":"gateway/neon-deployment"}`) and pass `--model-map ../model-map.json` on **every** preview, run and resume command. This changes only the outbound request address. Duplicate keys, conflicting deployments and known model substitutions are rejected.
 
 **Response identity:** For the example above, the gateway must report `google/gemini-4-neon` or `gemini-4-neon`, consistently throughout a rollout. Echoing `gateway/neon-deployment` alone does not qualify. Each successful stream must identify its model in at least one chunk. A missing, different or changing ID stops new requests, leaves the affected attempt incomplete and prevents its offending reply from invoking tools. The check verifies what the gateway reports; confirm the actual backend with its operator before collection.
@@ -118,7 +125,7 @@ The common opening instructions precede each participant's identity. Every actor
 
 </details>
 
-### Step 3: Mandatory pilot, first 10 rollouts
+### Step 3: Mandatory pilot, first 11 rollouts
 
 Preview the exact first batch. Keep the same gateway, `--model-map` if needed, cache mode and image throughout the pilot.
 
@@ -126,16 +133,16 @@ Preview the exact first batch. Keep the same gateway, `--model-map` if needed, c
 python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50
 ```
 
-On a fresh root expect `total_cohorts = pending_cohorts = 10`, `max_agent_turns = 8000`, `max_turns_per_agent = 50` and `cohort_seconds = 3600`. Record `matrix_sha256`.
+On a fresh root expect `total_cohorts = pending_cohorts = 11`, `max_agent_turns = 8800`, `max_turns_per_agent = 50` and `cohort_seconds = 3600`. Record `matrix_sha256`.
 
-**Stop for lineup confirmation before the first live request.** Show the study owner all 10 preview entries as `alias → catalog_id → model_id → expected_response_ids`, including any version suffixes. Do not send credentials or the full gateway configuration. If a model is missing or mapped to a different version, report it; do not substitute another model. Once the owner confirms the lineup and pilot scope, run:
+**Stop for lineup confirmation before the first live request.** Show the study owner all 11 preview entries as `alias → catalog_id → model_id → expected_response_ids`, including any version suffixes. Do not send credentials or the full gateway configuration. If a model is missing or mapped to a different version, report it; do not substitute another model. Once the owner confirms the lineup and pilot scope, run:
 
 ```sh
 python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50 --execute --allow-paid
 ```
 
 **Check before expanding:**
-- Require exit `0`. In `../swarmorg-pilot-50/index.json`, check `completed == total == 10`, empty `stop` and `in_progress`, and `missing_usage_responses == 0` for every model.
+- Require exit `0`. In `../swarmorg-pilot-50/index.json`, check `completed == total == 11`, empty `stop` and `in_progress`, and `missing_usage_responses == 0` for every model.
 - In `../swarmorg-pilot-50/analysis.json`, require one row per model with `complete == true`, `model_identity == "matched"` and `served_models` covering every response. Check the matrix and sandbox image digests.
 
 If any check fails, **stop and report the affected model and reason**. Preserve partial attempts. Missing usage, identity errors and deadlines are not turn-limit stops. Do not disable spend guards, substitute models or raise the cap to work around a failure. After resolving the issue, resume only the affected stage with the same command and root. A changed gateway or mapping needs a fresh pilot root.
@@ -148,13 +155,13 @@ Preview the two tasks in the **same pilot root**. `--repeats 3` selects repetiti
 python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50
 ```
 
-Immediately after Step 3 expect the same `matrix_sha256`, `total_cohorts = 60`, **10 `skipped_archived` and 50 pending** (`max_agent_turns = 40000`). On resume there may be fewer pending. Run the remaining pilot cells:
+Immediately after Step 3 expect the same `matrix_sha256`, `total_cohorts = 66`, **11 `skipped_archived` and 55 pending** (`max_agent_turns = 44000`). On resume there may be fewer pending. Run the remaining pilot cells:
 
 ```sh
 python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50 --execute --allow-paid
 ```
 
-Require exit `0`, `completed == total == 60`, empty `stop` and `in_progress`, and six complete, identity-matched rows per model. Check for missing usage in both `index.json` and the earlier ledgers in `invocations/`. If any check fails, stop and report as in Step 3. Repeat the Step 4 preview and require `pending_cohorts == 0` and 60 `skipped_archived`. Then run the [offline turn audit](#did-the-turn-cap-interrupt-communication):
+Require exit `0`, `completed == total == 66`, empty `stop` and `in_progress`, and six complete, identity-matched rows per model. Check for missing usage in both `index.json` and the earlier ledgers in `invocations/`. If any check fails, stop and report as in Step 3. Repeat the Step 4 preview and require `pending_cohorts == 0` and 66 `skipped_archived`. Then run the [offline turn audit](#did-the-turn-cap-interrupt-communication):
 
 ```sh
 python3.12 -m swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score --at-tokens 1000000 --json-out ../swarmorg-pilot-50/turn-audit.json
@@ -178,7 +185,7 @@ Wait for the study owner to review the pilot and freeze the budget across sizes 
 python3.12 -m swarmorg.run --out ../swarmorg-v5
 ```
 
-On a fresh formal root confirm `protocol` is `"swarmorg-v5"`, `total_cohorts` and `pending_cohorts` are both `720`, and `max_agent_turns` is `1968000` (**1,968,000 agent-turns**, not a token or price estimate). Verify `max_turns_per_agent = 50`, `cohort_seconds = 3600` and the approved model IDs and fingerprint. All 720 rows must be pending.
+On a fresh formal root confirm `protocol` is `"swarmorg-v5"`, `total_cohorts` and `pending_cohorts` are both `792`, and `max_agent_turns` is `2164800` (**2,164,800 agent-turns**, not a token or price estimate). Verify `max_turns_per_agent = 50`, `cohort_seconds = 3600` and the approved model IDs and fingerprint. All 792 rows must be pending.
 
 To stage collection, run the ten-task comparison first and the stress extension separately:
 
@@ -187,7 +194,7 @@ python3.12 -m swarmorg.run --populations 16 64 --out ../swarmorg-v5 --execute --
 python3.12 -m swarmorg.run --populations 128 --out ../swarmorg-v5 --execute --allow-paid
 ```
 
-Alternatively, this single command selects the full 720-rollout matrix, including N=128:
+Alternatively, this single command selects the full 792-rollout matrix, including N=128:
 
 ```sh
 python3.12 -m swarmorg.run --out ../swarmorg-v5 --execute --allow-paid
@@ -213,7 +220,7 @@ No concurrency flags are required. Keep `--model-map ../model-map.json` if used 
    ```sh
    python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --json-out ../swarmorg-v5/matrix-summary.json
    ```
-   Confirm exit code `0`, 600 cohorts after the main stage or 720 after both stages in `matrix-summary.json`, all `complete: true` and `model_identity: "matched"`. Check `served_models`, `sandbox_image_id` and `usage.missing_usage_responses`. You can repeat this command. An older top-level `summary.json` can stay in place; never replace an individual attempt's `summary.json`.
+   Confirm exit code `0`, 660 cohorts after the main stage or 792 after both stages in `matrix-summary.json`, all `complete: true` and `model_identity: "matched"`. Check `served_models`, `sandbox_image_id` and `usage.missing_usage_responses`. You can repeat this command. An older top-level `summary.json` can stay in place; never replace an individual attempt's `summary.json`.
 3. Return the entire `--out` directory (`.tar.gz` archives, `.archive.json` manifests, incomplete attempts, `index.json`, `invocations/`, `analysis.json`, `matrix-summary.json`, and `.swarmorg-scratch.json` if present; plus any unsealed external scratch directories) through the agreed private channel. Do **not** include API keys or credentials. Do not perform proof review unless asked.
 
 ## Concurrency, retries, and completion

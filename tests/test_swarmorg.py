@@ -50,7 +50,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual({m["model_id"] for m in models}, {
             "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5",
             "google/gemini-4-hydrogen", "google/gemini-4-neon",
-            "deepseek/deepseek-v4.1-flash-1017",
+            "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4-flash",
             "z-ai/glm-5.3-flash", "z-ai/glm-5.3",
             "moonshotai/kimi-k3.1-pro",
             "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",
@@ -70,6 +70,17 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(len(rows), len(expected))
         self.assertGreaterEqual(compute_container_memory_mb(cfg, 16), cfg["sandbox"]["command_memory_limit_mb"])
+
+    def test_deepseek_flash_generations_are_distinct_and_not_interchangeable(self):
+        cfg = load_config()
+        expected = {"ds-v4.1-flash": "deepseek/deepseek-v4.1-flash-1017",
+                    "ds-v4-flash": "deepseek/deepseek-v4-flash"}
+        selected = select_models(cfg, list(expected))
+        self.assertEqual({m["alias"]: m["catalog_id"] for m in selected}, expected)
+        self.assertEqual(select_models(cfg, list(expected.values())), selected)
+        for version in ("deepseek/deepseek-v4-flash", "deepseek/deepseek-v4.1-flash-1214"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                select_models({**cfg, "model_map": {"ds-v4.1-flash": version}})
 
     def test_message_bus_channels_aliases_and_pagination(self):
         actors = [f"Research{i:02d}" for i in range(1, 17)]

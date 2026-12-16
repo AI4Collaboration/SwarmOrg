@@ -1,6 +1,6 @@
 # Luna circle-packing stress rollouts
 
-We ran `open-circle-packing` once at each size to check concurrency and completion with [SwarmOrg at e0dde4e](https://github.com/AI4Collaboration/SwarmOrg/tree/e0dde4e57100756079191f337693fcd8912fd1da). The gateway reported `openai/gpt-6-luna` for all 2,996 responses. These engineering checks are separate from the 720-rollout study.
+We ran `open-circle-packing` once at each size to check concurrency and completion with [SwarmOrg at e0dde4e](https://github.com/AI4Collaboration/SwarmOrg/tree/e0dde4e57100756079191f337693fcd8912fd1da). The gateway reported `openai/gpt-6-luna` for all 2,996 responses. These engineering checks are separate from the [pilot and formal study](../../README.md#experiment).
 
 | Agents | Elapsed | Responses | Valid submissions | Best sum of 40 radii |
 | ---: | ---: | ---: | ---: | ---: |

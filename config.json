@@ -18,6 +18,7 @@
     "hydrogen":      { "model_id": "google/gemini-4-hydrogen" },
     "neon":          { "model_id": "google/gemini-4-neon" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
+    "ds-v4-flash":   { "model_id": "deepseek/deepseek-v4-flash" },
     "glm-5.3-flash": { "model_id": "z-ai/glm-5.3-flash" },
     "glm-5.3":       { "model_id": "z-ai/glm-5.3" },
     "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" },

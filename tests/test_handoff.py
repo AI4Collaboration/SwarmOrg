@@ -21,8 +21,14 @@ class HandoffTests(unittest.TestCase):
         text = (ROOT / "README.md").read_text()
         config = json.loads((ROOT / "config.json").read_bytes())
         self.assertEqual(config["models"], load_config()["models"])
-        roster = re.findall(r"^\| [^|]+ \| `([^`]+)` \| `([^`]+)` \|$", text, re.M)
+        lineup = text.split("## Model lineup\n", 1)[1].split("\n## ", 1)[0]
+        labels = re.findall(r"^\| ([^|]+) \| ([^|]+) \| `([^`]+)` \| `([^`]+)` \|$", lineup, re.M)
+        roster = [(alias, mid) for _, _, alias, mid in labels]
         self.assertEqual(roster, [(name, model["model_id"]) for name, model in config["models"].items()])
+        self.assertEqual({name.strip("*"): mid for family, name, _, mid in labels if family == "DeepSeek"},
+                         {"DeepSeek V4.1 Flash 1017": "deepseek/deepseek-v4.1-flash-1017",
+                          "DeepSeek V4 Flash": "deepseek/deepseek-v4-flash"})
+        self.assertIn(f"{len(roster)} models from {len({row[0] for row in labels})} families", lineup)
         self.assertIn("--json-out ../swarmorg-v5/matrix-summary.json", text)
         self.assertNotIn("--json-out ../swarmorg-v5/summary.json", text)
         pilot, formal = text.split("### Step 5:", 1)
@@ -41,6 +47,8 @@ class HandoffTests(unittest.TestCase):
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
         pilot_tasks = {"open-circle-packing", "open-collatz"}
         pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
+        self.assertIn(f"{pilot_total} pilot rollouts total, including the first {len(roster)}", pilot)
+        self.assertIn(f"completed == total == {pilot_total}", pilot)
         expected = [
             (len(roster), False),  # Gateway check
             (pilot_total, False),  # Pilot including the gateway check
@@ -104,6 +112,8 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(full, launch)
             self.assertTrue(smoke < calibration < main)
             self.assertIn(f"{len(smoke)} `skipped_archived` and {len(calibration - smoke)} pending", pilot)
+            for stage in (smoke, calibration - smoke):
+                self.assertIn(f"max_agent_turns = {len(stage) * 16 * config['max_turns_per_agent']}", pilot)
             self.assertTrue(main.isdisjoint(stress))
             self.assertEqual(main | stress, full)
             self.assertEqual(list(Path(folder).iterdir()), [work])

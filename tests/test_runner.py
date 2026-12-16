@@ -174,18 +174,18 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 720))
-        self.assertEqual(plan["max_agent_turns"], 1_968_000)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 792))
+        self.assertEqual(plan["max_agent_turns"], 2_164_800)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
-        self.assertEqual(plan["pending_cohorts"], 720)
+        self.assertEqual(plan["pending_cohorts"], 792)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 720)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 300, 64: 300, 128: 120})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 240, 2: 240, 3: 240})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 792)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 330, 64: 330, 128: 132})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 264, 2: 264, 3: 264})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 72 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"independent_review": 360, "construction": 360})
+                         {"independent_review": 396, "construction": 396})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
@@ -421,7 +421,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 10)
+        self.assertEqual(len(models), 11)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
