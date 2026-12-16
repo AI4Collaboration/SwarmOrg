@@ -224,8 +224,9 @@ No concurrency flags are required. Keep `--model-map ../model-map.json` if used 
 
 HTTP limits are separate and can be smaller than a swarm:
 
-- Every attempt uses both per-model and shared gateway rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap.
-- The gateway doubles its window after each clean startup window until it reaches the ceiling. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves that limit once. After congestion, successful windows restore it by a quarter and immediately wake queued callers. Waiting through a cooldown consumes no HTTP slot.
+- Every HTTP attempt uses both model and gateway windows. Slot waiters enter in FIFO order. Token pacing uses estimated in-flight demand and reported usage, not a hard token cap. When a reservation is released, waiters recheck immediately. Known exhausted RPM/TPM windows also defer new sandboxes.
+- The gateway doubles its startup window only after filling it and receiving a window of successful responses. Low-volume traffic alone cannot raise the ceiling for the next swarm. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves that limit once. Recovery grows by a quarter per clean window. Waiting through a cooldown consumes no HTTP slot.
+- Inspect `gateway_concurrency` and each model's `usage[alias].concurrency` in `index.json`. `inflight` counts actual HTTP attempts, `queued` and `peak_queued` count slot waiters, and `reservation_waits` counts waits for estimated tokens, not rejected requests. A shared budget stop wakes queued callers without sending them.
 
 **Retries.** Both levels are automatic, bounded and included in the same invocation's usage ledger. Either can incur additional charges.
 

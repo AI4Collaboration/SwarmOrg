@@ -63,28 +63,70 @@ class RequestWindow:
         self.ceiling = max_inflight
         self.limit = min(max_inflight, initial_inflight or max_inflight)
         self.rpm_limit, self.tpm_limit = rpm_limit, tpm_limit
-        self._available = asyncio.Condition()
+        self._queued: deque[asyncio.Future[int | None]] = deque()
+        self._reservation_changed: asyncio.Event | None = None
+        self._stopped = ""
         self._leased = self._sending = 0
         self._requests: deque[float] = deque()
         self._usage: deque[tuple[float, int]] = deque()
         self.window_tokens = self.inflight_estimate = 0
         self.cooldown = 0.0
         self.generation = self._successes = 0
-        self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0}
+        self._saturated = False
+        self._recover_to = self.limit
+        self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0,
+                      "queued": 0, "peak_queued": 0, "reservation_waits": 0}
 
     async def __aenter__(self):
-        async with self._available:
-            await self._available.wait_for(lambda: self._leased < self.limit)
+        if self._stopped:
+            raise FatalProviderError(self._stopped)
+        if self._leased < self.limit:
             self._leased += 1
             return self.generation
+        # All mutations run on one loop. Reserve a released slot *before*
+        # waking its waiter so a fast actor cannot jump the queue next turn.
+        ready = asyncio.get_running_loop().create_future()
+        self._queued.append(ready)
+        self.stats["queued"] += 1
+        self.stats["peak_queued"] = max(self.stats["queued"], self.stats["peak_queued"])
+        try:
+            generation = await ready
+        except asyncio.CancelledError:
+            if not ready.cancelled() and ready.result() is not None:
+                self._release()  # Cancelled after grant but before resuming.
+            raise
+        finally:
+            self.stats["queued"] -= 1
+        if generation is None:
+            raise FatalProviderError(self._stopped)
+        return generation
+
+    def _grant_slots(self):
+        while self._queued and self._leased < self.limit:
+            waiter = self._queued.popleft()
+            if not waiter.done():
+                self._leased += 1
+                waiter.set_result(self.generation)
+
+    def _release(self):
+        self._leased -= 1
+        self._grant_slots()
 
     async def __aexit__(self, *exc):
-        async with self._available:
-            self._leased -= 1
-            self._available.notify(max(0, self.limit - self._leased))
+        self._release()
+
+    def stop(self, reason: str):
+        self._stopped = reason
+        while self._queued:
+            waiter = self._queued.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+        self._wake_reservations()
 
     def start(self, estimate: int):
         self._sending += 1
+        if self._sending == self.limit:
+            self._saturated = True
         self.stats["inflight"] = self._sending
         self.stats["peak_inflight"] = max(self.stats["peak_inflight"], self._sending)
         self.inflight_estimate += estimate
@@ -95,6 +137,29 @@ class RequestWindow:
         self._sending -= 1
         self.stats["inflight"] = self._sending
         self.inflight_estimate -= estimate
+        self._wake_reservations()
+
+    def _wake_reservations(self):
+        if self._reservation_changed is not None:
+            self._reservation_changed.set()
+            self._reservation_changed = None
+
+    def reserved(self, estimate: int) -> bool:
+        return bool(self.tpm_limit and self.inflight_estimate
+                    and self.window_tokens + self.inflight_estimate + estimate > self.tpm_limit)
+
+    async def wait_for_reservation(self):
+        """A projected token charge can shrink on completion, or age out before then."""
+        if self._reservation_changed is None:
+            self._reservation_changed = asyncio.Event()
+        event = self._reservation_changed
+        self.stats["reservation_waits"] += 1
+        expiry = max(0, self._usage[0][0] + 60 - time.monotonic()) if self._usage else None
+        try:
+            async with asyncio.timeout(expiry):
+                await event.wait()
+        except TimeoutError:
+            pass
 
     def record(self, tokens: int):
         if self.tpm_limit:
@@ -102,9 +167,11 @@ class RequestWindow:
             self.window_tokens += tokens
 
     def delay(self, estimate: int) -> float:
+        """Known time until admission, excluding unresolved in-flight estimates."""
         now = time.monotonic()
         if now < self.cooldown:
-            return self.cooldown - now + random.uniform(0, 1.5)
+            remaining = self.cooldown - now
+            return remaining + random.uniform(0, min(1.5, remaining * 0.1))
         if self.rpm_limit:
             while self._requests and now - self._requests[0] >= 60:
                 self._requests.popleft()
@@ -113,10 +180,15 @@ class RequestWindow:
         if self.tpm_limit:
             while self._usage and now - self._usage[0][0] >= 60:
                 self.window_tokens -= self._usage.popleft()[1]
-            if self._usage and self.window_tokens + estimate > self.tpm_limit:
-                return 60 - (now - self._usage[0][0])
-            if self.inflight_estimate and self.window_tokens + self.inflight_estimate + estimate > self.tpm_limit:
-                return 1.0
+            excess = self.window_tokens + estimate - self.tpm_limit
+            if self._usage and excess > 0:
+                # Wait once for enough recorded usage to age out, not once per
+                # completion. A single oversized estimate can run alone.
+                for stamp, tokens in self._usage:
+                    excess -= tokens
+                    if excess <= 0:
+                        break
+                return 60 - (now - stamp)
         return 0.0
 
     def overload(self, generation: int, delay: float):
@@ -125,11 +197,16 @@ class RequestWindow:
             return  # many peers can fail in the same wave; halve only once
         self.generation += 1
         self._successes = 0
+        self._saturated = False
+        self._recover_to = max(self._recover_to, self.limit)
         self.limit = max(1, self.limit // 2)
         self.stats.update(current_limit=self.limit, backoffs=self.generation)
 
     async def success(self, generation: int):
-        if generation != self.generation or self.limit == self.ceiling:
+        # Recovery can restore the previous limit. Growth beyond it requires
+        # real simultaneous sends, not a long series of low-volume turns.
+        target = self.ceiling if self._saturated else self._recover_to
+        if generation != self.generation or self.limit >= target or self._stopped:
             return
         self._successes += 1
         if self._successes >= self.limit:
@@ -137,10 +214,10 @@ class RequestWindow:
             # more gradually to avoid repeatedly saturating a smaller gateway.
             self._successes = 0
             growth = self.limit if not self.generation else (self.limit + 3) // 4
-            self.limit = min(self.ceiling, self.limit + growth)
+            self.limit = min(target, self.limit + growth)
+            self._saturated = False
             self.stats["current_limit"] = self.limit
-            async with self._available:
-                self._available.notify(max(0, self.limit - self._leased))
+            self._grant_slots()
 
 
 @dataclass
@@ -160,10 +237,16 @@ class RunBudget:
             raise ValueError("Run limits must be finite and non-negative")
         self.max_tokens, self.max_cost_usd = tokens, cost
         self._halted = asyncio.Event()
+        self._windows: set[RequestWindow] = set()
+
+    def register(self, *windows: RequestWindow):
+        self._windows.update(windows)
 
     def stop(self, reason: str):
         self.stopped = self.stopped or reason
         self._halted.set()
+        for window in self._windows:
+            window.stop(self.stopped)
 
     def check(self):
         if self.stopped:
@@ -470,6 +553,7 @@ class ChatClient:
         self.max_retries = max_retries
         self.budget = budget or RunBudget(max_cost_usd=max_run_cost_usd)
         self.gateway = self.budget.gateway or RequestWindow(max_inflight=max_inflight)
+        self.budget.register(self.pacing, self.gateway)
         self.request_timeout = _nonnegative(request_timeout)
         if not self.request_timeout:
             raise ValueError("Request timeout must be finite and positive")
@@ -632,13 +716,20 @@ class ChatClient:
                     if delay:
                         await self.budget._wait(delay)
                         continue
+                    if self.pacing.reserved(est):
+                        await self.pacing.wait_for_reservation()
+                        continue
+                    if self.gateway.reserved(est):
+                        await self.gateway.wait_for_reservation()
+                        continue
                     async with self.pacing as generation, self.gateway as shared_generation:
                         self.budget.check()
                         # Recheck after queuing: another actor may have changed the wire
                         # format, consumed the last RPM slot, or reduced the model window.
                         if (generation != self.pacing.generation or shared_generation != self.gateway.generation
                                 or self._adapt(request_body) != adapted
-                                or self.pacing.delay(est) or self.gateway.delay(est)):
+                                or self.pacing.delay(est) or self.gateway.delay(est)
+                                or self.pacing.reserved(est) or self.gateway.reserved(est)):
                             continue
                         routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()

@@ -1,0 +1,116 @@
+"""Concurrent admission regressions. No hosted traffic or elapsed-time assertions."""
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from swarmorg.client import ChatClient, FatalProviderError, RequestWindow, RunBudget
+
+
+def success():
+    return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {"total_tokens": 10}})
+
+
+class AdmissionTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, budget, **options):
+        client = ChatClient(api_base="https://gateway.invalid/v1", api_key="test", model_id="test",
+                            budget=budget, **options)
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def test_warmup_requires_real_demand_after_each_increase(self):
+        gateway = RequestWindow(max_inflight=8, initial_inflight=2)
+        client = self.client(RunBudget(gateway=gateway))
+        client._client.post = AsyncMock(side_effect=lambda *a, **kw: success())
+        for _ in range(16):
+            await client.chat_completion({})
+        self.assertEqual((gateway.stats["peak_inflight"], gateway.limit), (1, 2))
+
+        async def post(*args, **kwargs):
+            await asyncio.sleep(0)
+            return success()
+
+        client._client.post = post
+        await asyncio.gather(client.chat_completion({}), client.chat_completion({}))
+        self.assertEqual(gateway.limit, 4)
+        for _ in range(12):
+            await client.chat_completion({})
+        self.assertEqual(gateway.limit, 4)
+
+    async def test_cancel_before_and_after_grant_preserves_fifo_and_capacity(self):
+        window = RequestWindow(max_inflight=1)
+        order = []
+
+        async def enter(name):
+            async with window:
+                order.append(name)
+
+        async with asyncio.timeout(2):
+            async with window:
+                waiting = [asyncio.create_task(enter(i)) for i in range(4)]
+                await asyncio.sleep(0)
+                waiting[0].cancel()
+            waiting[1].cancel()  # already granted, but not yet running
+            await enter(4)
+            await asyncio.gather(*waiting, return_exceptions=True)
+        self.assertEqual(order, [2, 3, 4])
+        self.assertEqual((window.stats["queued"], window._leased), (0, 0))
+
+    async def test_reservation_release_immediately_rechecks_actual_tpm(self):
+        for shared in (True, False):
+            budget = RunBudget(gateway=RequestWindow(max_inflight=16, tpm_limit=3200 if shared else 0))
+            client = self.client(budget, tpm_limit=0 if shared else 3200)
+            budget._wait = AsyncMock(side_effect=AssertionError("in-flight reservations must not poll"))
+
+            async def post(*args, **kwargs):
+                await asyncio.sleep(0)
+                return success()
+
+            client._client.post = post
+            async with asyncio.timeout(2):
+                await asyncio.gather(*(client.chat_completion({}) for _ in range(8)))
+            window = client.gateway if shared else client.pacing
+            self.assertGreater(window.stats["reservation_waits"], 0)
+            self.assertEqual(window.stats["peak_inflight"], 1)
+            self.assertEqual((window.window_tokens, window.inflight_estimate), (80, 0))
+
+    def test_rolling_usage_waits_until_enough_tokens_expire(self):
+        window = RequestWindow(max_inflight=4, tpm_limit=1000)
+        with patch("swarmorg.client.time") as clock:
+            for stamp in (10, 20, 30):
+                clock.monotonic.return_value = stamp
+                window.record(300)
+            self.assertEqual(window.delay(600), 50)  # 10 and 20 must both expire
+            self.assertEqual(window.delay(1200), 60)  # oversized request runs alone
+            clock.monotonic.return_value = 80
+            self.assertEqual(window.delay(600), 0)
+            self.assertEqual(window.window_tokens, 300)
+
+    async def test_shared_stop_wakes_slot_and_reservation_queues_without_aborting_active_http(self):
+        for blocked in ("gateway", "model", "tpm"):
+            gateway = RequestWindow(max_inflight=1 if blocked == "gateway" else 16,
+                                    tpm_limit=3200 if blocked == "tpm" else 0)
+            budget = RunBudget(gateway=gateway)
+            client = self.client(budget, max_inflight=1 if blocked == "model" else 16)
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def post(*args, **kwargs):
+                started.set()
+                await release.wait()
+                return success()
+
+            client._client.post = post
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                active = tasks.create_task(client.chat_completion({}))
+                await started.wait()
+                pending = [asyncio.create_task(client.chat_completion({})) for _ in range(8)]
+                await asyncio.sleep(0)
+                budget.stop("shared stop")
+                results = await asyncio.gather(*pending, return_exceptions=True)
+                self.assertTrue(all(isinstance(x, FatalProviderError) for x in results))
+                self.assertFalse(active.done())
+                release.set()
+            self.assertEqual((client.stats["requests"], budget.tokens), (1, 10))
+            for window in (client.pacing, gateway):
+                self.assertEqual((window.stats["queued"], window._leased, window.inflight_estimate), (0, 0, 0))

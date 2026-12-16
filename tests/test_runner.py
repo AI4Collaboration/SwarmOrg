@@ -604,6 +604,32 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(starts, ["a", "b", "a"])
         self.assertEqual(result["completed"], 3)
 
+    async def test_exhausted_request_windows_delay_the_next_sandbox(self):
+        self.cfg["archiving"]["enabled"] = False
+        self.cfg["scheduler"]["cohort_concurrency"] = 1
+        self.cfg["models"]["mock"]["rpm_limit"] = 1
+        self.cfg["gateway_limits"]["tpm_limit"] = 100
+        rows = self.plan(tasks=["open-collatz"], repeats=2)
+        starts = []
+
+        async def cohort(*, client, **kwargs):
+            starts.append(clock.monotonic())
+            client.pacing.start(100)
+            client.pacing.finish(100)
+            client.gateway.record(100)
+            return {"complete": True}
+
+        async def advance(budget, delay):
+            self.assertEqual(starts, [10])
+            clock.monotonic.return_value += 60
+
+        with patch("swarmorg.client.time") as clock, patch("swarmorg.run.run_cohort", side_effect=cohort), \
+                patch.object(RunBudget, "_wait", advance):
+            clock.monotonic.return_value = 10
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(starts, [10, 70])
+        self.assertEqual(result["completed"], 2)
+
     async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
         rows = self.plan(tasks=["open-circle-packing"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:

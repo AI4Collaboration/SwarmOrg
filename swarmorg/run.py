@@ -433,9 +433,11 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
                             or agents[al] + pop > sched["max_agents_per_model"]
                             or cohorts[al] >= sched["cohort_concurrency"]):
                         continue
-                    # Keep memory and agent slots available for healthy models.
-                    resume = max(budget.gateway.cooldown, clients[al].pacing.cooldown if al in clients else 0)
-                    if resume > time.monotonic():
+                    # Don't start a swarm's clock or occupy a sandbox when even
+                    # a one-token request is blocked by a known RPM/TPM reset.
+                    delay = max(budget.gateway.delay(1), clients[al].pacing.delay(1) if al in clients else 0)
+                    if delay:
+                        resume = time.monotonic() + delay
                         wake_at = min(wake_at, resume) if wake_at is not None else resume
                         continue
                     queue = queues.pop(al)
