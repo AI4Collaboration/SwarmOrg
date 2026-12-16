@@ -47,6 +47,12 @@ class HandoffTests(unittest.TestCase):
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
         pilot_tasks = {"open-circle-packing", "open-collatz"}
         pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
+        top = text.split("## Model lineup", 1)[0]
+        self.assertIn("Tonight's assignment: PILOT ONLY", top)
+        self.assertIn(f"Do not launch the {total}-rollout study", top)
+        self.assertIn(f"{pilot_total - len(roster)} more rollouts", top)
+        self.assertIn(f"{pilot_total} total", top)
+        self.assertIn("stop and wait for approval", top)
         self.assertIn(f"{pilot_total} pilot rollouts total, including the first {len(roster)}", pilot)
         self.assertIn(f"completed == total == {pilot_total}", pilot)
         expected = [

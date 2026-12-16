@@ -1,8 +1,14 @@
 # SwarmOrg
 
-SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
+> [!IMPORTANT]
+> **Tonight's assignment: PILOT ONLY.** Follow [Steps 1–4](#instructions-for-the-executing-agent) and stop. **Do not launch the 792-rollout study or extend the turn cap tonight.**
+>
+> 1. Preview the [11-model lineup](#model-lineup) and get the study owner's confirmation **before any paid call**.
+> 2. Run [11 gateway checks](#step-3-mandatory-pilot-first-11-rollouts) at **N=16, up to 50 turns**. If any check fails, stop and report it.
+> 3. If all pass, run [55 more rollouts](#step-4-complete-the-pilot-audit-and-stop) in `../swarmorg-pilot-50`. **66 total** = 11 models × 2 tasks (circle packing and Collatz) × 3 repetitions, including the first 11.
+> 4. Run `--audit-turns`, return the evidence and report privately, then **stop and wait for approval**.
 
-> **Pilot first.** Follow [Steps 1–4](#instructions-for-the-executing-agent): preview the [model lineup](#model-lineup), get confirmation, run the pilot, report and **stop**. The 792-rollout study requires separate approval, even on a previously verified gateway.
+SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
 
 ## Model lineup
 
