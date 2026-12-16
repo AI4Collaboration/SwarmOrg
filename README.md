@@ -125,8 +125,8 @@ Alternatively, this single command selects the full 720-rollout matrix, includin
 python3.12 -m swarmorg.run --out ../swarmorg-v5 --execute --allow-paid
 ```
 
-Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/host overrides that do **not** change `matrix_sha256`:
-- Gateway-wide caps across all models in this process: `--gateway-max-inflight`, `--gateway-rpm-limit`, `--gateway-tpm-limit` (defaults: 512 simultaneous requests, unlimited RPM/TPM).
+No concurrency flags are required. Keep `--model-map ../model-map.json` if used in Step 4. Optional pacing/host overrides do **not** change `matrix_sha256`:
+- Gateway-wide caps across all models in this process: `--gateway-initial-inflight`, `--gateway-max-inflight`, `--gateway-rpm-limit`, `--gateway-tpm-limit` (defaults: start at 128, grow to 512 simultaneous requests, unlimited RPM/TPM).
 - Per-model caps: `--max-inflight`, `--rpm-limit`, `--tpm-limit` (default: 128 in-flight per model), or per-model overrides inside `--config ../pacing.json`.
 - Scheduler / host overrides via `--config ../pacing.json`, for example `{"scheduler":{"cohort_concurrency":10,"max_agents_per_model":128,"max_concurrent_agents":512},"archiving":{"concurrency":2,"scratch_dir":"/fast-ssd/swarmorg-scratch"}}`. Keep `max_concurrent_agents` and `max_agents_per_model` at least `128` whenever `N=128` is selected.
 - `--models`, `--tasks`, `--populations`, and `--repeats` can narrow a launch into the same `--out` (for example running one model family at a time).
@@ -134,7 +134,7 @@ Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/ho
 
 ### Step 6: Monitor and resume until `pending_cohorts == 0`
 
-- Watch `../swarmorg-v5/index.json` (`completed`, `total`, `in_progress`, `stop`, per-model `usage`, `retries`, `rate_limits`, `missing_usage_responses`).
+- Watch `../swarmorg-v5/index.json`. While running, it refreshes on transitions and every `scheduler.status_interval_seconds` (default 15) during long rollouts. Check `active_agents`, `sandbox_memory`, `gateway_concurrency` (actual `inflight` vs `current_limit`), per-model `usage`, `completed`, `in_progress` and `stop`.
 - If an invocation exits nonzero, inspect `index.json` (`stop`) and each incomplete attempt's `summary.json` (`reason`, `errors`, `finished`). Lower pacing caps if rate-limited or resolve host/disk errors, then **re-run the exact same Step 5 command** against the same `--out`. Completed archives are checksum-verified and skipped (`skipped_archived`); incomplete attempts stay untouched and retry in fresh `-attempt-NN` directories.
 - If preflight stops with `Missing archive`, `Unpaired archive evidence`, `Missing started attempt`, or `Recorded scratch`, restore the missing file or remount the original scratch volume and preview again. Do not delete `index.json` to force a retry.
 
@@ -150,10 +150,14 @@ Add `--model-map ../model-map.json` (must match Step 4), plus optional pacing/ho
 
 ## Concurrency, retries, and completion
 
-**Concurrency.** The scheduler admits entire swarms, up to 512 active agents overall, 128 agents and 10 cohorts per model. It preserves each model's queue order and fits larger ready swarms first. As each sandbox closes, the slots become available for inference while a separate queue seals up to two archives at once. Container memory scales with `max_concurrent_agents` so concurrent stress cohorts stay within `host_memory_fraction`. HTTP limits are separate and can be smaller than a swarm:
+**Concurrency.** The scheduler admits entire swarms, up to 512 active agents overall, 128 agents and 10 cohorts per model. It preserves each model's queue order and fits larger ready swarms first. As each sandbox closes, the slots become available for inference while a separate queue seals up to two archives at once.
+
+`sandbox_memory` in the preview uses physical RAM and local cgroup limits; execution also checks Docker's memory capacity. The scheduler reserves each container's full limit, including the command and per-agent minimums, against 75% of the smallest detected capacity. For example, on a 16 GiB host the default 12 GiB pool fits one 8 GiB N=128 and one 4 GiB N=64 swarm, not two N=128 swarms. A pending swarm that cannot fit alone stops the launch before inference. This budget is per invocation, not shared between independent processes.
+
+HTTP limits are separate and can be smaller than a swarm:
 
 - Every attempt uses both per-model and shared gateway rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap.
-- HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves its limit once. Successful windows raise it by a quarter up to the configured ceiling and immediately wake queued callers. Waiting through a cooldown consumes no HTTP slot.
+- The gateway doubles its window after each clean startup window until it reaches the ceiling. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves that limit once. After congestion, successful windows restore it by a quarter and immediately wake queued callers. Waiting through a cooldown consumes no HTTP slot.
 
 **Retries.** `max_retries` allows 8 HTTP attempts in total per turn, including the first send. Transient network errors, overloads, rate limits and unfinished streams back off with jitter, respecting `Retry-After`. A retry can incur gateway charges. Invalid credentials, explicit quota/billing denials and spend stops halt new requests across models. `max_attempts` allows up to 3 sandbox starts **before registration**, releasing agent slots during backoff. A registered rollout is never automatically rerun; resume explicitly to retry incomplete cells in fresh directories.
 

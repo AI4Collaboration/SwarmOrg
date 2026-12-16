@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
+from swarmorg import run
 from swarmorg.analyze import analyze_cohort, main as analyze
 from swarmorg.client import ChatClient, ContextLengthError, FatalProviderError, RunBudget
 from swarmorg.comms import MessageBus
@@ -46,6 +47,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.sandbox = self.enterContext(patch("swarmorg.run.SwarmOrgSandbox")).return_value
         self.sandbox.start.return_value = {}
+        self.memory = self.enterContext(patch("swarmorg.run.sandbox_budget_mb", return_value=48 * 1024))
 
         def export(out_dir):
             (out_dir / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
@@ -194,9 +196,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main(), 0)
                 return json.loads(output.getvalue())
 
-        plan = preview("--gateway-max-inflight", "28", "--gateway-rpm-limit", "360", "--gateway-tpm-limit", "1000000",
+        plan = preview("--gateway-max-inflight", "28", "--gateway-initial-inflight", "10",
+                       "--gateway-rpm-limit", "360", "--gateway-tpm-limit", "1000000",
                        "--max-inflight", "16", "--rpm-limit", "240", "--tpm-limit", "700000")
-        self.assertEqual(plan["gateway_limits"], {"max_inflight": 28, "rpm_limit": 360, "tpm_limit": 1000000})
+        self.assertEqual(plan["gateway_limits"], {"max_inflight": 28, "initial_inflight": 10,
+                                                  "rpm_limit": 360, "tpm_limit": 1000000})
+        self.assertEqual(plan["sandbox_memory"], {"budget_mb": 49152, "per_cohort_mb": {"128": 12288}})
         self.assertEqual(plan["total_cohorts"], 2)
         self.assertEqual(plan["matrix_sha256"], preview()["matrix_sha256"])
         for m in plan["models"]:
@@ -573,6 +578,70 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             index = await execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root)
         self.assertEqual(starts, [128, 64, 16])
         self.assertEqual(index["peak_active_agents"], 192)
+
+    async def test_host_admission_packs_whole_swarms_without_overcommitting_memory(self):
+        self.memory.return_value = 12 * 1024
+        cfg = self.cfg
+        cfg["archiving"]["enabled"] = False
+        sizes = {"a": 128, "b": 128, "c": 64, "d": 16, "e": 16, "f": 16}
+        cfg["models"] = {alias: {"model_id": alias, "free_oss": True} for alias in sizes}
+        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-collatz"])
+                if r["population"] == sizes[r["alias"]]]
+        active = 0
+        starts = []
+
+        async def cohort(*, population, sandbox_budget, **kwargs):
+            nonlocal active
+            need = {16: 2048, 64: 4096, 128: 8192}[population]
+            self.assertEqual(sandbox_budget, 12288)
+            active += need
+            self.assertLessEqual(active, sandbox_budget)
+            starts.append(population)
+            await asyncio.sleep(0)
+            active -= need
+            return {"complete": True}
+
+        with patch("swarmorg.run.run_cohort", side_effect=cohort):
+            index = await execute_matrix(rows=rows, cfg=cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(starts[:2], [128, 64])
+        self.assertCountEqual(starts, sizes.values())
+        self.assertEqual(index["completed"], len(rows))
+        self.assertEqual(index["sandbox_memory"]["peak_reserved_mb"], 12288)
+        self.assertEqual(index["sandbox_memory"]["reserved_mb"], 0)
+
+    async def test_one_oversized_pending_cohort_fails_before_any_dispatch(self):
+        self.memory.return_value = 6 * 1024
+        rows = self.plan([16, 128], tasks=["open-collatz"])
+        with self.assertRaisesRegex(ValueError, "N=128 needs 8192 MiB"):
+            await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.sandbox.start.assert_not_called()
+        self.assertFalse((self.root / "index.json").exists())
+
+    async def test_live_index_updates_during_long_running_cohort(self):
+        rows = self.plan(tasks=["open-collatz"])
+        self.cfg["scheduler"]["status_interval_seconds"] = 0.02
+        published = asyncio.Event()
+        write = run._write_json
+
+        def observe(path, data):
+            write(path, data)
+            if path.name == "index.json" and not published.is_set() and data["gateway_concurrency"]["inflight"]:
+                current = json.loads(path.read_bytes())
+                self.assertEqual(current["completed"], 0)
+                self.assertEqual(current["active_agents"], 16)
+                self.assertEqual(current["usage"]["mock"]["requests"], 1)
+                self.assertGreater(current["sandbox_memory"]["reserved_mb"], 0)
+                published.set()
+
+        async def send(*args, **kwargs):
+            await published.wait()
+            return httpx.Response(200, json=answer())
+
+        with patch("swarmorg.run._write_json", side_effect=observe), patch.object(httpx.AsyncClient, "send", side_effect=send):
+            result = await asyncio.wait_for(execute_matrix(rows=rows, cfg=self.cfg, api_key="mock",
+                                                         out_root=self.root), timeout=3)
+        self.assertEqual((result["completed"], result["active_agents"]), (1, 0))
+        self.assertEqual(result["gateway_concurrency"]["inflight"], 0)
 
     async def test_archive_work_does_not_hold_the_only_swarm_slot(self):
         self.cfg["scheduler"]["max_concurrent_agents"] = 16

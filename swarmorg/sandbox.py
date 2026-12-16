@@ -399,30 +399,58 @@ def _sec_opts() -> list[str]:
         return list(_SEC_OPTS)
 
 
-def compute_account_memory_mb(cfg: dict[str, Any], population: int) -> int:
-    sb = cfg["sandbox"]
-    default_mb, min_mb = int(sb.get("account_memory_default_mb", 512)), int(sb.get("account_memory_min_mb", 64))
-    sched_cap = int((cfg.get("scheduler") or {}).get("max_concurrent_agents", population))
-    divisor = max(population, sched_cap)
-    if divisor > 32:
-        try:
-            host_mb = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) // (1024 * 1024)
-            return max(min_mb, min(default_mb, int(host_mb * float(sb.get("host_memory_fraction", 0.75))) // divisor))
-        except (OSError, ValueError, AttributeError):
-            pass
-    return default_mb
-
-
-def compute_container_memory_mb(cfg: dict[str, Any], population: int) -> int:
-    sb = cfg["sandbox"]
-    total = compute_account_memory_mb(cfg, population) * population
-    cmd_mb = int(sb.get("command_memory_limit_mb", 2048))
+def _cgroup_limits() -> list[int]:
+    """Finite memory ceilings on the runner and its ancestors (v2 or v1)."""
+    root = Path("/sys/fs/cgroup")
+    paths = {root / "memory.max", root / "memory/memory.limit_in_bytes"}
     try:
-        host_mb = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) // (1024 * 1024)
-        floor = min(cmd_mb, max(total, int(host_mb * float(sb.get("host_memory_fraction", 0.75)))))
-    except (OSError, ValueError, AttributeError):
-        floor = cmd_mb
-    return max(total, floor)
+        groups = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        groups = []
+    for line in groups:
+        _, controllers, relative = line.split(":", 2)
+        if controllers and "memory" not in controllers.split(","):
+            continue
+        mount, name = (root / "memory", "memory.limit_in_bytes") if controllers else (root, "memory.max")
+        if ".." in Path(relative).parts:
+            continue
+        group = mount / relative.lstrip("/")
+        while group != mount:
+            paths.add(group / name)
+            group = group.parent
+    limits = []
+    for path in paths:
+        try:
+            limits.append(int(path.read_text().strip()))
+        except (OSError, ValueError):  # No controller, or an unbounded "max".
+            pass
+    return limits
+
+
+def sandbox_budget_mb(cfg: dict[str, Any], *, docker: bool = False) -> int:
+    """One pool per invocation; preview works without contacting Docker."""
+    ceilings = [os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"), *_cgroup_limits()]
+    if docker:
+        try:
+            ceilings.append(int(subprocess.check_output(
+                ["docker", "info", "--format", "{{.MemTotal}}"], text=True, timeout=10)))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Cannot determine Docker memory capacity") from exc
+    return int(min(ceilings) * cfg["sandbox"]["host_memory_fraction"]) // (1024 * 1024)
+
+
+def compute_account_memory_mb(cfg: dict[str, Any], population: int, *, budget_mb: int | None = None) -> int:
+    sb = cfg["sandbox"]
+    if budget_mb is None:
+        budget_mb = sandbox_budget_mb(cfg)
+    sched_cap = int((cfg.get("scheduler") or {}).get("max_concurrent_agents", population))
+    share = budget_mb // max(population, sched_cap)
+    return max(sb["account_memory_min_mb"], min(sb["account_memory_default_mb"], share))
+
+
+def compute_container_memory_mb(cfg: dict[str, Any], population: int, *, budget_mb: int | None = None) -> int:
+    total = compute_account_memory_mb(cfg, population, budget_mb=budget_mb) * population
+    return max(total, cfg["sandbox"]["command_memory_limit_mb"])
 
 
 @contextmanager
@@ -442,8 +470,9 @@ class SwarmOrgSandbox:
     def resolve_image(cfg: dict[str, Any]) -> str:
         return resolve_docker_image(cfg["sandbox"]["image"])
 
-    def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any]):
+    def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any], *, budget_mb: int | None = None):
         self.inputs, self.cfg = cohort_inputs, cfg
+        self.budget_mb = budget_mb
         self.population = int(cohort_inputs["population"])
         self.name = f"swarmorg-{secrets.token_hex(6)}"
         self.image_id = resolve_docker_image(cfg["sandbox"]["image"])
@@ -464,8 +493,8 @@ class SwarmOrgSandbox:
 
     def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
-        mem_mb = compute_account_memory_mb(self.cfg, self.population)
-        container_mem_mb = compute_container_memory_mb(self.cfg, self.population)
+        mem_mb = compute_account_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
+        container_mem_mb = compute_container_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
             "--label", "org.swarmorg.managed=true", "--label", f"org.swarmorg.owner-pid={os.getpid()}",

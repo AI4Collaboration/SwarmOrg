@@ -80,11 +80,14 @@ def usage_counts(usage: dict) -> dict:
 class RequestWindow:
     """One event-loop admission window for a model or the shared gateway."""
 
-    def __init__(self, *, max_inflight: int, rpm_limit: int = 0, tpm_limit: int = 0):
+    def __init__(self, *, max_inflight: int, initial_inflight: int | None = None,
+                 rpm_limit: int = 0, tpm_limit: int = 0):
         if (type(max_inflight) is not int or max_inflight < 1
+                or (initial_inflight is not None and (type(initial_inflight) is not int or initial_inflight < 1))
                 or any(type(n) is not int or n < 0 for n in (rpm_limit, tpm_limit))):
-            raise ValueError("Expected positive max_inflight and nonnegative integer RPM/TPM limits")
-        self.ceiling = self.limit = max_inflight
+            raise ValueError("Expected positive inflight limits and nonnegative integer RPM/TPM limits")
+        self.ceiling = max_inflight
+        self.limit = min(max_inflight, initial_inflight or max_inflight)
         self.rpm_limit, self.tpm_limit = rpm_limit, tpm_limit
         self._available = asyncio.Condition()
         self._leased = self._sending = 0
@@ -93,7 +96,7 @@ class RequestWindow:
         self.window_tokens = self.inflight_estimate = 0
         self.cooldown = 0.0
         self.generation = self._successes = 0
-        self.stats = {"peak_inflight": 0, "current_limit": self.limit, "backoffs": 0}
+        self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0}
 
     async def __aenter__(self):
         async with self._available:
@@ -108,6 +111,7 @@ class RequestWindow:
 
     def start(self, estimate: int):
         self._sending += 1
+        self.stats["inflight"] = self._sending
         self.stats["peak_inflight"] = max(self.stats["peak_inflight"], self._sending)
         self.inflight_estimate += estimate
         if self.rpm_limit:
@@ -115,6 +119,7 @@ class RequestWindow:
 
     def finish(self, estimate: int):
         self._sending -= 1
+        self.stats["inflight"] = self._sending
         self.inflight_estimate -= estimate
 
     def record(self, tokens: int):
@@ -154,9 +159,11 @@ class RequestWindow:
             return
         self._successes += 1
         if self._successes >= self.limit:
-            # Recover by a quarter after each clean window of completions.
+            # Double after each clean startup window. After congestion, probe
+            # more gradually to avoid repeatedly saturating a smaller gateway.
             self._successes = 0
-            self.limit = min(self.ceiling, self.limit + (self.limit + 3) // 4)
+            growth = self.limit if not self.generation else (self.limit + 3) // 4
+            self.limit = min(self.ceiling, self.limit + growth)
             self.stats["current_limit"] = self.limit
             async with self._available:
                 self._available.notify(max(0, self.limit - self._leased))

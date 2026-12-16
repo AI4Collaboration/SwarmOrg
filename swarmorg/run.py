@@ -30,7 +30,7 @@ from swarmorg.identity import (
 )
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, checked_outcome
-from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb, sandbox_budget_mb
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
@@ -149,14 +149,18 @@ def _validate_limits(cfg):
     for settings, keys in (
         (cfg, ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "max_retries", "max_attempts")),
         (sched, ("cohort_concurrency", "max_agents_per_model", "max_concurrent_agents")),
+        (cfg["sandbox"], ("account_memory_default_mb", "account_memory_min_mb", "command_memory_limit_mb")),
         (cfg["comms"], ("max_read_chars",)),
         (cfg["archiving"], ("hash_workers", "concurrency")),
     ):
         for key in keys:
             if type(settings[key]) is not int or settings[key] < 1:
                 raise ValueError(f"{key} must be a positive integer")
-    for key in ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds"):
-        value = cfg[key]
+    fraction = cfg["sandbox"]["host_memory_fraction"]
+    if type(fraction) not in (float, int) or not 0 < fraction <= 1:
+        raise ValueError("host_memory_fraction must be in (0, 1]")
+    for key in ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds", "status_interval_seconds"):
+        value = sched[key] if key == "status_interval_seconds" else cfg[key]
         if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"{key} must be finite and positive")
     if type(cfg["max_identical_tool_turns"]) is not int or cfg["max_identical_tool_turns"] < 0:
@@ -381,7 +385,9 @@ async def _finish_io(awaitable):
         raise
 
 
-async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any], api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1) -> dict[str, Any]:
+async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
+                     api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1,
+                     sandbox_budget: int | None = None) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     inputs = build_cohort_inputs(
@@ -394,7 +400,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         if client is None:
             client = _client(cfg, model_cfg, api_key, _budget(cfg))
             cleanup.push_async_callback(client.close)
-        sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg)
+        sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg, budget_mb=sandbox_budget)
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await _finish_io(asyncio.to_thread(sandbox.start))
         with (out_dir / JOURNAL).open("xb") as journal:
@@ -882,6 +888,18 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         os.close(fd)
 
 
+def _memory_plan(cfg, populations, *, docker=False):
+    """Reserve the same limits that Docker will enforce, including both memory floors."""
+    sizes = sorted(set(populations))
+    budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
+    per_cohort = {n: compute_container_memory_mb(cfg, n, budget_mb=budget_mb) for n in sizes}
+    for n, need in per_cohort.items():
+        if docker and need > budget_mb:
+            raise ValueError(f"N={n} needs {need} MiB per container, but the sandbox budget is {budget_mb} MiB. "
+                             "Use a larger host or select smaller --populations.")
+    return {"budget_mb": budget_mb, "per_cohort_mb": per_cohort}
+
+
 async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None = None):
     sched, arch = cfg["scheduler"], cfg["archiving"]
     budget = _budget(cfg)
@@ -907,6 +925,9 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
         else:
             results.append({"cohort_id": row["cohort_id"], "status": status, "path": str(path)})
 
+    pending_sizes = {r["population"] for queue in queues.values() for r, _, _ in queue}
+    memory = await asyncio.to_thread(_memory_plan, cfg, pending_sizes, docker=True)
+    memory.update(reserved_mb=0, peak_reserved_mb=0)
     scratch_roots = _remember_scratch_root(out_root, _scratch_root(out_root, cfg)) if queues else [
         str(p) for p in _RunHistory(out_root).scratch
     ]
@@ -914,7 +935,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
-             "scheduler": sched, "peak_active_agents": 0, "in_progress": in_progress,
+             "scheduler": sched, "sandbox_memory": memory, "peak_active_agents": 0, "in_progress": in_progress,
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
     if not queues and not to_seal:
         return index
@@ -935,7 +956,8 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
         print(f"START {al} {rdir.name}", flush=True)
         try:
             last = await run_cohort(task_id=r["task"], population=pop, model_cfg=r["model_cfg"], cfg=cfg,
-                                    api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"])
+                                    api_key=api_key, out_dir=rdir, client=clients[al], repeat=r["repeat"],
+                                    sandbox_budget=memory["budget_mb"])
         except Exception as exc:
             last = {"complete": False, "reason": "runner_exception", "errors": {"runner": str(exc)}}
             if rdir.is_dir() and not (rdir / "summary.json").exists():
@@ -1000,7 +1022,9 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 for al in sorted(queues, key=lambda a: -queues[a][0][0]["population"]):
                     row, path, attempt = queues[al][0]
                     pop = row["population"]
+                    reserved = memory["reserved_mb"] + memory["per_cohort_mb"][pop]
                     if (total_agents + pop > sched["max_concurrent_agents"]
+                            or reserved > memory["budget_mb"]
                             or agents[al] + pop > sched["max_agents_per_model"]
                             or cohorts[al] >= sched["cohort_concurrency"]):
                         continue
@@ -1011,6 +1035,8 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                     track(row, path, "running")
                     active[asyncio.create_task(_run_row(row, path, attempt))] = row
                     total_agents += pop
+                    memory["reserved_mb"] = reserved
+                    memory["peak_reserved_mb"] = max(memory["peak_reserved_mb"], reserved)
                     index["peak_active_agents"] = max(index["peak_active_agents"], total_agents)
                     agents[al] += pop
                     cohorts[al] += 1
@@ -1021,8 +1047,10 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 break
             # Publish admission and pending seals before yielding to the workers.
             # A hard stop must leave evidence even before the first archive exists.
+            index.update(updated_unix=time.time(), active_agents=total_agents)
             _write_json(index_path, index)
-            done, _ = await asyncio.wait((*active, *sealing, *retrying), return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait((*active, *sealing, *retrying), return_when=asyncio.FIRST_COMPLETED,
+                                         timeout=sched["status_interval_seconds"])
             for task in done:
                 result = task.result()
                 if task in sealing:
@@ -1044,6 +1072,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                     continue
                 row = active.pop(task)
                 total_agents -= row["population"]
+                memory["reserved_mb"] -= memory["per_cohort_mb"][row["population"]]
                 agents[row["alias"]] -= row["population"]
                 cohorts[row["alias"]] -= 1
                 if result["status"] == "retry_startup":
@@ -1076,6 +1105,8 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
             for row, _, _ in queue:
                 record({"cohort_id": row["cohort_id"], "status": "not_started", "reason": index["stop"]})
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
+        memory["reserved_mb"] = 0
+        index.update(updated_unix=time.time(), active_agents=0)
         _write_json(index_path, index)
     return index
 
@@ -1102,6 +1133,7 @@ def main() -> int:
     ap.add_argument("--gateway-rpm-limit", type=int, help="Shared requests per minute for this invocation")
     ap.add_argument("--gateway-tpm-limit", type=int, help="Shared token pacing target for this invocation")
     ap.add_argument("--gateway-max-inflight", type=int, help="Shared concurrent HTTP request cap across all models")
+    ap.add_argument("--gateway-initial-inflight", type=int, help="First gateway window, capped at --gateway-max-inflight")
     ap.add_argument("--allow-paid", action="store_true", help="Acknowledge that gateway inference may be billed")
     ap.add_argument("--key-file", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path(f"../{PROTOCOL}"))
@@ -1152,6 +1184,7 @@ def main() -> int:
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
+            "sandbox_memory": _memory_plan(cfg, (r["population"] for r in pending)),
             "archive_concurrency": cfg["archiving"]["concurrency"],
             "max_retries": cfg["max_retries"], "max_attempts": cfg["max_attempts"],
             "requires_allow_paid": requires_opt_in,

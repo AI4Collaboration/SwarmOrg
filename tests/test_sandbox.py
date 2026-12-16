@@ -148,7 +148,8 @@ class SandboxTests(unittest.TestCase):
         def fake_sysconf(name):
             return 4096 if name == "SC_PAGE_SIZE" else 16 * 1024 * 1024
 
-        with patch.object(sandbox.os, "sysconf", side_effect=fake_sysconf):
+        with patch.object(sandbox.os, "sysconf", side_effect=fake_sysconf), \
+             patch.object(sandbox, "_cgroup_limits", return_value=[]):
             # 4 concurrent N=128 cohorts fit inside 0.75 * 64 GiB = 49,152 MiB.
             per_128 = sandbox.compute_container_memory_mb(cfg, 128)
             self.assertEqual(per_128, 12288)
@@ -157,6 +158,22 @@ class SandboxTests(unittest.TestCase):
             # Lowering scheduler cap to 128 grants the full 75% share to a single N=128 container.
             single = {**cfg, "scheduler": {**cfg["scheduler"], "max_concurrent_agents": 128}}
             self.assertEqual(sandbox.compute_container_memory_mb(single, 128), 49152)
+
+    def test_sandbox_budget_uses_smallest_host_ancestor_and_engine_limit(self):
+        cfg = load_config()
+        gib = 1024**3
+        values = {
+            "/proc/self/cgroup": "0::/pool/worker\n",
+            "/sys/fs/cgroup/pool/worker/memory.max": "max\n",
+            "/sys/fs/cgroup/pool/memory.max": str(16 * gib),
+        }
+        with patch.object(Path, "read_text", lambda p: values.get(str(p), "max")), \
+             patch.object(sandbox.os, "sysconf", side_effect=[4096, 64 * gib // 4096] * 2), \
+             patch.object(subprocess, "check_output", return_value=str(12 * gib)) as docker:
+            self.assertEqual(sandbox.sandbox_budget_mb(cfg), 12 * 1024)
+            docker.assert_not_called()
+            self.assertEqual(sandbox.sandbox_budget_mb(cfg, docker=True), 9 * 1024)
+            docker.assert_called_once()
 
 
 class SandboxDockerTests(unittest.TestCase):

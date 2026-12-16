@@ -378,6 +378,36 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget.gateway.limit, 4)
         self.assertGreater(budget.gateway.delay(1), 0)
 
+    async def test_gateway_ramps_to_capacity_then_recovers_cautiously_after_overload(self):
+        gateway = RequestWindow(max_inflight=8, initial_inflight=2)
+        client = self.client(max_inflight=12, budget=RunBudget(gateway=gateway))
+        # Hold each wave open until the window is saturated by real callers.
+        full, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(*args, **kwargs):
+            if gateway.stats["inflight"] == gateway.limit:
+                full.set()
+            await release.wait()
+            return answer({"total_tokens": 1})
+
+        client._client.post = respond
+        async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+            for _ in range(14):
+                tasks.create_task(client.chat_completion({}))
+            for size in (2, 4, 8):
+                await full.wait()
+                self.assertEqual((gateway.limit, gateway.stats["inflight"]), (size, size))
+                full.clear()
+                release.set()
+                release = asyncio.Event()
+        self.assertEqual((gateway.stats["inflight"], gateway.stats["peak_inflight"]), (0, 8))
+        gateway.overload(gateway.generation, 0)
+        self.assertEqual(gateway.limit, 4)
+        for _ in range(4):
+            await gateway.success(gateway.generation)
+        self.assertEqual(gateway.limit, 5)
+        self.assertEqual(RequestWindow(max_inflight=1, initial_inflight=128).limit, 1)
+
     async def test_one_reduction_per_overload_wave_and_bounded_recovery(self):
         client = self.client(max_inflight=8, max_retries=1)
         wave = asyncio.Barrier(8)
