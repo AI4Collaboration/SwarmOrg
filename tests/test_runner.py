@@ -269,20 +269,22 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_one_gateway_for_all_families_with_explicit_deployment_mapping(self):
         base = "https://gateway.invalid/v1"
+        roster = load_config()["models"]
+        result = {"total": len(roster), "completed": len(roster), "stop": "", "usage": {}}
         mapping = self.root / "map.json"
         mapping.write_text('{"neon":"gateway/neon-deployment"}')
         args = ["swarmorg-run", "--model-map", str(mapping), "--tasks", "open-collatz", "--populations", "16",
                 "--repeats", "1", "--out", str(self.root), "--execute", "--allow-paid"]
         with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-gateway", "OPENAI_BASE_URL": base}, clear=True), \
              patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
-             patch("swarmorg.run.execute_matrix", return_value={"total": 10, "completed": 10, "stop": "", "usage": {}}) as run:
+             patch("swarmorg.run.execute_matrix", return_value=result) as run:
             self.assertEqual(main(), 0)
         self.assertNotIn("fixture-gateway", stdout.getvalue())
         params = run.await_args.kwargs
         self.assertEqual(params["api_key"], "fixture-gateway")
         self.assertEqual(params["cfg"]["api_base"], base)
         selected = {row["alias"]: row["model_cfg"] for row in params["rows"]}
-        self.assertEqual(len(selected), 10)
+        self.assertEqual(selected.keys(), roster.keys())
         self.assertEqual(selected["neon"]["model_id"], "gateway/neon-deployment")
         self.assertEqual(selected["neon"]["catalog_id"], "google/gemini-4-neon")
 
