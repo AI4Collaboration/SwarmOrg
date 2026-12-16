@@ -1267,7 +1267,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_openrouter_session_stays_with_one_actor_across_turns_and_http_retries(self):
         self.cfg["api_base"] = "https://openrouter.ai/api/v1"
-        self.sandbox.exec_command.return_value = {"ok": True, "exit_code": 0}
+        self.sandbox.exec_command.return_value = {"ok": True, "exit_code": 124, "elapsed_ms": 18, "timed_out": False}
         sessions = {}
 
         async def send(request, **kwargs):
@@ -1284,11 +1284,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 result = await run_cohort(task_id="open-circle-packing", population=2, model_cfg=self.model,
                                           cfg=self.cfg, api_key="fixture", out_dir=self.root / attempt)
                 self.assertTrue(result["complete"])
+                usage = result["usage"]["Research01"]
+                self.assertEqual((usage["bash_calls"], usage["bash_timeouts"], usage["bash_ms_sum"]), (1, 0, 18))
+                with (self.root / attempt / JOURNAL).open() as stream:
+                    metrics = [row["metrics"] for row in map(json.loads, stream) if "metrics" in row]
+                self.assertEqual(sorted(m["attempts"] for m in metrics), [1, 1, 2, 2])
+                for m in metrics:
+                    self.assertEqual(m["cached_tokens"], 7)
+                    self.assertEqual(m["cache_hints"], ["session_id"])
+                    self.assertIsNone(m["ttft_ms"])  # Non-streaming JSON fallback.
+                    self.assertIsNone(m["cost_usd"])
+                    self.assertGreaterEqual(m["turn_ms"], m["http_ms"])
         self.assertEqual(len(sessions), 4)
         for key, (failed, first, second) in sessions.items():
             self.assertEqual(failed, first)
             self.assertEqual(first, second[:1])
             self.assertEqual([m["role"] for m in second], ["user", "assistant", "tool"])
+            self.assertEqual(set(json.loads(second[-1]["content"])), {"exit_code", "turn"})
             self.assertNotIn(key, json.dumps(second))
         self.assertEqual(self.sandbox.exec_command.await_count, 4)
 

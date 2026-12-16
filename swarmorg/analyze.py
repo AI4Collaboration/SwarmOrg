@@ -16,6 +16,7 @@ from typing import Any
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
+from swarmorg.telemetry import aggregate_usage, performance
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
 AUDIT_RE = re.compile(r"(?:audit|check|verif|test|crosscheck|correct|confirm|review|validate|referee|falsif|critique|bug|errata|retract|supersed)", re.I)
@@ -789,7 +790,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     ushas = len({proj[f].get("sha256") for f in nfiles if isinstance(proj[f], dict) and proj[f].get("sha256")})
     owners = Counter(proj[f].get("owner") for f in nfiles)
     uvals = list(summ.get("usage", {}).values())
-    tresp = sum(v.get("responses", 0) for v in uvals)
+    usage = aggregate_usage(uvals)
+    tresp = usage.get("responses", 0)
     sc = {}
     if include_scores:
         if reg.get("schema") == PROTOCOL:
@@ -816,10 +818,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
         "complete": bool(summ.get("complete")),
         "protocol": reg.get("schema"), "reason": summ.get("reason"),
         "stop_counts": dict(Counter(summ.get("finished", {}).values())),
-        "usage": {k: sum(v.get(k, 0) for v in uvals) for k in
-                  ("responses", "tools", "tokens", "prompt_tokens", "completion_tokens", "cached_tokens",
-                   "missing_usage_responses")
-                  if any(k in v for v in uvals)},
+        "usage": usage, "performance": performance(usage, summ.get("elapsed_seconds")),
+        "elapsed_seconds": summ.get("elapsed_seconds"),
+        "prompt_cache": reg.get("prompt_cache"), "cache_hints": reg.get("cache_hints"),
         "comms_mode": (reg.get("comms") or {}).get("mode", "native"),
         "senders_pct": round(100 * sum(x > 0 for x in svec) / N, 1), "readers_pct": round(100 * len(readers) / N, 1),
         "total_msgs": tot, "broadcast_msgs": bc, "dm_msgs": dm, "channel_msgs": ch,

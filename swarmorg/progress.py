@@ -38,9 +38,10 @@ class ProgressLog:
         event["elapsed_ms"] = int((time.monotonic() - self.start) * 1000)
         self.stream.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
 
-    def response(self, actor: str, turn: int, tokens: int):
+    def response(self, actor: str, turn: int, tokens: int, *, metrics: dict | None = None):
         # A missing usage report must not look like a zero-cost step.
-        self._write({"actor": actor, "turn": turn, "response_tokens": tokens or None})
+        self._write({"actor": actor, "turn": turn, "response_tokens": tokens or None,
+                     **({"metrics": metrics} if metrics is not None else {})})
 
     def observe(self, actor: str, turn: int, result: dict):
         text = result.get("candidate")

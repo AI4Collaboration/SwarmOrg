@@ -325,7 +325,10 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                     amsg = {"role": "assistant", "content": "Done."}
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
                 self.wfile.write(json.dumps({"model": "test-model", "choices": [{"message": amsg}],
-                                            "usage": {"total_tokens": 50}}).encode())
+                                            "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50,
+                                                      "prompt_tokens_details": {"cached_tokens": 30 if turn else 0,
+                                                                                "cache_write_tokens": 0 if turn else 30},
+                                                      "cost": 0.0001}}).encode())
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAPI)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -352,6 +355,13 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(rep["proj_new"], 16)
                 self.assertTrue((arc_dir / man["archive"]).is_file())
                 self.assertEqual(rep["usage"]["responses"], 32)
+                self.assertEqual(rep["usage"]["hinted_responses"], 32)
+                self.assertEqual(rep["usage"]["bash_timed_calls"], 16)
+                self.assertEqual(rep["usage"]["cache_write_tokens"], 480)
+                self.assertEqual(rep["performance"]["cache_read_fraction"], 0.375)
+                self.assertEqual(rep["performance"]["cache_hit_fraction"], 0.5)
+                self.assertAlmostEqual(rep["performance"]["cost_usd"], 0.0032)
+                self.assertGreater(rep["performance"]["output_tokens_per_second"], 0)
                 self.assertEqual(rep["stop_counts"], {"final_answer": 16})
                 self.assertEqual(rep["progress"]["tokens"], 1600)
                 self.assertEqual(rep["progress"]["counts"], {"computed": 1, "duplicate": 15})

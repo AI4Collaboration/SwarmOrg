@@ -92,6 +92,14 @@ The common opening instructions precede each participant's identity. Every actor
 - Other compatible endpoints get `prompt_cache_key`. Use `--prompt-cache openrouter` for a proxy implementing OpenRouter semantics, `key` to request just the key, or `off` to omit prompt hints. This does not control implicit caching at the provider. No extra inference probes are sent. An explicitly unsupported hint is dropped for that model within the normal retry limit; `index.json` records `disabled_cache_fields`.
 - Hints do not guarantee a hit, and some providers charge for cache writes. The requested mode and opening prompt are part of the matrix fingerprint, not the random keys. **Start a fresh `--out` for this revision or a different mode.** Earlier archives remain available for offline analysis.
 
+### Reading cache and throughput measurements
+
+`index.json` reports per-model usage across the invocation, including billed failures and retries. `summary.json` and `analysis.json` cover responses returned to the runner for that attempt. The operator-only `metrics` on each `progress.jsonl` response records the actual hint names (never the session key), HTTP attempts, token counts, reported cost and latency. These fields are not sent back to the model.
+
+- [OpenRouter usage](https://openrouter.ai/docs/guides/guides/usage-accounting) and other normalized `prompt_tokens` totals already include cache reads. Neither reads nor writes get added again. The runner also understands `input_tokens_details`, [DeepSeek hit/miss counters](https://api-docs.deepseek.com/guides/kv_cache) and native Anthropic read/write counters. Checkpoint scoring still uses full reported tokens.
+- `performance.cache_read_fraction` is cached input tokens divided by all prompt tokens, not the fraction of requests with hits. `cache_hit_fraction` is the latter among responses reporting reads. Check `cache_read_coverage` and `cache_write_coverage` before comparing providers. Additive counters sum known values only; incomplete reports yield `null` for the overall read fraction or `performance.cost_usd`, not an assumed miss or free run.
+- `mean_ttft_ms` starts at the final HTTP send and ends at the first nonempty SSE content, reasoning, refusal or tool payload. Non-streaming replies have no TTFT. `mean_http_ms` measures the final request; `mean_turn_ms` includes queueing and retries. Per-rollout output throughput uses total completion tokens over elapsed wall time, not single-stream decode speed. `bash_timeouts` counts sandbox timeouts, not all programs returning 124.
+
 ### Step 3: Dry-run preview (verify fingerprint and counts)
 
 ```sh

@@ -4,16 +4,17 @@ from collections import deque
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
-import math
 import random
 import re
 import time
+from time import perf_counter
 from typing import Any
 
 import httpx
 
 from swarmorg import prompt_cache
 from swarmorg.identity import ModelIdentityError
+from swarmorg.telemetry import count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
@@ -47,44 +48,6 @@ class RetryExhausted(RequestRejected):
 
 class _IncompleteStream(Exception):
     """Transport ended before a complete response was available to the runner."""
-
-
-def _nonnegative(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) and number >= 0 else None
-
-
-def _count(value: Any) -> int | None:
-    if value is None or isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-        return None
-    try:
-        number = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if number >= 0 else None
-
-
-def usage_counts(usage: dict) -> dict:
-    """Keep unknown fields out of totals; never infer a total from a partial breakdown."""
-    usage = usage if isinstance(usage, dict) else {}
-    prompt = _count(usage.get("prompt_tokens"))
-    completion = _count(usage.get("completion_tokens"))
-    total = _count(usage.get("total_tokens"))
-    if usage.get("total_tokens") is None and prompt is not None and completion is not None:
-        total = prompt + completion
-    details = usage.get("prompt_tokens_details")
-    return {
-        "prompt_tokens": prompt or 0,
-        "completion_tokens": completion or 0,
-        "tokens": total or 0,
-        "cached_tokens": (_count(details.get("cached_tokens")) or 0) if isinstance(details, dict) else 0,
-        "cost_usd": _nonnegative(usage.get("cost")) or 0.0,
-    }
 
 
 class RequestWindow:
@@ -314,7 +277,8 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     reasoning_details: list[Any] = []
     tcs: dict[int, dict[str, Any]] = {}
     call_indexes: dict[str, int] = {}
-    usage = None
+    usage = {}
+    first_output_at = None
     error = None
     saw_chunk = False
     async for line in resp.aiter_lines():
@@ -337,8 +301,14 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                 model_conflict = True
             elif reported:
                 model = reported
-        if chunk.get("usage") is not None:
-            usage = chunk["usage"]
+        # Some gateways report prompt/cache details early, then completion
+        # counts and cost in the trailer. These are snapshots, not deltas.
+        if isinstance(chunk.get("usage"), dict):
+            for key, value in chunk["usage"].items():
+                if isinstance(value, dict) and isinstance(usage.get(key), dict):
+                    usage[key].update(value)
+                elif value is not None:
+                    usage[key] = value
         if chunk.get("error") is not None:
             error = chunk["error"]
         choices = chunk.get("choices")
@@ -400,6 +370,9 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                     cur["type"] = v
                 elif v is not None:
                     cur[k] = v
+        if first_output_at is None and (content or reasoning or reasoning_content or reasoning_details or refusal
+                                        or any(c["function"]["name"] or c["function"]["arguments"] for c in tcs.values())):
+            first_output_at = perf_counter()
     if not saw_chunk:
         raise json.JSONDecodeError("Empty SSE stream", "", 0)
     msg: dict[str, Any] = {"role": role, "content": "".join(content) if content else (None if tcs else "")}
@@ -415,8 +388,10 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         msg["tool_calls"] = [tcs[i] for i in sorted(tcs)]
     out: dict[str, Any] = {"id": rid, "object": "chat.completion", "model": model,
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
-    if usage is not None:
+    if usage:
         out["usage"] = usage
+    if first_output_at is not None:
+        out["_first_output_at"] = first_output_at
     if model_conflict:
         out["_model_conflict"] = True
     if error is not None:
@@ -458,8 +433,8 @@ class ChatClient:
         self._drop_stream_options = False
         self._drop_cache_fields: set[str] = set()
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
-                      "disabled_cache_fields": [],
-                      "missing_usage_responses": 0, "concurrency": self.pacing.stats, **usage_counts({})}
+                      "disabled_cache_fields": [], "usage_records": 0, "missing_usage_responses": 0,
+                      "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
         if cache_mode == "openrouter" or prompt_cache.is_openrouter(api_base):
             # Independent samples even if a gateway preset enables full response caching.
@@ -534,6 +509,7 @@ class ChatClient:
 
     def _record(self, usage: dict, est: int):
         counts = usage_counts(usage)
+        self.stats["usage_records"] += 1
         for key, value in counts.items():
             self.stats[key] += value
         if not counts["tokens"]:
@@ -552,6 +528,7 @@ class ChatClient:
 
     async def chat_completion(self, request_body: dict[str, Any]) -> dict[str, Any]:
         self.budget.check()
+        turn_start = perf_counter()
         url = f"{self.api_base}/chat/completions"
         adapted = None
         for attempt in range(1, self.max_retries + 1):
@@ -579,7 +556,9 @@ class ChatClient:
                                 or self._adapt(request_body) != adapted
                                 or self.pacing.delay(est) or self.gateway.delay(est)):
                             continue
+                        http_start = perf_counter()
                         status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
+                        http_end = perf_counter()
                     break
                 if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
                     self.budget.stop("Gateway replayed a cached response; independent sampling required")
@@ -632,6 +611,18 @@ class ChatClient:
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
                             await self.pacing.success(generation)
                             await self.gateway.success(shared_generation)
+                            first = data.pop("_first_output_at", None) if streamed else None
+                            # Operator-only metadata; only choice.message enters the next request.
+                            timing = {
+                                "ttft_ms": round(1000 * (first - http_start), 3) if first is not None else None,
+                                "http_ms": round(1000 * (http_end - http_start), 3),
+                                "turn_ms": round(1000 * (http_end - turn_start), 3),
+                                "attempts": attempt,
+                                "cache_hints": [name for name in prompt_cache.FIELDS if name in adapted],
+                            }
+                            for key, value in timing_counts(timing).items():
+                                self.stats[key] += value
+                            data["_timing"] = timing
                             return data
                         detail, status = "Empty assistant message", None
                     else:

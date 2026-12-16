@@ -24,7 +24,7 @@ from swarmorg import prompt_cache
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import (
     ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected,
-    RequestWindow, RetryExhausted, RunBudget, usage_counts,
+    RequestWindow, RetryExhausted, RunBudget,
 )
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.identity import (
@@ -35,6 +35,7 @@ from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, checked_outcome
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb, sandbox_budget_mb
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS, build_cohort_inputs
+from swarmorg.telemetry import actor_counts, performance, response_metrics, timing_counts, usage_counts
 
 REPO = Path(__file__).resolve().parents[1]
 BASH_TOOL = {"name": "bash", "description": "Run a bash command inside your Linux workspace.", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}
@@ -451,7 +452,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     progress = ProgressLog(journal, inputs["task_id"], t0)
     max_turns, cmd_to, max_chars = int(cfg["max_turns_per_agent"]), float(cfg["command_timeout_seconds"]), int(cfg["max_tool_output_chars"])
     reason = "all_finished"
-    usage = {a: {"responses": 0, "tools": 0, "missing_usage_responses": 0, **usage_counts({})} for a in inputs["actors"]}
+    usage = {a: actor_counts() for a in inputs["actors"]}
     served_models: Counter[str] = Counter()
     expected_ids = response_ids(registration["catalog_id"])
     finished, errors = {}, {}
@@ -468,6 +469,15 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             res = await sandbox.exec_command(actor, cmd, timeout=cmd_to)
             if not res.get("ok", True):
                 raise RuntimeError(res.get("error", "Sandbox execution failed"))
+            # A program can itself exit 124. Count the daemon's actual timeout
+            # flag and keep timing out of tool replies and repeated-tool checks.
+            stats = usage[actor]
+            stats["bash_calls"] += 1
+            stats["bash_timeouts"] += int(bool(res.get("timed_out")))
+            stats["bash_output_floods"] += int(bool(res.get("output_flood")))
+            if "elapsed_ms" in res:
+                stats["bash_ms_sum"] += res["elapsed_ms"]
+                stats["bash_timed_calls"] += 1
             # The snapshot is private evidence, not part of the tool result or a shared board.
             progress.observe(actor, usage[actor]["responses"], res)
             pay = {"exit_code": res["exit_code"]}
@@ -524,9 +534,11 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
                 msgs.append(msg)
                 counts["responses"] += 1
                 delta = usage_counts(data.get("usage") or {})
+                timing = data.get("_timing")
                 if not delta["tokens"]:
                     counts["missing_usage_responses"] += 1
-                progress.response(actor, counts["responses"], delta["tokens"])
+                progress.response(actor, counts["responses"], delta["tokens"], metrics=response_metrics(delta, timing))
+                delta.update(timing_counts(timing))
                 for key, value in delta.items():
                     counts[key] += value
                 # Keep the reply and its usage as evidence, but never dispatch
@@ -861,7 +873,7 @@ def _retry_state(root, cfg, row):
 def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
-    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py")
+    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py", "telemetry.py")
     version = hashlib.sha256("".join(_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
@@ -956,6 +968,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
         str(p) for p in _RunHistory(out_root).scratch
     ]
     index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+             "prompt_cache": cfg["prompt_cache"],
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
@@ -1033,6 +1046,17 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
     max_pending_seals = max(arch["concurrency"] * 4, 8)
     agents, cohorts = Counter(), Counter()
     total_agents = 0
+    started = time.monotonic()
+
+    def publish(active_agents):
+        elapsed = time.monotonic() - started
+        delivered = 0
+        for stats in index["usage"].values():
+            stats["performance"] = performance(stats)
+            delivered += stats["timed_responses"]
+        index.update(updated_unix=time.time(), active_agents=active_agents, elapsed_seconds=round(elapsed, 3),
+                     responses_per_second=round(delivered / elapsed, 3) if elapsed else None)
+        _write_json(index_path, index)
 
     def record(result):
         in_progress.pop(result["cohort_id"], None)
@@ -1083,8 +1107,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 break
             # Publish admission and pending seals before yielding to the workers.
             # A hard stop must leave evidence even before the first archive exists.
-            index.update(updated_unix=time.time(), active_agents=total_agents)
-            _write_json(index_path, index)
+            publish(total_agents)
             interval = sched["status_interval_seconds"]
             if wake_at is not None:
                 interval = min(interval, max(0, wake_at - time.monotonic()))
@@ -1154,8 +1177,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 record({"cohort_id": row["cohort_id"], "status": "not_started", "reason": index["stop"]})
         await asyncio.gather(*(c.close() for c in clients.values()), return_exceptions=True)
         memory["reserved_mb"] = 0
-        index.update(updated_unix=time.time(), active_agents=0)
-        _write_json(index_path, index)
+        publish(0)
     return index
 
 
@@ -1270,9 +1292,15 @@ def main() -> int:
     if res["stop"]:
         print(res["stop"], flush=True)
     for alias, stats in res["usage"].items():
+        perf = stats["performance"]
+        share = perf["cache_read_fraction"]
+        cache = f"{share:.1%}" if share is not None else "n/a"
+        first = f"{perf['mean_ttft_ms']:.0f}ms" if perf["mean_ttft_ms"] is not None else "n/a"
+        cost = f"${perf['cost_usd']:.6f}" if perf["cost_usd"] is not None else "n/a"
         print(f"{alias}: {stats['requests']} requests ({stats['retries']} retries), "
               f"peak {stats['concurrency']['peak_inflight']} in flight, "
-              f"{stats['tokens']} tokens ({stats['cached_tokens']} cached)")
+              f"{stats['tokens']} tokens, cache read {cache} ({stats['cache_read_reports']}/{stats['usage_records']} reports), "
+              f"mean TTFT {first}, reported cost {cost}")
     return 1 if bad else 0
 
 
