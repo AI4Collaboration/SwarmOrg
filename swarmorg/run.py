@@ -610,6 +610,7 @@ def main() -> int:
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
             "max_turns_per_agent": cfg["max_turns_per_agent"], "cohort_seconds": cfg["cohort_seconds"],
+            "max_identical_tool_turns": cfg["max_identical_tool_turns"], "clock": CLOCK,
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],

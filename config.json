@@ -34,7 +34,7 @@
   "request_timeout_seconds": 300,
   "max_retries": 8,
   "max_attempts": 3,
-  "max_identical_tool_turns": 3,
+  "max_identical_tool_turns": 10,
   "max_run_tokens": 0,
   "max_run_cost_usd": 0,
   "gateway_limits": { "max_inflight": 512, "initial_inflight": 128, "rpm_limit": 0, "tpm_limit": 0 },

@@ -36,6 +36,7 @@ Check whether the cap of **up to 50 turns** interrupts coordination. Run from th
 
 - Start in a fresh `../swarmorg-pilot-50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
 - Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command and 3,600 seconds per swarm. No overrides or mid-run extensions.
+- **Early exit:** allow 10 consecutive identical tool turns before stopping a loop. A change in calls, returned results or candidate resets the count. A final answer or refusal ends that participant immediately; never prompt them to continue.
 - The CLI previews by default. **Keep the task, population and repeat filters** on paid commands. An unfiltered `--execute --allow-paid` can launch the entire study.
 
 ### Step 1: Install, build the sandbox image, and pass offline CI
@@ -104,6 +105,7 @@ python3.12 -m swarmorg.analyze ../swarmorg-pilot-50 --audit-turns --score --at-t
 Report one row per model, task and repetition:
 
 - **Budget:** elapsed time, tokens, `stop_counts`, median turns and `turn_budget.stopped_by_cap / N`. An answer on turn 50 counts as `reached_cap`, not a forced stop. Distinguish swarm deadlines from command timeouts.
+- **Short runs:** inspect `turn_budget.agents` for actual and unused turns, exit time, reason, last finish reason, repeat streak, unread messages at exit and `peer_messages_after_exit`. Distinguish early final answers from forced stops. N=16 alone cannot establish a swarm-size effect.
 - **Coordination:** `turn_budget.communication.capped_on_fresh_read` counts agents receiving new peer information with no turn left. `read_send_read_with_followup` requires three distinct turns and another response. Inspect turns 46–50 for actual handoffs, checks or corrections; message counts alone do not establish collaboration.
 - **Order:** `timeline.jsonl` and transcript `_clock` stamps share one host sequence and monotonic clock per swarm. `timeline.first_project_open` identifies the first observed opener per path. Repeated opens of the same file by one actor in one turn count once. An open is not proof of authorship, reading or a write.
 - **Outcome:** best circle packing at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`. Collatz claims stay pending independent review, never zero by default.

@@ -1180,32 +1180,67 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FileExistsError):
             await self.run_one(chat)
 
+    async def test_early_exit_audit_separates_unread_and_later_messages(self):
+        sent, exited = asyncio.Event(), asyncio.Event()
+
+        async def on_exit(actor):
+            if actor == "Research01":
+                exited.set()
+
+        async def respond(req):
+            msgs = req["messages"]
+            if "Research01," in msgs[0]["content"]:
+                await sent.wait()
+                return answer()
+            if len(msgs) == 3:
+                sent.set()
+                await exited.wait()
+            elif len(msgs) > 3:
+                return answer()
+            call = answer(command="fixture")
+            call["choices"][0]["message"]["tool_calls"][0]["function"] = {
+                "name": "send_message", "arguments": '{"to":"Research01","body":"note"}'}
+            return call
+
+        self.sandbox.kill_actor.side_effect = on_exit
+        await asyncio.wait_for(self.run_one(respond), timeout=2)
+        audit = analyze_cohort(self.root / "test", audit_turns=True)["turn_budget"]
+        actor = audit["agents"]["Research01"]
+        self.assertEqual(audit["early_final_answers"], 2)
+        self.assertEqual((actor["turns"], actor["unused_turns"]), (1, 49))
+        self.assertEqual(actor["exit"]["reason"], "final_answer")
+        self.assertEqual(actor["exit"]["unread_at_exit"]["direct"], 1)
+        self.assertEqual(actor["peer_messages_after_exit"], 1)
+        self.assertIsNone(actor["first_peer_read"])
+
     async def test_only_identical_consecutive_tool_results_stop(self):
-        self.cfg.update(max_tool_output_chars=20, max_identical_tool_turns=3)
+        self.cfg.update(max_tool_output_chars=20)
+        patience = self.cfg["max_identical_tool_turns"]
+        self.assertEqual(patience, 10)
         def reply(req):
             return answer(command="cat result") if "Research01," in req["messages"][0]["content"] else answer()
 
         chat = AsyncMock(side_effect=reply)
-        self.sandbox.exec_command.side_effect = [
-            {"exit_code": 0, "stdout": letter * 32} for letter in "ABCCC"
-        ]
+        outputs = "A" * (patience - 1) + "B" * patience
+        self.sandbox.exec_command.side_effect = [{"exit_code": 0, "stdout": c * 32} for c in outputs]
         summary = await self.run_one(chat)
         self.assertEqual(summary["finished"]["Research01"], "repeated_tools")
-        self.assertEqual(chat.await_count, 6)
+        self.assertEqual(chat.await_count, len(outputs) + 1)
+        self.assertEqual(summary["exit_details"]["Research01"]["identical_tool_streak"], patience)
         reg = json.loads((self.root / "test/registration.json").read_text())
         self.assertEqual(reg["schema"], "swarmorg-v5")
         msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
         last_tool = json.loads(msgs[-1]["content"])
         self.assertTrue(last_tool["output_truncated"])
         self.assertEqual(reg["max_turns_per_agent"], 50)
-        self.assertEqual(last_tool["turn"], "5/50")
+        self.assertEqual(last_tool["turn"], f"{len(outputs)}/50")
         inputs = run.SwarmOrgSandbox.call_args.args[0]
         env_txt = inputs["startup"]["Research01"]["/workspace/environment.txt"]
         self.assertIn("up to 50 turns", env_txt)
         self.assertIn("times out after 30 seconds", env_txt)
 
     async def test_silent_optimizer_keeps_earlier_results_without_score_feedback(self):
-        self.cfg.update(max_turns_per_agent=5)
+        self.cfg.update(max_turns_per_agent=5, max_identical_tool_turns=2)
         def reply(req):
             return answer(command="python search.py") if "Research01," in req["messages"][0]["content"] else answer()
 

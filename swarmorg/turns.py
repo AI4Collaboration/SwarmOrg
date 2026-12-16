@@ -23,11 +23,13 @@ def turn_budget(registration: dict, summary: dict) -> dict:
         if actor not in agents or detail["turn"] != agents[actor]["turns"] or detail["reason"] != stops.get(actor, "error"):
             raise ValueError("Inconsistent participant exit evidence")
         agents[actor]["exit"] = detail
+        agents[actor]["unused_turns"] = cap - detail["turn"]
     return {
         "max_turns_per_agent": cap, "cohort_seconds": registration.get("cohort_seconds"),
         "max_identical_tool_turns": registration.get("max_identical_tool_turns"),
         "min_turns": min(turns), "median_turns": median(turns), "max_turns": max(turns),
         "reached_cap": turns.count(cap),
+        "early_final_answers": sum(v["stop"] == "final_answer" and v["turns"] < cap for v in agents.values()),
         "stopped_by_cap": sum(v["stop"] == "turn_limit" for v in agents.values()),
         "agents": agents,
     }
@@ -135,6 +137,15 @@ class TurnAudit:
             info.update(peer_read_turns=len(r), send_turns=len(s), first_peer_read=first,
                         last_peer_read=max(r, default=None), turns_after_first_read=after,
                         first_read_send_read=again)
+            if "exit" in info:
+                # Delivery eligibility, not a claim that the stopped actor read anything.
+                pos = info["exit"]["messages_at_exit"]
+                if not 0 <= pos <= len(messages):
+                    raise ValueError("Invalid exit position in message history")
+                info["peer_messages_after_exit"] = sum(
+                    msg["sender"] != actor and (msg["scope"] != "direct" or actor in msg["recipients"])
+                    for msg in comms["messages"][pos:]
+                )
         budget["communication"] = {
             "peer_readers": len(remaining),
             "median_turns_after_first_read": median(remaining) if remaining else None,
