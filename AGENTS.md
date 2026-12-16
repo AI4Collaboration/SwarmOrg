@@ -5,5 +5,5 @@
 - Keep `oss_only: true` and dry-run by default. Execution of the supplied catalog requires an explicit gateway, `--execute` and `--allow-paid`.
 - Store API keys, tokens, and rollout trajectories outside Git. Do not publish run data from the runner.
 - Never overwrite existing completed or partial attempts; retries preserve earlier attempt directories.
-- If executing the study rather than editing code, follow `README.md` (`Instructions for the executing agent`) without changing `config.json`, task objectives, or study budgets.
+- For collection, follow `README.md` without changing the study settings. Confirm the lineup before paid calls, run `--pilot check` then `--pilot complete`, audit and stop. `--formal` requires separate approval.
 - Run `python3.12 scripts/check-ci` before pushing changes.

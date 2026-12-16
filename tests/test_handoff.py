@@ -46,6 +46,7 @@ class HandoffTests(unittest.TestCase):
         total = cells * len(roster) * config["repeats"]
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
         pilot_tasks = {"open-circle-packing", "open-collatz"}
+        self.assertEqual(config["pilot"], {"population": 16, "tasks": ["open-circle-packing", "open-collatz"]})
         pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
         top = text.split("## Model lineup", 1)[0]
         self.assertIn("Tonight's assignment: PILOT ONLY", top)
@@ -73,6 +74,7 @@ class HandoffTests(unittest.TestCase):
             for command, (count, is_exec) in zip(commands, expected, strict=True):
                 args = shlex.split(command)[1:]
                 is_pilot = command in pilot_commands
+                self.assertEqual("--formal" in args, not is_pilot)
                 self.assertEqual(args[args.index("--out") + 1],
                                  "../swarmorg-pilot-50" if is_pilot else "../swarmorg-v5")
                 if is_exec:
@@ -98,13 +100,18 @@ class HandoffTests(unittest.TestCase):
                 self.assertTrue(plan["requires_allow_paid"])
                 self.assertEqual(plan["max_identical_tool_turns"], 10)
                 self.assertEqual(plan["clock"], "swarmorg-monotonic-v1")
+                self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
                 if is_pilot:
                     self.assertEqual(plan["pilot_stage"], "check" if count == len(roster) else "complete")
                     tasks = {"open-circle-packing"} if count == len(roster) else pilot_tasks
                     self.assertEqual({r["population"] for r in plan["rows"]}, {16})
                     self.assertEqual({r["task"] for r in plan["rows"]}, tasks)
+                    self.assertEqual(Counter(r["alias"] for r in plan["rows"]),
+                                     {alias: count // len(roster) for alias, _ in roster})
                     self.assertEqual(plan["repeats"], 1 if count == len(roster) else config["repeats"])
                     self.assertEqual(plan["max_agent_turns"], count * 16 * config["max_turns_per_agent"])
+                else:
+                    self.assertIsNone(plan["pilot_stage"])
                 if count == total and not is_exec:
                     self.assertIn(f"{count:,} rollouts", text)
                     self.assertIn(f"{cells} task–size combinations", text)

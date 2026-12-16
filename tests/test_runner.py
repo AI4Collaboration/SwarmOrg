@@ -188,10 +188,25 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                          {"independent_review": 396, "construction": 396})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
+    def test_execution_requires_an_explicit_scope_and_separate_output_roots(self):
+        for flags in ([], ["--pilot", "check", "--formal"],
+                      ["--pilot", "check", "--out", str(self.root / PROTOCOL)],
+                      ["--formal", "--out", str(self.root / "swarmorg-pilot-50")]):
+            args = ["swarmorg-run", "--base-url", "http://localhost/v1", "--execute", "--allow-paid", *flags]
+            with self.subTest(flags=flags), patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO), \
+                    patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
+                main()
+            key.assert_not_called()
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_pilot_rejects_partial_rosters_and_budget_overrides_before_spend(self):
+        override = self.root / "options.json"
+        override.write_text('{"max_identical_tool_turns": 2}')
         for extra in (["--models", "haiku"], ["--tasks", "open-collatz"], ["--populations", "128"],
-                      ["--repeats", "1"], ["--max-turns", "12"], ["--no-analyze"]):
-            args = ["swarmorg-run", "--pilot", "check", "--execute", "--allow-paid", *extra]
+                      ["--repeats", "1"], ["--max-turns", "12"], ["--cohort-seconds", "300"],
+                      ["--config", str(override)], ["--no-analyze"]):
+            args = ["swarmorg-run", "--pilot", "check", "--base-url", "http://localhost/v1",
+                    "--execute", "--allow-paid", *extra]
             with self.subTest(extra=extra), patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO), \
                     patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
                 main()
@@ -203,16 +218,17 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.start.return_value = {"image_id": "fixture"}
         counts = Counter()
 
-        async def send(client, req):
-            counts[req["model"]] += 1
-            return answer(model=req["model"])
+        async def send(client, request, **kwargs):
+            model = json.loads(request.content)["model"]
+            counts[model] += 1
+            return httpx.Response(200, json=answer(model=model))
 
         def launch(stage):
             args = ["swarmorg-run", "--pilot", stage, "--out", str(out), "--base-url", "http://localhost/v1",
                     "--execute", "--allow-paid"]
             with patch.dict("os.environ", {}, clear=True), patch("sys.argv", args), \
                     patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO), \
-                    patch.object(ChatClient, "chat_completion", send):
+                    patch.object(httpx.AsyncClient, "send", send):
                 return main()
 
         with self.assertRaises(SystemExit):
@@ -221,6 +237,24 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(launch("check"), 0)
         self.assertEqual(len(counts), 11)
         self.assertEqual(set(counts.values()), {16})
+        ledger = out / "index.json"
+        original = ledger.read_bytes()
+        entry = json.loads(original)
+        for invalid in ({"usage": {}}, {"stop": "interrupted"},
+                        {"usage": {a: {**u, "usage_records": 0} for a, u in entry["usage"].items()}},
+                        {"usage": {"haiku": {"missing_usage_responses": 1}}}):
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                ledger.write_text(json.dumps({**entry, **invalid}))
+                launch("complete")
+        ledger.unlink()
+        with self.assertRaises(SystemExit):
+            launch("complete")
+        ledger.write_bytes(original)
+        with patch("swarmorg.run.analyze_cohort", return_value={"pilot_stage": "complete"}), \
+                self.assertRaises(SystemExit):
+            launch("complete")
+        self.assertEqual(set(counts.values()), {16})
+        self.assertEqual(launch("complete"), 0)
         self.assertEqual(launch("complete"), 0)
         self.assertEqual(set(counts.values()), {96})
         report = json.loads((out / "analysis.json").read_bytes())
@@ -244,10 +278,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["sandbox_memory"], {"budget_mb": 49152, "per_cohort_mb": {"128": 12288}})
         self.assertEqual(plan["total_cohorts"], 2)
         self.assertEqual(plan["matrix_sha256"], preview()["matrix_sha256"])
-        pilot = preview("--max-turns", "12", "--cohort-seconds", "300")
-        self.assertEqual((pilot["max_turns_per_agent"], pilot["cohort_seconds"]), (12, 300))
-        self.assertEqual(pilot["max_agent_turns"], 2 * 128 * 12)
-        self.assertNotEqual(pilot["matrix_sha256"], plan["matrix_sha256"])
+        custom = preview("--max-turns", "12", "--cohort-seconds", "300")
+        self.assertEqual((custom["max_turns_per_agent"], custom["cohort_seconds"]), (12, 300))
+        self.assertEqual(custom["max_agent_turns"], 2 * 128 * 12)
+        self.assertNotEqual(custom["matrix_sha256"], plan["matrix_sha256"])
         for m in plan["models"]:
             self.assertEqual(m["pacing"], {"max_inflight": 16, "rpm_limit": 240, "tpm_limit": 700000})
         with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
@@ -285,7 +319,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         for options, expected in ((["--allow-paid"], "--base-url"),
                                   (["--base-url", "https://gateway.invalid/v1"], "--allow-paid")):
             with self.subTest(options=options), patch.dict("os.environ", {}, clear=True), \
-                 patch("sys.argv", ["swarmorg-run", "--execute", *options]), \
+                 patch("sys.argv", ["swarmorg-run", "--pilot", "check", "--execute", *options]), \
                  patch("sys.stderr", new_callable=io.StringIO) as err, \
                  patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
                 main()
@@ -312,8 +346,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         result = {"total": len(roster), "completed": len(roster), "stop": "", "usage": {}}
         mapping = self.root / "map.json"
         mapping.write_text('{"neon":"gateway/neon-deployment"}')
-        args = ["swarmorg-run", "--model-map", str(mapping), "--tasks", "open-collatz", "--populations", "16",
-                "--repeats", "1", "--out", str(self.root), "--execute", "--allow-paid"]
+        args = ["swarmorg-run", "--pilot", "check", "--model-map", str(mapping),
+                "--out", str(self.root), "--execute", "--allow-paid"]
         with patch.dict("os.environ", {"OPENAI_API_KEY": "fixture-gateway", "OPENAI_BASE_URL": base}, clear=True), \
              patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
              patch("swarmorg.run.execute_matrix", return_value=result) as run:
@@ -466,7 +500,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
-                         {"default_models": ["haiku"]}, {"focused": {"populations": [1]}}):
+                         {"default_models": ["haiku"]}, {"focused": {"populations": [1]}},
+                         {"pilot": {"population": 128, "tasks": ["open-collatz"]}}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 path.write_text(json.dumps(override))
                 load_config(path)

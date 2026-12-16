@@ -37,7 +37,7 @@ Check whether the cap of **up to 50 turns** interrupts coordination. Run from th
 - Start in a fresh `../swarmorg-pilot-50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
 - Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command and 3,600 seconds per swarm. No overrides or mid-run extensions.
 - **Early exit:** allow 10 consecutive identical tool turns before stopping a loop. A change in calls, returned results or candidate resets the count. A final answer or refusal ends that participant immediately; never prompt them to continue.
-- **Always include `--pilot check` or `--pilot complete`.** Both select all 11 models. Model, task, population and repeat filters are rejected. Commands without `--execute` are previews.
+- **Use `--pilot check` then `--pilot complete`.** Both include all 11 models and reject selection filters. A missing stage blocks execution. Commands without `--execute` are previews.
 
 ### Step 1: Install, build the sandbox image, and pass offline CI
 
@@ -121,10 +121,10 @@ Flag model/task pairs where repeated forced stops interrupt ongoing work. Never 
 
 ### Step 5: Formal collection only after explicit approval
 
-Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives. Any longer calibration needs its own approved plan.
+Formal execution requires `--formal`. Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives.
 
 ```sh
-python3.12 -m swarmorg.run --out ../swarmorg-v5
+python3.12 -m swarmorg.run --formal --out ../swarmorg-v5
 ```
 
 Verify the approved IDs and fingerprint, `swarmorg-v5`, all 792 cells pending, and that `max_agent_turns` is `2164800` (**2,164,800 agent-turns**, not a token or cost estimate).
@@ -132,14 +132,14 @@ Verify the approved IDs and fingerprint, `swarmorg-v5`, all 792 cells pending, a
 Choose either two stages:
 
 ```sh
-python3.12 -m swarmorg.run --populations 16 64 --out ../swarmorg-v5 --execute --allow-paid
-python3.12 -m swarmorg.run --populations 128 --out ../swarmorg-v5 --execute --allow-paid
+python3.12 -m swarmorg.run --formal --populations 16 64 --out ../swarmorg-v5 --execute --allow-paid
+python3.12 -m swarmorg.run --formal --populations 128 --out ../swarmorg-v5 --execute --allow-paid
 ```
 
 Or one full launch:
 
 ```sh
-python3.12 -m swarmorg.run --out ../swarmorg-v5 --execute --allow-paid
+python3.12 -m swarmorg.run --formal --out ../swarmorg-v5 --execute --allow-paid
 ```
 
 ### Step 6: Monitor and resume until `pending_cohorts == 0`

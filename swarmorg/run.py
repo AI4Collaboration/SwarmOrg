@@ -255,25 +255,32 @@ def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
               if r["task"] == cfg["pilot"]["tasks"][0] and r["repeat"] == 1}
     if checks.keys() != cfg["models"].keys() or any(state != "skipped_archived" for state, _ in checks.values()):
         raise ValueError("Complete --pilot check for every model before --pilot complete")
+    responses = Counter()
     for alias, (_, path) in checks.items():
-        row = analyze_cohort(path, audit_turns=True)
+        row = analyze_cohort(path, audit_turns=True, include_scores=True)
         if (row.get("pilot_stage") != "check" or row["model"] != alias or not row["complete"]
                 or row["task"] != cfg["pilot"]["tasks"][0] or row["repeat"] != 1
                 or row["N"] != cfg["pilot"]["population"] or row["matrix_sha256"] != plan.matrix_digest
+                or row.get("sandbox_image_id") != plan.recorded_image or not plan.recorded_image
                 or row.get("model_identity") != "matched" or not row.get("timeline")
                 or row["usage"].get("missing_usage_responses") != 0):
             raise ValueError(f"Invalid pilot check for {alias}; inspect the evidence before expanding")
+        responses[alias] = row["usage"]["responses"]
     passed = False
+    metered = Counter()
     for ledger in (root / "index.json", *(root / "invocations").glob("*.json")):
         if ledger.is_file():
             entry = json.loads(ledger.read_bytes())
-            if any(u.get("missing_usage_responses") for u in entry.get("usage", {}).values()):
+            usage = entry.get("usage", {})
+            if any(u.get("missing_usage_responses") != 0 for u in usage.values()):
                 raise ValueError("Missing pilot usage; stop and report before expanding")
-            if (entry.get("pilot_stage") == "check" and entry.get("matrix_sha256") == plan.matrix_digest
-                    and entry.get("completed") == entry.get("total") == len(checks)
-                    and not entry.get("stop") and not entry.get("in_progress")):
-                passed = True
-    if not passed:
+            if entry.get("pilot_stage") == "check" and entry.get("matrix_sha256") == plan.matrix_digest:
+                # Resumed checks can span ledgers; retries can add billable records.
+                metered.update({alias: u.get("usage_records", 0) for alias, u in usage.items()})
+                if (entry.get("completed") == entry.get("total") == len(checks)
+                        and not entry.get("stop") and not entry.get("in_progress")):
+                    passed = True
+    if not passed or responses - metered:
         raise ValueError("Missing successful --pilot check ledger; restore it before expanding")
 
 
@@ -575,8 +582,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Preview or run the SwarmOrg focused matrix on one OpenAI-compatible gateway.",
                                  allow_abbrev=False)
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
-    ap.add_argument("--pilot", choices=("check", "complete"),
-                    help="All models: check the gateway first, then complete the independent pilot")
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument("--pilot", choices=("check", "complete"),
+                       help="All models: check the gateway first, then complete the independent pilot")
+    scope.add_argument("--formal", action="store_true", help="Explicitly select approved formal collection")
     ap.add_argument("--base-url", dest="api_base", type=str.strip, metavar="BASE_URL",
                     help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
     ap.add_argument("--prompt-cache", choices=prompt_cache.MODES,
@@ -623,6 +632,8 @@ def main() -> int:
         if (value := getattr(args, f"gateway_{key}")) is not None:
             cfg["gateway_limits"][key] = value
 
+    if args.execute and not (args.pilot or args.formal):
+        ap.error("Select --pilot check or --pilot complete; formal collection requires explicit --formal")
     pilot_root = f"swarmorg-pilot-{cfg['max_turns_per_agent']}"
     if args.pilot:
         if any((args.models, args.tasks, args.populations, args.repeats is not None, args.no_analyze)):
@@ -639,8 +650,10 @@ def main() -> int:
             args.tasks = args.tasks[:1]
             args.repeats = 1
     out = (args.out or Path("..") / (pilot_root if args.pilot else PROTOCOL)).expanduser().resolve()
-    if not args.pilot and out.name == pilot_root:
+    if not args.pilot and out.name.startswith("swarmorg-pilot-"):
         ap.error("The pilot directory requires --pilot check or --pilot complete")
+    if args.pilot and out.name == PROTOCOL:
+        ap.error("Use a separate pilot directory, not the formal study directory")
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
