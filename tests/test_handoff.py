@@ -68,7 +68,7 @@ class HandoffTests(unittest.TestCase):
             env = {"PYTHONPATH": str(ROOT), "OPENAI_BASE_URL": "https://gateway.invalid/v1"}
             work = Path(folder) / "work"
             work.mkdir()
-            fingerprints = set()
+            fingerprints = {True: set(), False: set()}
             selections = []
             for command, (count, is_exec) in zip(commands, expected, strict=True):
                 args = shlex.split(command)[1:]
@@ -85,7 +85,7 @@ class HandoffTests(unittest.TestCase):
                     preview_args = args
                 result = subprocess.check_output([sys.executable, "-B", *preview_args], cwd=work, env=env)
                 plan = json.loads(result)
-                fingerprints.add(plan["matrix_sha256"])
+                fingerprints[is_pilot].add(plan["matrix_sha256"])
                 selections.append({r["cohort_id"] for r in plan["rows"]})
                 self.assertEqual(len(selections[-1]), count)
                 self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
@@ -96,7 +96,10 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(plan["total_cohorts"], count)
                 self.assertEqual(plan["pending_cohorts"], count)
                 self.assertTrue(plan["requires_allow_paid"])
+                self.assertEqual(plan["max_identical_tool_turns"], 10)
+                self.assertEqual(plan["clock"], "swarmorg-monotonic-v1")
                 if is_pilot:
+                    self.assertEqual(plan["pilot_stage"], "check" if count == len(roster) else "complete")
                     tasks = {"open-circle-packing"} if count == len(roster) else pilot_tasks
                     self.assertEqual({r["population"] for r in plan["rows"]}, {16})
                     self.assertEqual({r["task"] for r in plan["rows"]}, tasks)
@@ -113,10 +116,12 @@ class HandoffTests(unittest.TestCase):
                     self.assertIn(f"{stress_turns:,} of the full {plan['max_agent_turns']:,}", text)
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
-            self.assertEqual(len(fingerprints), 1)
+            self.assertEqual([len(v) for v in fingerprints.values()], [1, 1])
+            self.assertTrue(fingerprints[True].isdisjoint(fingerprints[False]))
             smoke, calibration, full, main, stress, launch = selections
             self.assertEqual(full, launch)
-            self.assertTrue(smoke < calibration < main)
+            self.assertTrue(smoke < calibration)
+            self.assertTrue(calibration.isdisjoint(full))
             self.assertIn(f"{len(smoke)} `skipped_archived` and {len(calibration - smoke)} pending", pilot)
             for stage in (smoke, calibration - smoke):
                 self.assertIn(f"max_agent_turns = {len(stage) * 16 * config['max_turns_per_agent']}", pilot)

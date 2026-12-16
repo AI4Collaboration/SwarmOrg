@@ -188,6 +188,45 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                          {"independent_review": 396, "construction": 396})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
+    def test_pilot_rejects_partial_rosters_and_budget_overrides_before_spend(self):
+        for extra in (["--models", "haiku"], ["--tasks", "open-collatz"], ["--populations", "128"],
+                      ["--repeats", "1"], ["--max-turns", "12"], ["--no-analyze"]):
+            args = ["swarmorg-run", "--pilot", "check", "--execute", "--allow-paid", *extra]
+            with self.subTest(extra=extra), patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO), \
+                    patch("swarmorg.run.resolve_api_key") as key, self.assertRaises(SystemExit):
+                main()
+            key.assert_not_called()
+
+    def test_pilot_cannot_expand_without_sealed_checks_for_every_model(self):
+        out = self.root / "pilot"
+        run.SwarmOrgSandbox.resolve_image.return_value = "fixture"
+        self.sandbox.start.return_value = {"image_id": "fixture"}
+        counts = Counter()
+
+        async def send(client, req):
+            counts[req["model"]] += 1
+            return answer(model=req["model"])
+
+        def launch(stage):
+            args = ["swarmorg-run", "--pilot", stage, "--out", str(out), "--base-url", "http://localhost/v1",
+                    "--execute", "--allow-paid"]
+            with patch.dict("os.environ", {}, clear=True), patch("sys.argv", args), \
+                    patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO), \
+                    patch.object(ChatClient, "chat_completion", send):
+                return main()
+
+        with self.assertRaises(SystemExit):
+            launch("complete")
+        self.assertFalse(counts)
+        self.assertEqual(launch("check"), 0)
+        self.assertEqual(len(counts), 11)
+        self.assertEqual(set(counts.values()), {16})
+        self.assertEqual(launch("complete"), 0)
+        self.assertEqual(set(counts.values()), {96})
+        report = json.loads((out / "analysis.json").read_bytes())
+        self.assertEqual(Counter(r["pilot_stage"] for r in report), {"check": 11, "complete": 55})
+        self.assertEqual(Counter(r["model"] for r in report), {alias: 6 for alias in load_config()["models"]})
+
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
         args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-collatz",
                 "--populations", "128", "--repeats", "1", "--out", str(self.root)]

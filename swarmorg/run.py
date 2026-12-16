@@ -47,6 +47,9 @@ def _matrix_digest(cfg):
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
+    if cfg.get("pilot_stage"):
+        # Both pilot stages reuse the first checks, never formal-study cells.
+        study_settings["pilot"] = cfg["pilot"]
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
     inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py",
@@ -130,6 +133,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
     cache_fields = prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], catalog_id)
     return {
         "schema": PROTOCOL, "clock": CLOCK, "task": inputs["task_id"], "domain": inputs["domain"],
+        "pilot_stage": cfg.get("pilot_stage"),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -245,6 +249,34 @@ def _analyze_archives(root: Path):
         _write_json(output, rows)
 
 
+def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
+    """Do not start the second paid stage with a missing or unverifiable first stage."""
+    checks = {r["alias"]: state for r, state in zip(rows, plan.states, strict=True)
+              if r["task"] == cfg["pilot"]["tasks"][0] and r["repeat"] == 1}
+    if checks.keys() != cfg["models"].keys() or any(state != "skipped_archived" for state, _ in checks.values()):
+        raise ValueError("Complete --pilot check for every model before --pilot complete")
+    for alias, (_, path) in checks.items():
+        row = analyze_cohort(path, audit_turns=True)
+        if (row.get("pilot_stage") != "check" or row["model"] != alias or not row["complete"]
+                or row["task"] != cfg["pilot"]["tasks"][0] or row["repeat"] != 1
+                or row["N"] != cfg["pilot"]["population"] or row["matrix_sha256"] != plan.matrix_digest
+                or row.get("model_identity") != "matched" or not row.get("timeline")
+                or row["usage"].get("missing_usage_responses") != 0):
+            raise ValueError(f"Invalid pilot check for {alias}; inspect the evidence before expanding")
+    passed = False
+    for ledger in (root / "index.json", *(root / "invocations").glob("*.json")):
+        if ledger.is_file():
+            entry = json.loads(ledger.read_bytes())
+            if any(u.get("missing_usage_responses") for u in entry.get("usage", {}).values()):
+                raise ValueError("Missing pilot usage; stop and report before expanding")
+            if (entry.get("pilot_stage") == "check" and entry.get("matrix_sha256") == plan.matrix_digest
+                    and entry.get("completed") == entry.get("total") == len(checks)
+                    and not entry.get("stop") and not entry.get("in_progress")):
+                passed = True
+    if not passed:
+        raise ValueError("Missing successful --pilot check ledger; restore it before expanding")
+
+
 async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path,
                          analyze: bool = False, allow_paid: bool = False) -> dict[str, Any]:
     if not cfg["api_base"]:
@@ -263,6 +295,8 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         # Inventory and checksum the locked root once. Only pending work needs
         # a local Docker image; compare it with the digest found in that pass.
         plan = await finish_io(asyncio.to_thread(_prepare, rows, cfg, out_root))
+        if cfg.get("pilot_stage") == "complete":
+            await finish_io(asyncio.to_thread(_require_pilot_checks, rows, plan, cfg, out_root))
         image_id = plan.recorded_image
         if any(status == "pending" for status, _ in plan.states):
             resolved = await asyncio.to_thread(SwarmOrgSandbox.resolve_image, cfg)
@@ -321,6 +355,7 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
     scratch_roots = (evidence.remember_scratch_root(out_root, evidence.scratch_root(out_root, cfg), plan.scratch)
                      if queues else [str(p) for p in plan.scratch])
     index = {"protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest, "suite": cfg["default_suite"],
+             "pilot_stage": cfg.get("pilot_stage"),
              "prompt_cache": cfg["prompt_cache"],
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
@@ -540,6 +575,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Preview or run the SwarmOrg focused matrix on one OpenAI-compatible gateway.",
                                  allow_abbrev=False)
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
+    ap.add_argument("--pilot", choices=("check", "complete"),
+                    help="All models: check the gateway first, then complete the independent pilot")
     ap.add_argument("--base-url", dest="api_base", type=str.strip, metavar="BASE_URL",
                     help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
     ap.add_argument("--prompt-cache", choices=prompt_cache.MODES,
@@ -566,7 +603,7 @@ def main() -> int:
     ap.add_argument("--gateway-initial-inflight", type=int, help="First gateway window, capped at --gateway-max-inflight")
     ap.add_argument("--allow-paid", action="store_true", help="Acknowledge that gateway inference may be billed")
     ap.add_argument("--key-file", type=Path, default=None)
-    ap.add_argument("--out", type=Path, default=Path(f"../{PROTOCOL}"))
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--no-analyze", action="store_true")
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
@@ -586,7 +623,24 @@ def main() -> int:
         if (value := getattr(args, f"gateway_{key}")) is not None:
             cfg["gateway_limits"][key] = value
 
-    out = args.out.expanduser().resolve()
+    pilot_root = f"swarmorg-pilot-{cfg['max_turns_per_agent']}"
+    if args.pilot:
+        if any((args.models, args.tasks, args.populations, args.repeats is not None, args.no_analyze)):
+            ap.error("--pilot includes all models and fixes the tasks, population, repeats and analysis")
+        defaults = load_config()
+        if (not cfg["archiving"]["enabled"] or any(cfg[k] != defaults[k] for k in (
+                "thinking_level", "cohort_seconds", "max_turns_per_agent", "max_identical_tool_turns",
+                "command_timeout_seconds", "max_output_tokens", "max_tool_output_chars"))):
+            ap.error("--pilot requires archiving and the registered study budgets")
+        cfg["pilot_stage"] = args.pilot
+        args.populations = [cfg["pilot"]["population"]]
+        args.tasks = cfg["pilot"]["tasks"]
+        if args.pilot == "check":
+            args.tasks = args.tasks[:1]
+            args.repeats = 1
+    out = (args.out or Path("..") / (pilot_root if args.pilot else PROTOCOL)).expanduser().resolve()
+    if not args.pilot and out.name == pilot_root:
+        ap.error("The pilot directory requires --pilot check or --pilot complete")
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
@@ -606,6 +660,7 @@ def main() -> int:
         pending = [r for r, (status, _) in zip(rows, plan.states, strict=True) if status == "pending"]
         print(json.dumps({
             "protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest,
+            "pilot_stage": args.pilot,
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),

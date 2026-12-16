@@ -178,6 +178,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     served_models = summ.get("served_models")
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        "pilot_stage": reg.get("pilot_stage"),
         **identity,
         **({"turn_budget": budget} if budget else {}),
         **({"timeline": timeline} if timeline else {}),

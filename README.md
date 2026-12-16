@@ -37,7 +37,7 @@ Check whether the cap of **up to 50 turns** interrupts coordination. Run from th
 - Start in a fresh `../swarmorg-pilot-50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
 - Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command and 3,600 seconds per swarm. No overrides or mid-run extensions.
 - **Early exit:** allow 10 consecutive identical tool turns before stopping a loop. A change in calls, returned results or candidate resets the count. A final answer or refusal ends that participant immediately; never prompt them to continue.
-- The CLI previews by default. **Keep the task, population and repeat filters** on paid commands. An unfiltered `--execute --allow-paid` can launch the entire study.
+- **Always include `--pilot check` or `--pilot complete`.** Both select all 11 models. Model, task, population and repeat filters are rejected. Commands without `--execute` are previews.
 
 ### Step 1: Install, build the sandbox image, and pass offline CI
 
@@ -63,15 +63,15 @@ Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify
 Preview one circle-packing rollout per model:
 
 ```sh
-python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50
+python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50
 ```
 
-Expect `total_cohorts = pending_cohorts = 11`, `max_agent_turns = 8800`, `max_turns_per_agent = 50`, `cohort_seconds = 3600`. Record `matrix_sha256`.
+Expect `pilot_stage = check`, `total_cohorts = pending_cohorts = 11`, `max_agent_turns = 8800`, `max_turns_per_agent = 50`, `max_identical_tool_turns = 10` and `cohort_seconds = 3600`. Record `matrix_sha256`.
 
 **Stop for lineup confirmation.** Send the owner only the 11 `alias → catalog_id → model_id → expected_response_ids` entries, including version suffixes. Report any mismatch. Run only after approval of the lineup and pilot scope:
 
 ```sh
-python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-pilot-50 --execute --allow-paid
+python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50 --execute --allow-paid
 ```
 
 **Pass criteria for both stages:**
@@ -82,16 +82,16 @@ python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeat
 
 ### Step 4: Complete the pilot, audit and stop
 
-Add Collatz in the **same pilot root**. Three repetitions of both tasks give **66 pilot rollouts total, including the first 11**.
+Use the **same pilot root**. Three repetitions of `open-circle-packing` and `open-collatz` give **66 pilot rollouts total, including the first 11**.
 
 ```sh
-python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50
+python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50
 ```
 
-After Step 3 expect the same `matrix_sha256`, **11 `skipped_archived` and 55 pending** (`max_agent_turns = 44000`). On resume there may be fewer pending.
+Expect `pilot_stage = complete`, the same `matrix_sha256`, **11 `skipped_archived` and 55 pending** (`max_agent_turns = 44000`). A resume can have fewer pending. Live expansion requires all 11 verified checks.
 
 ```sh
-python3.12 -m swarmorg.run --tasks open-circle-packing open-collatz --populations 16 --repeats 3 --out ../swarmorg-pilot-50 --execute --allow-paid
+python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50 --execute --allow-paid
 ```
 
 Apply Step 3 checks with `completed == total == 66` and six rows per model. Re-run the Step 4 preview: require `pending_cohorts == 0` and 66 `skipped_archived`. Audit offline:
@@ -117,13 +117,11 @@ Flag model/task pairs where repeated forced stops interrupt ongoing work. Never 
 ---
 
 <details>
-<summary>Not for tonight: formal collection and longer pilots (separate approval required)</summary>
+<summary>Not for tonight: formal collection (separate approval required)</summary>
 
 ### Step 5: Formal collection only after explicit approval
 
-Freeze one budget across sizes and repetitions. The runner does not adjust turn caps per model. If approved for separate calibration, repeat Step 4 for the specified `--models` and `--tasks` at `--max-turns 60` and only then, if needed, 80. Use a fresh directory per cap, audit separately and compare at equal reported tokens.
-
-For the **approved 50-turn study** use a fresh sibling directory. Filters and output paths do not change the fingerprint. Never copy pilot files into the study or nest the two roots.
+Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives. Any longer calibration needs its own approved plan.
 
 ```sh
 python3.12 -m swarmorg.run --out ../swarmorg-v5
