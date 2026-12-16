@@ -510,9 +510,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         failures = 0
 
-        async def send(req, **kwargs):
+        async def send(request, **kwargs):
             nonlocal failures
-            if "Research01," in json.loads(req.content)["messages"][0]["content"] and failures < 2:
+            if "Research01," in json.loads(request.content)["messages"][0]["content"] and failures < 2:
                 failures += 1
                 return httpx.Response(502, headers={"Retry-After": "21"})
             return httpx.Response(200, json=answer())
