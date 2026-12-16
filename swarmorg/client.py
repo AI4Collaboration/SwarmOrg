@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from swarmorg import prompt_cache
 from swarmorg.identity import ModelIdentityError
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
@@ -438,6 +439,7 @@ class ChatClient:
         request_timeout: float = 300.0,
         max_run_cost_usd: float = 0.0,
         budget: RunBudget | None = None,
+        cache_mode: str = "auto",
     ):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
@@ -454,13 +456,19 @@ class ChatClient:
         self._drop_effort = False
         self._use_mct = False
         self._drop_stream_options = False
+        self._drop_cache_fields: set[str] = set()
         self.stats = {"requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
+                      "disabled_cache_fields": [],
                       "missing_usage_responses": 0, "concurrency": self.pacing.stats, **usage_counts({})}
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
+        if cache_mode == "openrouter" or prompt_cache.is_openrouter(api_base):
+            # Independent samples even if a gateway preset enables full response caching.
+            headers["X-OpenRouter-Cache"] = "false"
         self._client = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
             limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight, keepalive_expiry=30.0),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"},
+            headers=headers,
         )
 
     def _adapt(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -473,6 +481,8 @@ class ChatClient:
             body["max_completion_tokens"] = body.pop("max_tokens")
         if self._drop_stream_options:
             body.pop("stream_options", None)
+        for field in self._drop_cache_fields:
+            body.pop(field, None)
         return body
 
     def _learn_400(self, low: str, sent: dict) -> bool:
@@ -571,6 +581,9 @@ class ChatClient:
                             continue
                         status, headers, data, raw_resp = await self._post(url, raw, est, attempt, stream=bool(adapted.get("stream")))
                     break
+                if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
+                    self.budget.stop("Gateway replayed a cached response; independent sampling required")
+                    self.budget.check()
                 self._note_headers(headers)
                 retry_after = _retry_after(headers)
                 streamed = data is not None
@@ -640,6 +653,14 @@ class ChatClient:
                 self.budget.check()
             if "context length" in low or "maximum context" in low or "context_length_exceeded" in low:
                 raise ContextLengthError(detail[:300])
+            if status in (400, 422) or (status == 200 and last_error):
+                if rejected := prompt_cache.rejected_fields(low, adapted):
+                    # Adapt per model, including already queued callers. Never
+                    # mutate the actor's history or reset the HTTP retry budget.
+                    self._drop_cache_fields.update(rejected)
+                    self.stats["disabled_cache_fields"] = sorted(self._drop_cache_fields)
+                    if attempt < self.max_retries:
+                        continue
             if status == 400 and self._learn_400(low, adapted) and attempt < self.max_retries:
                 continue
             if status is not None and status not in RETRYABLE:

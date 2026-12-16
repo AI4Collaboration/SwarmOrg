@@ -1260,9 +1260,37 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             second = await execute_matrix(rows=two, cfg=self.cfg, api_key="mock", out_root=self.root)
             self.assertEqual([r["status"] for r in second["runs"]], ["skipped_archived", "archived"])
         self.assertEqual(len(seen_reqs), 32)
+        self.assertEqual(len({req["prompt_cache_key"] for req in seen_reqs}), 32)
         for req in seen_reqs:
             self.assertNotIn("reasoning", req)
             self.assertNotIn("reasoning_effort", req)
+
+    async def test_openrouter_session_stays_with_one_actor_across_turns_and_http_retries(self):
+        self.cfg["api_base"] = "https://openrouter.ai/api/v1"
+        self.sandbox.exec_command.return_value = {"ok": True, "exit_code": 0}
+        sessions = {}
+
+        async def send(request, **kwargs):
+            body = json.loads(request.content)
+            history = sessions.setdefault(body["session_id"], [])
+            history.append(body["messages"])
+            if len(history) == 1:
+                return httpx.Response(502)
+            return httpx.Response(200, json=answer(command="echo ok" if len(history) == 2 else None))
+
+        with patch.object(httpx.AsyncClient, "send", side_effect=send), \
+             patch.object(RunBudget, "_wait", new_callable=AsyncMock):
+            for attempt in ("one", "two"):
+                result = await run_cohort(task_id="open-circle-packing", population=2, model_cfg=self.model,
+                                          cfg=self.cfg, api_key="fixture", out_dir=self.root / attempt)
+                self.assertTrue(result["complete"])
+        self.assertEqual(len(sessions), 4)
+        for key, (failed, first, second) in sessions.items():
+            self.assertEqual(failed, first)
+            self.assertEqual(first, second[:1])
+            self.assertEqual([m["role"] for m in second], ["user", "assistant", "tool"])
+            self.assertNotIn(key, json.dumps(second))
+        self.assertEqual(self.sandbox.exec_command.await_count, 4)
 
     async def test_empty_assistant_message_retries_but_length_does_not(self):
         client = self.client(max_retries=2)

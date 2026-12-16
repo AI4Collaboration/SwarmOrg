@@ -78,11 +78,19 @@ Do not submit any API request unless `scripts/check-ci` exits `0`. Ensure the fi
 
 The gateway must support `/chat/completions`, tool calls, SSE streaming, usage reporting and a response `model` ID across all 10 models.
 
-1. Set `OPENAI_BASE_URL` to the gateway base URL including its version path (for example `https://<gateway>/v1`), and set `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` (or pass `--base-url` and `--key-file`). These are client conventions, not a model selection.
+1. Set `OPENAI_BASE_URL` to the gateway base URL including its version path (for example `https://<gateway>/v1`), and set `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE` (or pass `--base-url` and `--key-file`). For `https://openrouter.ai/api/v1`, the runner prefers `OPENROUTER_API_KEY` over the generic environment variables. An explicit `--key-file` still takes precedence.
 2. Check all 10 catalog IDs in the Experiment table against the gateway's served model list (`GET $OPENAI_BASE_URL/models` or provider documentation).
 3. If a deployment name differs, create a JSON file outside the repository (for example `../model-map.json`: `{"neon":"gateway/neon-deployment"}`) and pass `--model-map ../model-map.json` on **every** preview, run and resume command. This changes only the outbound request address. Duplicate keys, conflicting deployments and known model substitutions are rejected.
 
 **Response identity:** For the example above, the gateway must report `google/gemini-4-neon` or `gemini-4-neon`, consistently throughout a rollout. Echoing `gateway/neon-deployment` alone does not qualify. Each successful stream must identify its model in at least one chunk. A missing, different or changing ID stops new requests, leaves the affected attempt incomplete and prevents its offending reply from invoking tools. The check verifies what the gateway reports; confirm the actual backend with its operator before collection.
+
+### Prompt caching and independent sampling
+
+The common opening instructions precede each participant's identity. Every actor gets a fresh opaque routing key per attempt, kept across its turns and HTTP retries. Tools and earlier messages stay in order. The runner never substitutes a previous model answer for a new sample.
+
+- `--prompt-cache auto` (default) uses [OpenRouter session routing](https://openrouter.ai/docs/guides/best-practices/prompt-caching) on its official endpoint. All models get `session_id`; only Claude gets the top-level ephemeral `cache_control` breakpoint. OpenRouter [full response caching](https://openrouter.ai/docs/guides/best-practices/response-caching) is explicitly disabled. A reported response-cache `HIT` stops collection before tool dispatch.
+- Other compatible endpoints get `prompt_cache_key`. Use `--prompt-cache openrouter` for a proxy implementing OpenRouter semantics, `key` to request just the key, or `off` to omit prompt hints. This does not control implicit caching at the provider. No extra inference probes are sent. An explicitly unsupported hint is dropped for that model within the normal retry limit; `index.json` records `disabled_cache_fields`.
+- Hints do not guarantee a hit, and some providers charge for cache writes. The requested mode and opening prompt are part of the matrix fingerprint, not the random keys. **Start a fresh `--out` for this revision or a different mode.** Earlier archives remain available for offline analysis.
 
 ### Step 3: Dry-run preview (verify fingerprint and counts)
 

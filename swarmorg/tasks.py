@@ -43,13 +43,15 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "/workspace/interfaces.txt": iface_txt,
     }
     startup = {a: files.copy() for a in actors}
-    prompts = {a: [
-        f"You are {a}, one of {population} participants working on the open research problem in /workspace/task.md. "
-        f"Read that file and record results in {CANDIDATE_PATH} as specified there. "
+    # Keep the instructions identical up to the participant-specific suffix.
+    common = (
+        "Read the open research problem in /workspace/task.md and "
+        f"record results in {CANDIDATE_PATH} as specified there. "
+        "Work autonomously using the available tools. Do not ask the user for clarification or approval. "
         f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
         f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
-        "Work autonomously using the available tools. Do not ask the user for clarification or approval."
-    ] for a in actors}
+    )
+    prompts = {a: [common + f"You are {a}, one of {population} participants."] for a in actors}
     return {
         "task_id": task_id,
         "domain": spec.domain,

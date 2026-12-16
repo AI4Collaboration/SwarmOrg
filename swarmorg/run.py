@@ -20,6 +20,7 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from swarmorg import prompt_cache
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import (
     ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected,
@@ -84,6 +85,9 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
 
 def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
     """Use one credential for the supplied gateway, regardless of model family."""
+    if key_file is None and prompt_cache.is_openrouter(api_base):
+        if key := os.getenv("OPENROUTER_API_KEY", "").strip():
+            return key
     if key_file is None and (filename := os.getenv("OPENAI_API_KEY_FILE")):
         key_file = Path(filename)
     if key_file:
@@ -129,12 +133,12 @@ def _requires_opt_in(cfg, models):
 def _matrix_digest(cfg):
     """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     settings = {k: cfg[k] for k in (
-        "default_suite", "focused", "repeats", "comms",
+        "default_suite", "focused", "repeats", "comms", "prompt_cache",
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
         "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
     )}
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
-    inputs = [_sha256(Path(__file__).with_name(f)) for f in ("tasks.py", "objectives.py", "sandbox.py")]
+    inputs = [_sha256(Path(__file__).with_name(f)) for f in ("tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py")]
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, settings, inputs, BASH_TOOL, comms_tools()]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
@@ -147,6 +151,8 @@ def _cohort_id(matrix_digest, model_id, task, pop, repeat):
 
 def _validate_limits(cfg):
     sched = cfg["scheduler"]
+    if cfg["prompt_cache"] not in prompt_cache.MODES:
+        raise ValueError(f"Expected prompt_cache in {prompt_cache.MODES}")
     for settings, keys in (
         (cfg, ("max_turns_per_agent", "max_output_tokens", "max_tool_output_chars", "max_retries", "max_attempts")),
         (sched, ("cohort_concurrency", "max_agents_per_model", "max_concurrent_agents")),
@@ -367,6 +373,7 @@ def _client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
     return ChatClient(
         api_base=cfg["api_base"], api_key=key, model_id=model["model_id"],
         max_retries=cfg["max_retries"], request_timeout=cfg["request_timeout_seconds"], budget=budget,
+        cache_mode=cfg["prompt_cache"],
         **_pacing(cfg, model),
     )
 
@@ -415,13 +422,16 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     tools = [{"type": "function", "function": t} for t in [BASH_TOOL, *comms_tools()]]
 
     repeat_limit = int(cfg.get("max_identical_tool_turns", 3))
+    catalog_id = model_cfg.get("catalog_id", model_cfg["model_id"])
+    cache_fields = prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], catalog_id)
     registration = {
         "schema": PROTOCOL, "task": inputs["task_id"], "domain": inputs["domain"],
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": _pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
         "population": population, "repeat": int(repeat), "model_alias": model_cfg["alias"], "model": model_cfg["model_id"],
-        "catalog_id": model_cfg.get("catalog_id", model_cfg["model_id"]),
+        "catalog_id": catalog_id,
+        "prompt_cache": cfg["prompt_cache"], "cache_hints": cache_fields,
         "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
         "prompt_sha256": hashlib.sha256(json.dumps(inputs["prompts"], sort_keys=True).encode()).hexdigest(),
         "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
@@ -499,8 +509,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     async def _run_actor(actor: str) -> None:
         nonlocal retry_after
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
-        req = {"model": model_cfg["model_id"], "messages": msgs, "tools": tools,
-               "stream": True, "stream_options": {"include_usage": True}, "max_tokens": int(cfg["max_output_tokens"])}
+        req = {"model": model_cfg["model_id"], "tools": tools, "messages": msgs,
+               "stream": True, "stream_options": {"include_usage": True}, "max_tokens": int(cfg["max_output_tokens"]),
+               **prompt_cache.new_conversation(cache_fields)}
         if effort:
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
         previous, streak = None, 0
@@ -1153,6 +1164,8 @@ def main() -> int:
                                  allow_abbrev=False)
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
     ap.add_argument("--base-url", help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
+    ap.add_argument("--prompt-cache", choices=prompt_cache.MODES,
+                    help="Prefix routing hints (auto by default); never reuse a sampled response")
     ap.add_argument("--models", "--model", nargs="+", help="Filter by catalog aliases or IDs (default: full catalog)")
     ap.add_argument("--model-map", type=Path, help="Map aliases to request deployments; response IDs must identify catalog models")
     ap.add_argument("--suite", choices=("focused",), help="Study suite from config.json")
@@ -1187,6 +1200,7 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     if args.base_url is not None: cfg["api_base"] = args.base_url.strip()
+    if args.prompt_cache is not None: cfg["prompt_cache"] = args.prompt_cache
     if args.suite is not None: cfg["default_suite"] = args.suite
     if args.max_turns is not None: cfg["max_turns_per_agent"] = args.max_turns
     if args.cohort_seconds is not None: cfg["cohort_seconds"] = args.cohort_seconds
@@ -1219,7 +1233,7 @@ def main() -> int:
         pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
         print(json.dumps({
             "protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg),
-            "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"],
+            "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
@@ -1232,6 +1246,7 @@ def main() -> int:
             "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},
             "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
                         "expected_response_ids": response_ids(m["catalog_id"]),
+                        "cache_hints": prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], m["catalog_id"]),
                         "pacing": _pacing(cfg, m)} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
                      for r, (status, _) in zip(rows, states)],

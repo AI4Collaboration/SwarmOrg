@@ -1,5 +1,6 @@
 {
   "api_base": "",
+  "prompt_cache": "auto",
   "default_suite": "focused",
   "repeats": 3,
   "focused": {
