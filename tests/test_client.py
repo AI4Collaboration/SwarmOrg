@@ -258,6 +258,33 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             data = await client.chat_completion({})
         self.assertEqual(data["choices"][0]["message"]["content"], "ok")
         self.assertEqual(client.stats["retries"], 1)
+        self.assertEqual(client.stats["incomplete_streams"], 1)
+        self.assertEqual(client.stats["missing_usage_responses"], 1)
+        self.assertEqual(client.pacing.stats["backoffs"], 0)
+
+    async def test_partial_stream_with_error_event_respects_spend_stop_and_never_returns_partial_tools(self):
+        events = (
+            'data: {"model":"mock","choices":[{"delta":{"tool_calls":[{"id":"c","index":0,'
+            '"function":{"name":"bash","arguments":"{}"}}]}}]}\n\n'
+            'data: {"error":{"code":"upstream_stream_interrupted","type":"server_error"}}\n\n'
+        )
+        for cap in (0, 1000):
+            client = self.client(max_retries=2, budget=RunBudget(max_tokens=cap))
+            client._client.send = AsyncMock(side_effect=[
+                httpx.Response(200, headers={"content-type": "text/event-stream"}, content=events),
+                answer({"total_tokens": 7}),
+            ])
+            client.budget._wait = AsyncMock()
+            if cap:
+                with self.assertRaises(FatalProviderError):
+                    await client.chat_completion({"stream": True})
+                client._client.send.assert_awaited_once()
+            else:
+                reply = await client.chat_completion({"stream": True})
+                self.assertEqual(reply["choices"][0]["message"], {"content": "ok"})
+                self.assertEqual(client.stats["retries"], 1)
+            self.assertEqual(client.stats["missing_usage_responses"], 1)
+            self.assertEqual(client.pacing.stats["backoffs"], 0)
 
     async def test_policy_filter_errors_raise_content_filter_error(self):
         from swarmorg.client import ContentFilterError
@@ -269,9 +296,11 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             client = self.client(resp)
             with self.assertRaises(ContentFilterError):
                 await client.chat_completion({})
-        client = self.client(httpx.Response(400, json={"error": {"code": "invalid_request_error", "message": "Bad JSON schema"}}))
-        with self.assertRaises(RequestRejected):
-            await client.chat_completion({})
+        for msg in ("Bad JSON schema", "Unsupported property content_filter in JSON schema"):
+            client = self.client(httpx.Response(400, json={"error": {"code": "invalid_request_error", "message": msg}}))
+            with self.assertRaises(RequestRejected):
+                await client.chat_completion({})
+            client._client.post.assert_awaited_once()
 
     async def test_quota_denial_inside_rate_limit_does_not_retry(self):
         client = self.client(httpx.Response(429, json={"error": {"code": "insufficient_quota"}}))

@@ -52,6 +52,8 @@ The task file specifies the JSON format. At bash completion the runner snapshots
 
 Follow these steps on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 10 models. Use a fresh output directory for this roster; the matrix fingerprint differs from earlier rosters.
 
+After setup, with `OPENAI_BASE_URL` and `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE`) configured, one Step 5 command schedules, retries, seals and analyzes the selected scope. No separate model processes or external retry loop are needed. Without `--execute` the CLI only previews. Execution of the supplied catalog also requires `--allow-paid`.
+
 ### Hard rules (do not change)
 
 - Do **not** edit `config.json`, `swarmorg/*.py`, task definitions, or study budgets (`thinking_level`, `max_turns_per_agent=40`, `max_output_tokens=65536`, `cohort_seconds=3600`, `command_timeout_seconds=30`, `repeats=3`).
@@ -97,9 +99,9 @@ Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
 - All 10 `models` show the intended `catalog_id`, outbound `model_id` and `expected_response_ids`.
 - Both preview commands output the exact same `matrix_sha256`.
 
-### Step 4: Live 10-model smoke test (into the real `--out`)
+### Step 4: Live 10-model smoke test for a new gateway
 
-Run one `N=16`, repeat-1 construction cell for every model first. All 10 archived cells are reused in Step 5:
+For a new or changed gateway, check one `N=16`, repeat-1 construction cell per model first. All 10 archived cells are reused in Step 5. Already verified deployments can go straight to Step 5.
 
 ```sh
 python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeats 1 --out ../swarmorg-v5 --execute --allow-paid
@@ -130,11 +132,11 @@ No concurrency flags are required. Keep `--model-map ../model-map.json` if used 
 - Per-model caps: `--max-inflight`, `--rpm-limit`, `--tpm-limit` (default: 128 in-flight per model), or per-model overrides inside `--config ../pacing.json`.
 - Scheduler / host overrides via `--config ../pacing.json`, for example `{"scheduler":{"cohort_concurrency":10,"max_agents_per_model":128,"max_concurrent_agents":512},"archiving":{"concurrency":2,"scratch_dir":"/fast-ssd/swarmorg-scratch"}}`. Keep `max_concurrent_agents` and `max_agents_per_model` at least `128` whenever `N=128` is selected.
 - `--models`, `--tasks`, `--populations`, and `--repeats` can narrow a launch into the same `--out` (for example running one model family at a time).
-- Only pass `--max-run-cost-usd` if you verified the gateway reports numeric `usage.cost`.
+- Only pass `--max-run-cost-usd` if you verified the gateway reports numeric `usage.cost`. Both this and `--max-run-tokens` stop **new** requests at the reported threshold, including retries. Concurrent requests already in flight can still incur charges. Use a provider-side cap for a hard spending limit.
 
 ### Step 6: Monitor and resume until `pending_cohorts == 0`
 
-- Watch `../swarmorg-v5/index.json`. While running, it refreshes on transitions and every `scheduler.status_interval_seconds` (default 15) during long rollouts. Check `active_agents`, `sandbox_memory`, `gateway_concurrency` (actual `inflight` vs `current_limit`), per-model `usage`, `completed`, `in_progress` and `stop`.
+- Watch `../swarmorg-v5/index.json`. While running, it refreshes on transitions and every `scheduler.status_interval_seconds` (default 15) during long rollouts. Check `active_agents`, `sandbox_memory`, `gateway_concurrency` (actual `inflight` vs `current_limit`), per-model `usage`, `completed`, `in_progress`, `retry_history` and `stop`.
 - If an invocation exits nonzero, inspect `index.json` (`stop`) and each incomplete attempt's `summary.json` (`reason`, `errors`, `finished`). Lower pacing caps if rate-limited or resolve host/disk errors, then **re-run the exact same Step 5 command** against the same `--out`. Completed archives are checksum-verified and skipped (`skipped_archived`); incomplete attempts stay untouched and retry in fresh `-attempt-NN` directories.
 - If preflight stops with `Missing archive`, `Unpaired archive evidence`, `Missing started attempt`, or `Recorded scratch`, restore the missing file or remount the original scratch volume and preview again. Do not delete `index.json` to force a retry.
 
@@ -159,7 +161,11 @@ HTTP limits are separate and can be smaller than a swarm:
 - Every attempt uses both per-model and shared gateway rolling request windows. Token pacing estimates in-flight demand and accounts for reported usage; it is not a hard token cap.
 - The gateway doubles its window after each clean startup window until it reaches the ceiling. HTTP 429/503/529 slows the affected model (or the gateway for `X-RateLimit-Scope: global`). Each overload wave halves that limit once. After congestion, successful windows restore it by a quarter and immediately wake queued callers. Waiting through a cooldown consumes no HTTP slot.
 
-**Retries.** `max_retries` allows 8 HTTP attempts in total per turn, including the first send. Transient network errors, overloads, rate limits and unfinished streams back off with jitter, respecting `Retry-After`. A retry can incur gateway charges. Invalid credentials, explicit quota/billing denials and spend stops halt new requests across models. `max_attempts` allows up to 3 sandbox starts **before registration**, releasing agent slots during backoff. A registered rollout is never automatically rerun; resume explicitly to retry incomplete cells in fresh directories.
+**Retries.** Both levels are automatic, bounded and included in the same invocation's usage ledger. Either can incur additional charges.
+
+- `--max-retries` (`max_retries`, default 8) counts HTTP attempts **including the first send** for one turn. Temporary transport failures, overload, rate limits and interrupted streams back off with jitter and honor `Retry-After`. A partial stream never dispatches tools. An interruption without usage is recorded as unknown usage and stops the run if a spend threshold is enabled.
+- `--max-attempts` (`max_attempts`, default 3) counts **fresh attempts per cell per invocation**, including the initial attempt. On startup failure, exhausted transient HTTP retries or sandbox RPC timeouts, the runner closes the sandbox, releases its slots, preserves the failed directory and queues a new `-attempt-NN` after backoff. The entire swarm starts fresh; no tool is retried in the previous attempt. `retry_history` records scheduled retries. Use `--max-attempts 1` to disable whole-swarm retries.
+- A normal command timeout (exit 124), a swarm deadline, a permanent request rejection, export failure or operator cancellation is not a reason for an automatic fresh attempt. Credential/billing denials, spend stops, model identity errors and sealing failures stop new requests across models. An explicit resume starts a new invocation and its own budget.
 
 **Completion.** A participant hitting `length`, `context_limit` or `content_filter` stops individually, without dispatching truncated tools. If these are the only stops across the entire swarm, the attempt is `all_participants_limited`: it remains incomplete, retains its evidence and does not count toward the matrix. Review `stop_counts` separately from scores: a completed rollout need not have a valid candidate. Older v5 records that incorrectly marked an all-limited cohort complete are flagged on analysis and block resume. Preserve those records and rerun only the affected cell in a separate output directory.
 

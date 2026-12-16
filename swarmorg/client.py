@@ -16,6 +16,7 @@ from swarmorg.identity import ModelIdentityError
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
+STREAM_INTERRUPTED = frozenset({"upstream_stream_interrupted", "stream_interrupted"})
 _RESET_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?")
 
 
@@ -32,7 +33,15 @@ class ContentFilterError(RuntimeError):
 
 
 class RequestRejected(RuntimeError):
-    """A request that cannot be retried unchanged."""
+    """The client cannot return a dispatchable response for this turn."""
+
+
+class RetryExhausted(RequestRejected):
+    """Only transient failures may qualify for a fresh, separately recorded rollout."""
+
+    def __init__(self, message: str, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class _IncompleteStream(Exception):
@@ -246,43 +255,51 @@ def _retry_after(headers: httpx.Headers) -> float | None:
     return milliseconds / 1000 if milliseconds is not None else None
 
 
+def _error_tags(error: Any) -> set[str]:
+    if not isinstance(error, dict):
+        return set()
+    return {str(error.get(k, "")).lower() for k in ("code", "type", "status")}
+
+
 def _error_status(status: int, error: Any) -> int:
     """Some compatible gateways carry provider errors inside an HTTP 200 stream."""
     info = error if isinstance(error, dict) else {}
-    tags = {str(info.get(k, "")).lower() for k in ("code", "type", "status")}
+    tags = _error_tags(error)
     if tags & {"insufficient_quota", "insufficient_credits", "billing_hard_limit_reached"}:
         return 402
-    if status != 200:
-        return status
     if tags & {"invalid_api_key", "authentication_error", "unauthenticated"}:
         return 401
+    if status != 200:
+        return status
     if code := _count(info.get("code")):
         if 400 <= code < 600:
             return code
     if tags & {"rate_limit_error", "rate_limit_exceeded", "resource_exhausted"}:
         return 429
-    if tags & {
-        "overloaded_error", "server_error", "unavailable", "service_unavailable",
-        "upstream_stream_interrupted", "stream_interrupted", "upstream_error",
-        "bad_gateway", "gateway_timeout",
-    }:
+    if tags & STREAM_INTERRUPTED:
+        return 502
+    if tags & {"overloaded_error", "server_error", "unavailable", "service_unavailable"}:
         return 503
+    if "gateway_timeout" in tags:
+        return 504
+    if tags & {"upstream_error", "bad_gateway"}:
+        return 502
     if "at capacity" in str(error).lower():
         return 503
     return status
 
 
 def _is_content_filter(low: str, error: Any) -> bool:
-    info = error if isinstance(error, dict) else {}
-    tags = {str(info.get(k, "")).lower() for k in ("code", "type", "status")}
+    tags = _error_tags(error)
     if tags & {"content_filter", "content_policy_violation", "moderation_blocked"}:
         return True
-    if "invalid_prompt" in tags and any(w in low for w in ("usage policy", "safety", "flagged", "policy")):
+    if "invalid_prompt" in tags and any(w in low for w in ("usage policy", "safety", "flagged")):
         return True
-    return any(p in low for p in (
-        "content_filter", "content_policy_violation", "violating our usage policy",
-        "request blocked", "safety filter", "blocked by safety",
-    ))
+    # A schema error mentioning an unsupported 'content_filter' field isn't a refusal.
+    message = str(error.get("message", "")).lower() if isinstance(error, dict) else low
+    return message.strip().removesuffix(".") == "request blocked" or any(
+        p in message for p in ("violating our usage policy", "blocked by safety", "blocked by the safety filter")
+    )
 
 
 async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
@@ -403,6 +420,7 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
         out["_model_conflict"] = True
     if error is not None:
         out["error"] = error
+        out["_partial_output"] = any(v for k, v in msg.items() if k != "role")
     return out
 
 
@@ -495,7 +513,7 @@ class ChatClient:
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw)
                 return resp.status_code, resp.headers, None, resp.content
-        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError):
+        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected):
             if saw_200:
                 # As with unreadable JSON, do not retry unknown spend under a hard cap.
                 self._record({}, est)
@@ -570,7 +588,9 @@ class ChatClient:
                 choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
                 error = error or choice.get("error")
                 last_error = error
-                if usage or (status == 200 and not error):
+                interrupted = bool(error and _error_tags(error) & STREAM_INTERRUPTED)
+                # Partial output can be billable even when a gateway ends the stream with an error.
+                if usage or (status == 200 and (not error or interrupted or (streamed and data.get("_partial_output")))):
                     self._record(usage or {}, est)
                 if streamed and data.get("_model_conflict"):
                     raise ModelIdentityError("Gateway returned conflicting model IDs in one stream")
@@ -580,6 +600,9 @@ class ChatClient:
                     finish, msg = choice.get("finish_reason"), choice.get("message")
                     if error:
                         status, detail = _error_status(status, error), str(error)
+                        if interrupted and status == 502:
+                            # A broken stream is not evidence that every actor is over capacity.
+                            raise _IncompleteStream(detail[:400])
                     elif finish == "error":
                         status, detail = 502, "Upstream generation failed"
                     elif isinstance(msg, dict):
@@ -606,8 +629,6 @@ class ChatClient:
             except _IncompleteStream as exc:
                 # The actor has not seen this message and no tools in it have been dispatched.
                 self.stats["incomplete_streams"] += 1
-                if attempt == self.max_retries:
-                    raise RequestRejected(str(exc)) from exc
                 detail, status = str(exc), None
             except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 detail = f"{type(exc).__name__}: {exc}"
@@ -641,8 +662,9 @@ class ChatClient:
                     self.gateway.overload(shared_generation, delay)
                 else:
                     self.pacing.overload(generation, delay)
+            self.budget.check()  # A billed failure may have exhausted the invocation budget.
             if attempt == self.max_retries:
-                raise RuntimeError(f"Request failed after {attempt} attempts ({status}): {detail[:400]}")
+                raise RetryExhausted(f"Request failed after {attempt} attempts ({status}): {detail[:400]}", delay)
             if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
                 await self.budget._wait(delay)
 

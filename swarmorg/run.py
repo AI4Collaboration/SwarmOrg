@@ -22,7 +22,8 @@ from urllib.parse import urlparse
 
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import (
-    ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts,
+    ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected,
+    RequestWindow, RetryExhausted, RunBudget, usage_counts,
 )
 from swarmorg.comms import MessageBus, comms_tools
 from swarmorg.identity import (
@@ -426,6 +427,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
         "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
         "command_timeout_seconds": cfg["command_timeout_seconds"],
         "request_timeout_seconds": cfg["request_timeout_seconds"], "max_retries": cfg["max_retries"],
+        "max_attempts": cfg["max_attempts"],
         "comms": ccfg,
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
@@ -443,6 +445,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     served_models: Counter[str] = Counter()
     expected_ids = response_ids(registration["catalog_id"])
     finished, errors = {}, {}
+    retry_after = 0.0
     tr_dir = out_dir / "transcripts"
     tr_dir.mkdir(exist_ok=True)
     effort = None if str(cfg.get("thinking_level") or "").lower() in ("", "none", "off") else cfg["thinking_level"]
@@ -494,6 +497,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     saves = {}
 
     async def _run_actor(actor: str) -> None:
+        nonlocal retry_after
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         req = {"model": model_cfg["model_id"], "messages": msgs, "tools": tools,
                "stream": True, "stream_options": {"include_usage": True}, "max_tokens": int(cfg["max_output_tokens"])}
@@ -566,6 +570,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             finished[actor] = "cancelled"
             raise
         except Exception as exc:
+            if isinstance(exc, RetryExhausted):
+                retry_after = max(retry_after, exc.retry_after)
             errors[actor] = repr(exc)
             raise
         finally:
@@ -592,6 +598,10 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             reason = "model_identity_error"
         elif exc.subgroup(FatalProviderError):
             reason = "provider_rejected"
+        elif exc.split((RetryExhausted, TimeoutError))[1] is None:
+            # Only if every failure was transient. A command reaching its own
+            # deadline returns exit 124, not an RPC TimeoutError.
+            reason = "transient_error"
         elif exc.subgroup(RequestRejected):
             reason = "request_rejected"
         else:
@@ -610,6 +620,8 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
             if isinstance(result, BaseException):
                 errors[f"save_{name}"] = repr(result)
 
+    if reason == "transient_error" and any(k == "export_final" or k.startswith("save_") for k in errors):
+        reason = "export_error"
     if reason == "all_finished":
         if errors:
             reason = "export_error"
@@ -618,6 +630,7 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     summary = checked_outcome({
         "complete": not errors and reason == "all_finished" and len(finished) == population,
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
+        **({"retry_after_seconds": retry_after} if reason == "transient_error" else {}),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
         "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
@@ -670,12 +683,12 @@ class _RunHistory:
             runs = index.get("runs", [])
             if "in_progress" not in index and index.get("total") != len(runs):
                 interrupted_legacy = True
-            for entry in (*runs, *index.get("in_progress", {}).values()):
+            for entry in (*runs, *index.get("in_progress", {}).values(), *index.get("retry_history", [])):
                 status = entry["status"]
                 cid = entry["cohort_id"]
                 if status in ("archived", "skipped_archived", "complete", "pending_archive", "archive_error"):
                     self.completed[cid] = entry.get("path") or status
-                elif status == "running":
+                elif status in ("running", "retry_wait"):
                     self.started[cid].add(Path(entry["path"]).name)
         self.scratch = [Path(p) for p in dict.fromkeys(found) if isinstance(p, str) and p]
         # Older invocations could die before indexing any individual attempts.
@@ -821,7 +834,7 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
         yield state
 
 
-def _startup_retry(root, cfg, row):
+def _retry_state(root, cfg, row):
     """The root is already locked and preflighted. Other cohorts may be sealing concurrently."""
     dest, work = _paths(root, cfg, row)
     rel = Path(row["alias"]) / f"n{row['population']}"
@@ -936,6 +949,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
              "scheduler": sched, "sandbox_memory": memory, "peak_active_agents": 0, "in_progress": in_progress,
+             "max_attempts": cfg["max_attempts"], "max_retries": cfg["max_retries"], "retry_history": [],
              "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
     if not queues and not to_seal:
         return index
@@ -964,19 +978,23 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 _write_json(rdir / "summary.json", last)
         if last.get("complete"):
             return {"cohort_id": cid, "status": "complete", "path": str(rdir)}
-        # Retry startup only. A registered attempt may already have spent tokens.
+        startup_failed = last["reason"] == "runner_exception" and not (rdir / "registration.json").exists()
         if (not budget.stopped and attempt < cfg["max_attempts"]
-                and last["reason"] == "runner_exception" and not (rdir / "registration.json").exists()):
-            return {"cohort_id": cid, "status": "retry_startup", "path": str(rdir), "attempt": attempt, "summary": last}
+                and (startup_failed or last["reason"] == "transient_error")):
+            return {"cohort_id": cid, "status": "retry", "path": str(rdir), "attempt": attempt, "summary": last}
         return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
 
-    async def _backoff_startup(r, rdir, attempt, last):
+    async def _backoff(r, rdir, attempt, last, delay):
         cid = r["cohort_id"]
         try:
-            await budget._wait(min(60.0, 15.0 * attempt))
+            await budget._wait(delay)
         except FatalProviderError:
             return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-        status, next_dir = await asyncio.to_thread(_startup_retry, out_root, cfg, r)
+        if last["reason"] == "transient_error" and not all(
+                (rdir / name).is_file() for name in ("registration.json", "summary.json")):
+            budget.stop(f"Missing failed attempt at {rdir}; restore its evidence before retrying")
+            return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+        status, next_dir = await asyncio.to_thread(_retry_state, out_root, cfg, r)
         if status != "pending":
             return {"cohort_id": cid, "status": status, "path": str(next_dir)}
         if budget.stopped:
@@ -1016,6 +1034,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
             while to_seal and not archive_failed and len(sealing) < arch["concurrency"]:
                 row, path, remove = to_seal.popleft()
                 sealing[asyncio.create_task(_seal(row, path, remove))] = row
+            wake_at = None
             while queues and not budget.stopped and len(to_seal) < max_pending_seals:
                 admitted = False
                 # Keep each model FIFO, fit larger ready swarms first, rotate ties.
@@ -1027,6 +1046,11 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                             or reserved > memory["budget_mb"]
                             or agents[al] + pop > sched["max_agents_per_model"]
                             or cohorts[al] >= sched["cohort_concurrency"]):
+                        continue
+                    # Keep memory and agent slots available for healthy models.
+                    resume = max(budget.gateway.cooldown, clients[al].pacing.cooldown if al in clients else 0)
+                    if resume > time.monotonic():
+                        wake_at = min(wake_at, resume) if wake_at is not None else resume
                         continue
                     queue = queues.pop(al)
                     queue.popleft()
@@ -1043,14 +1067,20 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                     admitted = True
                 if not admitted:
                     break
-            if not active and not sealing and not retrying:
+            workers = (*active, *sealing, *retrying)
+            if not workers and wake_at is None:
                 break
             # Publish admission and pending seals before yielding to the workers.
             # A hard stop must leave evidence even before the first archive exists.
             index.update(updated_unix=time.time(), active_agents=total_agents)
             _write_json(index_path, index)
-            done, _ = await asyncio.wait((*active, *sealing, *retrying), return_when=asyncio.FIRST_COMPLETED,
-                                         timeout=sched["status_interval_seconds"])
+            interval = sched["status_interval_seconds"]
+            if wake_at is not None:
+                interval = min(interval, max(0, wake_at - time.monotonic()))
+            if not workers:
+                await budget._wait(interval)
+                continue
+            done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED, timeout=interval)
             for task in done:
                 result = task.result()
                 if task in sealing:
@@ -1075,10 +1105,17 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 memory["reserved_mb"] -= memory["per_cohort_mb"][row["population"]]
                 agents[row["alias"]] -= row["population"]
                 cohorts[row["alias"]] -= 1
-                if result["status"] == "retry_startup":
-                    retrying[asyncio.create_task(_backoff_startup(
-                        row, Path(result["path"]), result["attempt"], result["summary"]
-                    ))] = row
+                if result["status"] == "retry":
+                    # The failed sandbox has closed. Wait without reserving agent
+                    # or memory slots and never replay tools into the old attempt.
+                    cid, path = row["cohort_id"], Path(result["path"])
+                    attempt, last = result["attempt"], result["summary"]
+                    delay = max(min(60.0, 15.0 * attempt), last.get("retry_after_seconds", 0))
+                    track(row, path, "retry_wait")
+                    in_progress[cid].update(attempt=attempt, reason=last["reason"], retry_after_seconds=delay)
+                    index["retry_history"].append(in_progress[cid].copy())
+                    print(f"RETRY {row['alias']} {path.name} after {delay:.1f}s ({last['reason']})", flush=True)
+                    retrying[asyncio.create_task(_backoff(row, path, attempt, last, delay))] = row
                 elif result["status"] == "complete" and arch["enabled"]:
                     queue_seal(row, Path(result["path"]), arch["remove_source"])
                 else:
@@ -1094,7 +1131,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 result = {"cohort_id": row["cohort_id"], "status": "incomplete", "reason": repr(result)}
             elif result["status"] == "complete" and arch["enabled"]:
                 result["status"] = "pending_archive"
-            elif result["status"] in ("retry_startup", "requeue"):
+            elif result["status"] in ("retry", "requeue"):
                 result = {"cohort_id": row["cohort_id"], "status": "incomplete",
                           "path": result["path"], "summary": result["summary"]}
             record(result)
@@ -1127,6 +1164,8 @@ def main() -> int:
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
     ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
+    ap.add_argument("--max-retries", type=int, help="HTTP attempts per turn, including the first send")
+    ap.add_argument("--max-attempts", type=int, help="Fresh attempts per cell in this invocation, including the first")
     ap.add_argument("--rpm-limit", type=int, default=None, help="Override per-model requests-per-minute pacing cap")
     ap.add_argument("--tpm-limit", type=int, help="Override per-model token pacing target")
     ap.add_argument("--max-inflight", type=int, default=None, help="Override per-model concurrent HTTP request cap")
@@ -1154,6 +1193,8 @@ def main() -> int:
     if args.thinking_level is not None: cfg["thinking_level"] = args.thinking_level
     if args.max_run_cost_usd is not None: cfg["max_run_cost_usd"] = args.max_run_cost_usd
     if args.max_run_tokens is not None: cfg["max_run_tokens"] = args.max_run_tokens
+    if args.max_retries is not None: cfg["max_retries"] = args.max_retries
+    if args.max_attempts is not None: cfg["max_attempts"] = args.max_attempts
     for key in cfg["gateway_limits"]:
         if (value := getattr(args, f"gateway_{key}")) is not None:
             cfg["gateway_limits"][key] = value

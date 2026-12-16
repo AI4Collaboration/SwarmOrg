@@ -481,7 +481,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads((src / "summary.json").read_text())["reason"], "cancelled")
         self.assertTrue((src / "transcripts/Research01.json.gz").is_file())
 
-    async def test_automatic_startup_retry_keeps_partial_but_never_replays_registered_work(self):
+    async def test_automatic_startup_retry_keeps_partial_but_does_not_retry_unknown_errors(self):
         rows = self.plan(tasks=["open-circle-packing"])
         self.sandbox.start.side_effect = [TimeoutError("transient startup failure"), {}]
         with patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
@@ -503,6 +503,98 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["runs"][0]["status"], "incomplete")
         wait.assert_not_called()
         self.assertEqual(self.sandbox.start.call_count, 3)
+
+    async def test_transient_gateway_exhaustion_schedules_fresh_attempt_then_reuses_seal(self):
+        self.cfg.update(max_retries=2, max_attempts=2)
+        rows = self.plan(tasks=["open-collatz"])
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        failures = 0
+
+        async def send(req, **kwargs):
+            nonlocal failures
+            if "Research01," in json.loads(req.content)["messages"][0]["content"] and failures < 2:
+                failures += 1
+                return httpx.Response(502, headers={"Retry-After": "21"})
+            return httpx.Response(200, json=answer())
+
+        with patch.object(httpx.AsyncClient, "send", side_effect=send) as wire, \
+             patch("swarmorg.client.random.uniform", return_value=0), \
+             patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait:
+            result = await execute_matrix(**args)
+            self.assertEqual([call.args[0] for call in wait.await_args_list], [21, 21])
+            self.assertEqual(result["usage"]["mock"]["requests"], wire.await_count)
+            self.assertEqual(result["usage"]["mock"]["retries"], 1)
+            self.assertEqual(result["completed"], 1)
+            self.assertEqual(len(result["runs"]), 1)
+            self.assertTrue(result["runs"][0]["path"].endswith("-attempt-02.tar.gz"))
+            retry, = result["retry_history"]
+            self.assertEqual((retry["reason"], retry["attempt"]), ("transient_error", 1))
+            first = Path(retry["path"])
+            original = (first / "summary.json").read_bytes()
+            self.assertFalse(json.loads(original)["complete"])
+            self.assertTrue((first / "transcripts/Research01.json.gz").is_file())
+            wire.reset_mock()
+            resumed = await execute_matrix(**args)
+            wire.assert_not_awaited()
+            self.assertEqual(resumed["runs"][0]["status"], "skipped_archived")
+            self.assertEqual((first / "summary.json").read_bytes(), original)
+
+    async def test_rpc_timeout_retries_are_bounded_and_leave_all_attempts(self):
+        self.sandbox.exec_command.side_effect = TimeoutError()
+        rows = self.plan(tasks=["open-collatz"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer(command="work")), \
+             patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait:
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual([c.args[0] for c in wait.await_args_list], [15, 30])
+        self.assertEqual(result["completed"], 0)
+        self.assertEqual(len(result["retry_history"]), 2)
+        self.assertEqual(result["runs"][0]["status"], "incomplete")
+        self.assertTrue(result["runs"][0]["path"].endswith("-attempt-03"))
+        self.assertEqual(len(list(self.root.rglob("registration.json"))), 3)
+        self.assertFalse(list(self.root.rglob("*.archive.json")))
+
+    async def test_no_automatic_replay_on_rejection_spend_stop_or_export_failure(self):
+        for i, (code, payload, expected) in enumerate((
+            (400, {"error": {"message": "Unsupported schema field content_filter"}}, "request_rejected"),
+            (429, {"error": {"code": "insufficient_quota"}}, "provider_rejected"),
+            (502, {"usage": {"total_tokens": 100}}, "provider_rejected"),
+            (502, {}, "export_error"),
+        )):
+            with self.subTest(expected=expected), patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
+                 patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(code, json=payload)):
+                self.cfg.update(max_retries=1, max_run_tokens=100)
+                if expected == "export_error":
+                    self.sandbox.export_final.side_effect = OSError("storage full")
+                result = await execute_matrix(rows=self.plan(tasks=["open-collatz"]), cfg=self.cfg,
+                                              api_key="mock", out_root=self.root / str(i))
+                self.assertEqual(result["runs"][0]["summary"]["reason"], expected)
+                self.assertEqual(result["retry_history"], [])
+                wait.assert_not_called()
+
+    async def test_cooling_model_yields_capacity_and_does_not_end_the_queue_early(self):
+        self.cfg["scheduler"].update(max_concurrent_agents=128, max_agents_per_model=128)
+        self.cfg["archiving"]["enabled"] = False
+        self.cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b")}
+        rows = [r for r in build_suite_plan(cfg=self.cfg, models=select_models(self.cfg), repeats=2,
+                                            tasks=["open-collatz"])
+                if (r["alias"], r["population"], r["repeat"]) in {("a", 128, 1), ("a", 128, 2), ("b", 16, 1)}]
+        starts, cooling = [], []
+
+        async def cohort(*, client, **kwargs):
+            starts.append(client.model_id)
+            if len(starts) == 1:
+                client.pacing.overload(0, 60)
+                cooling.append(client.pacing)
+            return {"complete": True}
+
+        async def resume(budget, delay):
+            self.assertEqual(starts, ["a", "b"])
+            cooling[0].cooldown = 0
+
+        with patch("swarmorg.run.run_cohort", side_effect=cohort), patch.object(RunBudget, "_wait", resume):
+            result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        self.assertEqual(starts, ["a", "b", "a"])
+        self.assertEqual(result["completed"], 3)
 
     async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
         rows = self.plan(tasks=["open-circle-packing"])
