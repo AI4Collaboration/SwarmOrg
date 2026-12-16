@@ -70,7 +70,12 @@ class HandoffTests(unittest.TestCase):
                     self.assertEqual([(m["alias"], m["model_id"]) for m in plan["models"]], roster)
                     self.assertIn(f"{count:,} rollouts", text)
                     self.assertIn(f"{cells} task–size combinations", text)
+                    self.assertIn(f"up to {plan['max_turns_per_agent']} turns", text)
+                    self.assertIn(f"`max_turns_per_agent={plan['max_turns_per_agent']}`", text)
+                    self.assertIn(f"`max_agent_turns` is `{plan['max_agent_turns']}`", text)
                     self.assertIn(f"{plan['max_agent_turns']:,} agent-turns", text)
+                    stress_turns = extension * suite["stress_population"] * plan["max_turns_per_agent"]
+                    self.assertIn(f"{stress_turns:,} of the full {plan['max_agent_turns']:,}", text)
                     for n, runs in Counter(r["population"] for r in plan["rows"]).items():
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual(len(fingerprints), 1)

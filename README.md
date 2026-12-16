@@ -12,7 +12,7 @@ SwarmOrg studies how agents organize on open-ended research tasks without assign
 | 64 | All 10 | 300 |
 | 128 | `navier-stokes-3d-possible`, `open-collatz`, `open-circle-packing`, `open-erdos-autocorrelation` | 120 |
 
-Use the **600 rollouts at N=16 and 64** for the ten-task comparison. The **120 rollouts at N=128** test whether those patterns persist at a third scale on four shared tasks. Report the latter separately: they account for 614,400 of the full 1,574,400 possible agent-turns (39%). Do not compare the four-task average against a ten-task average. For a fixed resource comparison, also compare the same task at a common reported-token checkpoint.
+Use the **600 rollouts at N=16 and 64** for the ten-task comparison. The **120 rollouts at N=128** test whether those patterns persist at a third scale on four shared tasks. Report the latter separately: they account for 768,000 of the full 1,968,000 possible agent-turns (39%). Do not compare the four-task average against a ten-task average. For a fixed resource comparison, also compare the same task at a common reported-token checkpoint.
 
 | Family | CLI alias | Model ID |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Use the **600 rollouts at N=16 and 64** for the ten-task comparison. The **120 r
 | NVIDIA | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
 | NVIDIA | `lightning` | `nvidia/nemotron-3.5-lightning` |
 
-Agents run concurrently in an isolated, offline Linux container. Each has a private workspace, a shared project directory and messaging tools for broadcasts, direct messages and public topic channels. The [runner](swarmorg/run.py) leaves reasoning effort at the model's native default. Each agent gets up to 40 turns and each request allows up to 65,536 output tokens. A bash command has 30 seconds; the swarm has 3,600 seconds including API queues and backoff. A final answer or three consecutive identical tool turns with unchanged results stops an agent.
+Agents run concurrently in an isolated, offline Linux container. Each has a private workspace, a shared project directory and messaging tools for broadcasts, direct messages and public topic channels. The [runner](swarmorg/run.py) leaves reasoning effort at the model's native default. Each agent gets up to 50 turns and each request allows up to 65,536 output tokens. A bash command has 30 seconds; the swarm has 3,600 seconds including API queues and backoff. A final answer or three consecutive identical tool turns with unchanged results stops an agent.
 
 ## What counts as progress
 
@@ -52,13 +52,13 @@ See the [circle-packing stress rollouts](rollouts/luna-circle-packing-e0dde4e/) 
 
 ## Instructions for the executing agent
 
-Follow these steps on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 10 models. Use a fresh output directory for this roster; the matrix fingerprint differs from earlier rosters.
+Follow these steps on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 10 models. Start the 50-turn matrix in a fresh `--out` directory. The turn cap is part of the matrix fingerprint; keep earlier runs separate and analyze them with their registered budgets.
 
 After setup, with `OPENAI_BASE_URL` and `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE`) configured, one Step 5 command schedules, retries, seals and analyzes the selected scope. No separate model processes or external retry loop are needed. Without `--execute` the CLI only previews. Execution of the supplied catalog also requires `--allow-paid`.
 
 ### Hard rules (do not change)
 
-- Do **not** edit `config.json`, `swarmorg/*.py`, task definitions, or study budgets (`thinking_level`, `max_turns_per_agent=40`, `max_output_tokens=65536`, `cohort_seconds=3600`, `command_timeout_seconds=30`, `repeats=3`).
+- Do **not** edit `config.json`, `swarmorg/*.py`, task definitions, or study budgets (`thinking_level`, `max_turns_per_agent=50`, `max_output_tokens=65536`, `cohort_seconds=3600`, `command_timeout_seconds=30`, `repeats=3`).
 - Do **not** pass `--thinking-level`, `--max-turns`, or `--cohort-seconds` during collection.
 - Do **not** rebuild `swarmorg-sci:latest` after collection begins; the runner checks the resolved Docker image digest on every resume.
 - Keep all credentials, `--model-map` files, `--config` pacing overrides, logs, `scratch_dir`, and `--out` directories **outside** this repository.
@@ -114,8 +114,8 @@ python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populati
 ```
 
 Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
-- `protocol` is `"swarmorg-v5"`, `total_cohorts` is `720`, `pending_cohorts` is `720`, and `max_agent_turns` is `1574400` (the full matrix allows **1,574,400 agent-turns**; this is not a token or price estimate).
-- `max_turns_per_agent` is `40` and `cohort_seconds` is `3600` at every size. Participants run concurrently. These are ceilings, not a requirement to use every turn or an hour divided by N.
+- `protocol` is `"swarmorg-v5"`, `total_cohorts` is `720`, `pending_cohorts` is `720`, and `max_agent_turns` is `1968000` (the full matrix allows **1,968,000 agent-turns**; this is not a token or price estimate).
+- `max_turns_per_agent` is `50` and `cohort_seconds` is `3600` at every size. Participants run concurrently. These are ceilings, not a requirement to use every turn or an hour divided by N.
 - All 10 `models` show the intended `catalog_id`, outbound `model_id` and `expected_response_ids`.
 - Both preview commands output the exact same `matrix_sha256`.
 

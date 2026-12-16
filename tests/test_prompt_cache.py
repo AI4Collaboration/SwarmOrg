@@ -53,7 +53,7 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
         msgs = [{"role": "user", "content": "π, 中文, and escaped \"messages\":[]\n"}]
         req = ActorRequest(model="test", tools=[{"example": {"messages": []}}], messages=msgs,
                            stream=True, max_tokens=100, prompt_cache_key="one-actor")
-        for turn in range(40):
+        for turn in range(load_config()["max_turns_per_agent"]):
             body = dict(req)
             if turn >= 2:
                 body.pop("prompt_cache_key")

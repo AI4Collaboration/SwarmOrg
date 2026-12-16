@@ -175,8 +175,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
         self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 720))
-        self.assertEqual(plan["max_agent_turns"], 1_574_400)
-        self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (40, 3600))
+        self.assertEqual(plan["max_agent_turns"], 1_968_000)
+        self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
         self.assertEqual(plan["pending_cohorts"], 720)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
@@ -1169,10 +1169,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         msgs = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
         last_tool = json.loads(msgs[-1]["content"])
         self.assertTrue(last_tool["output_truncated"])
-        self.assertEqual(last_tool["turn"], "5/40")
-        from swarmorg.tasks import build_cohort_inputs
-        env_txt = build_cohort_inputs("open-circle-packing", 16, max_turns=40, command_timeout=30)["startup"]["Research01"]["/workspace/environment.txt"]
-        self.assertIn("up to 40 turns", env_txt)
+        self.assertEqual(reg["max_turns_per_agent"], 50)
+        self.assertEqual(last_tool["turn"], "5/50")
+        inputs = run.SwarmOrgSandbox.call_args.args[0]
+        env_txt = inputs["startup"]["Research01"]["/workspace/environment.txt"]
+        self.assertIn("up to 50 turns", env_txt)
         self.assertIn("times out after 30 seconds", env_txt)
 
     async def test_silent_optimizer_keeps_earlier_results_without_score_feedback(self):
