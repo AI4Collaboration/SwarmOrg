@@ -48,6 +48,8 @@ Each [task](swarmorg/objectives.py) has one fixed target across models, swarm si
 
 The task file specifies the JSON format. At bash completion the runner snapshots changes to each participant's private `/workspace/candidate.json` (128 KiB maximum) into the host's `progress.jsonl`. Only these snapshots count. Intermediate writes within one command, private drafts elsewhere and unsubmitted project files are not scored. The actor is the submitter, not necessarily the sole author. The [construction checks](swarmorg/scoring.py) use exact decimal input and rational comparisons, including squared distances. A proof submission is **pending**, not a result, until independently accepted. A stronger bound on a stated subproblem is not a percentage of a conjecture solved or a claim of novelty.
 
+See the [circle-packing stress rollouts](rollouts/luna-circle-packing-e0dde4e/) for results and independently checkable disk coordinates at N=16, 64 and 128. These three runs are separate from the 720-rollout experiment.
+
 ## Instructions for the executing agent
 
 Follow these steps on a Linux host with Python 3.12, Docker, and one OpenAI-compatible gateway covering all 10 models. Use a fresh output directory for this roster; the matrix fingerprint differs from earlier rosters.
