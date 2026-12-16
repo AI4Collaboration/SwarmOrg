@@ -193,6 +193,25 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             ("b", {"name": "test", "arguments": '{"value":2}'}),
         ])
 
+    async def test_long_interleaved_tool_arguments_remain_exact_strings(self):
+        texts = [json.dumps({"command": part * 3000}, ensure_ascii=False) for part in ("字\n", 'π"\\')]
+        chunks = []
+        for start in range(0, max(map(len, texts)), 16):
+            calls = [
+                {"index": i, "id": f"c{i}", "function": {"arguments": text[start:start + 16],
+                                                         "name": "bash" if not start else None}}
+                for i, text in reversed(list(enumerate(texts))) if start < len(text)
+            ]
+            chunks.append({"choices": [{"delta": {"tool_calls": calls}}]})
+        chunks.append({"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"total_tokens": 99}})
+        stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        client = self.client()
+        client._client.send = AsyncMock(return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=stream))
+        result = await client.chat_completion({"stream": True})
+        calls = result["choices"][0]["message"]["tool_calls"]
+        self.assertEqual([c["function"]["arguments"] for c in calls], texts)
+
     async def test_gateway_eof_never_counts_as_a_final_answer_or_dispatchable_tool(self):
         for choice in (
             {"delta": {"content": "partial"}},

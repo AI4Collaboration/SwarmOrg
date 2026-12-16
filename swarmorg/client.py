@@ -343,14 +343,18 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                 raise RequestRejected("Invalid streamed tool ID")
             if idx is None:
                 if call_id:
-                    idx = call_indexes.get(call_id, max(tcs, default=-1) + 1)
+                    idx = call_indexes.get(call_id)
+                    if idx is None:
+                        idx = max(tcs, default=-1) + 1
                 elif len(tcs) <= 1:
                     idx = next(iter(tcs), 0)
                 else:
                     raise RequestRejected("Ambiguous tool fragment without an index or ID")
             if type(idx) is not int or idx < 0:
                 raise RequestRejected("Invalid streamed tool index")
-            cur = tcs.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            if idx not in tcs:
+                tcs[idx] = {"id": "", "type": "function", "function": {"name": "", "arguments": []}}
+            cur = tcs[idx]
             if call_id:
                 if call_indexes.setdefault(call_id, idx) != idx or cur["id"] not in ("", call_id):
                     raise RequestRejected("Conflicting streamed tool IDs and indexes")
@@ -362,7 +366,7 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                     if isinstance(v.get("name"), str) and v["name"] and v["name"] != cur["function"]["name"]:
                         cur["function"]["name"] += v["name"]
                     if isinstance(v.get("arguments"), str) and v["arguments"]:
-                        cur["function"]["arguments"] += v["arguments"]
+                        cur["function"]["arguments"].append(v["arguments"])
                 elif k == "function":
                     if v is not None:
                         raise RequestRejected("Malformed streamed tool function")
@@ -385,6 +389,11 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     if reasoning_details:
         msg["reasoning_details"] = reasoning_details
     if tcs:
+        # A single source file can arrive in thousands of small deltas.
+        # Join once per call instead of copying the growing prefix each time.
+        for call in tcs.values():
+            fn = call["function"]
+            fn["arguments"] = "".join(fn["arguments"])
         msg["tool_calls"] = [tcs[i] for i in sorted(tcs)]
     out: dict[str, Any] = {"id": rid, "object": "chat.completion", "model": model,
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
