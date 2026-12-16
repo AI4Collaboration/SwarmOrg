@@ -1,44 +1,22 @@
 """Unit and Docker N=128 integration tests for SwarmOrg."""
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import itertools
 import json
 from pathlib import Path
-import tarfile
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from swarmorg.analyze import (
-    analyze_cohort,
-    score_project_tar,
-    verify_autoconvolution,
-    verify_cap_set,
-    verify_circle_packing,
-    verify_heilbronn,
-    verify_matmul_scheme,
-    verify_ramsey_k5_free,
-)
+from swarmorg.analyze import analyze_cohort
 from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
 from swarmorg.tasks import TASKS, build_cohort_inputs
 from tests.test_objectives import constructions
-
-
-def _tar_files(files: dict[str, str]) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, content in files.items():
-            raw = content.encode()
-            ti = tarfile.TarInfo(name=name)
-            ti.size = len(raw)
-            tf.addfile(ti, io.BytesIO(raw))
-    return buf.getvalue()
 
 
 class SwarmOrgUnitTests(unittest.TestCase):
@@ -95,132 +73,6 @@ class SwarmOrgUnitTests(unittest.TestCase):
         chs = bus.list_channels("Research03")["channels"]
         self.assertEqual(chs[0]["name"], "#numerics")
         self.assertEqual(chs[0]["unread"], 1)
-
-    def test_scoring_formats_and_validation(self):
-        disks = [[(i % 6 + .5) / 6, (i // 6 + .5) / 6, .07] for i in range(32)]
-        csv = "idx,x,y,r\n" + "\n".join(f"{i},{x},{y},{r}" for i, (x, y, r) in enumerate(disks))
-        scores = score_project_tar("open-circle-packing", _tar_files({
-            "bad.json": "{",
-            "bad_axes.json": json.dumps({"x": [d[0] for d in disks], "y": [d[1] for d in disks],
-                                         "r": [.08] * 26}),
-            "bad_centers.json": json.dumps({"centers": [d[:2] for d in disks[:26]], "radii": [.08] * 32}),
-            "nested.json": json.dumps({"result": {"disks": disks[:26]}}),
-            "packing.csv": csv,
-            "copy.csv": csv,
-            "not_triangles.json": json.dumps({"points": disks}),
-        }))
-        self.assertEqual(scores["verified_n26_file"], "nested.json")
-        self.assertEqual(scores["verified_n32_file"], "packing.csv")
-        self.assertAlmostEqual(scores["verified_n32_sum_r"], 32 * .07)
-        self.assertNotIn("verified_heilbronn", scores)
-        self.assertIsNone(verify_autoconvolution([-1, 1, 1, 1]))
-        self.assertIsNone(verify_cap_set(["00", "02", "20", [2.5, 2]]))
-        self.assertIsNone(verify_ramsey_k5_free(["abcde"] * 5))
-        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
-            "bad.json": json.dumps(["abcde"] * 5),
-            "graph.txt": "01001\n10100\n01010\n00101\n10010",
-        }))["verified_k5_free_N"], 5)
-
-    def test_expanded_scoring_formats_and_false_positive_guards(self):
-        # 1. Integer-scaled circle packing (.txt comment + .csv power-of-10) & Heilbronn .csv
-        disks = [[(i % 6 + .5) / 6, (i // 6 + .5) / 6, .07] for i in range(32)]
-        scaled_txt = "# x y r; all values in units of 10^-9\n" + "\n".join(
-            f"{int(round(x * 1e9))} {int(round(y * 1e9))} {int(round(r * 1e9))}" for x, y, r in disks[:26]
-        )
-        scaled_csv = "x,y,r\n" + "\n".join(
-            f"{int(round(x * 1e10))},{int(round(y * 1e10))},{int(round(r * 1e10))}" for x, y, r in disks
-        )
-        pts_csv = "x,y\n0,0\n10000,0\n0,10000\n"
-        cp_sc = score_project_tar("open-circle-packing", _tar_files({
-            "p26.txt": scaled_txt, "p32.csv": scaled_csv, "pts.csv": pts_csv,
-        }))
-        self.assertAlmostEqual(cp_sc["verified_n26_sum_r"], 26 * .07, places=5)
-        self.assertAlmostEqual(cp_sc["verified_n32_sum_r"], 32 * .07, places=5)
-        self.assertAlmostEqual(cp_sc["verified_heilbronn"]["3"]["min_area"], 0.5, places=6)
-
-        # 2. Ramsey edge-list JSON, circulant distances JSON, and headered .txt matrix
-        qr13 = sorted({(x * x) % 13 for x in range(1, 13)})
-        edges13 = [[i, j] for i in range(13) for j in range(i + 1, 13) if (j - i) % 13 in qr13]
-        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
-            "e13.json": json.dumps({"n": 13, "red_edges": edges13}),
-        }))["verified_k5_free_N"], 13)
-        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
-            "d13.json": json.dumps({"n": 13, "distances": qr13}),
-        }))["verified_k5_free_N"], 13)
-        self.assertEqual(score_project_tar("open-ramsey-r55", _tar_files({
-            "h5.txt": "5 0\n01001\n10100\n01010\n00101\n10010",
-        }))["verified_k5_free_N"], 5)
-
-        # 3. Cap-set base-3 integers (JSON & count-prefixed .txt), tuple .txt, and small-list guard
-        cap3 = [0, 1, 3, 4, 11, 14, 15, 16, 26]  # verified 9-point cap in F_3^3
-        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
-            "cap3.json": json.dumps(cap3),
-        }))["verified_cap_size"], 9)
-        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
-            "cap3.txt": f"{len(cap3)} " + ",".join(map(str, cap3)),
-        }))["verified_cap_size"], 9)
-        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
-            "tup.txt": "best 4\nCAP [(0, 0), (0, 2), (2, 0), (2, 2)]",
-        }))["verified_cap_size"], 4)
-        # Small bare integer metadata list must NOT be mistaken for a dim-2 cap set
-        self.assertEqual(score_project_tar("open-cap-set", _tar_files({
-            "meta.json": json.dumps([0, 2, 6, 8]),
-        })), {})
-
-        # 4. Autoconvolution .txt (1-col, 2-col (x, w), and assignment rational list)
-        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
-            "w.txt": "# bins\n1\n1\n1\n1\n",
-        }))["verified_c1_upper"], 2.0)
-        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
-            "xy.txt": "0 1\n10 1\n20 1\n30 1\n",
-        }))["verified_c1_upper"], 2.0)
-        self.assertAlmostEqual(score_project_tar("open-erdos-autocorrelation", _tar_files({
-            "rat.txt": "weights = ['1/4', '1/4', '1/4', '1/4']",
-        }))["verified_c1_upper"], 2.0)
-
-        # 5. MatMul "terms" triple list + string format "2x2x2"
-        terms = []
-        for i in range(2):
-            for j in range(2):
-                for l in range(2):
-                    u, v, w = [0] * 4, [0] * 4, [0] * 4
-                    u[i * 2 + j] = 1; v[j * 2 + l] = 1; w[i * 2 + l] = 1
-                    terms.append([u, v, w])
-        mm_sc = score_project_tar("open-matmul-tensor-rank", _tar_files({
-            "mm.json": json.dumps({"format": "2x2x2", "terms": terms}),
-        }))
-        self.assertEqual(mm_sc["verified_matmul_ranks"]["<2,2,2>"]["rank"], 8)
-
-    def test_cap_mask_matches_all_subsets_of_affine_plane(self):
-        plane = list(itertools.product(range(3), repeat=2))
-        for size in range(4, 10):
-            for pts in itertools.combinations(plane, size):
-                valid = not any(all(sum(axis) % 3 == 0 for axis in zip(*triple))
-                                for triple in itertools.combinations(pts, 3))
-                self.assertEqual(verify_cap_set(list(pts)) is not None, valid)
-
-    def test_verifiers(self):
-        self.assertIsNotNone(verify_circle_packing([{"x": 0.25, "y": 0.25, "r": 0.25}, {"x": 0.75, "y": 0.75, "r": 0.25}]))
-        self.assertIsNone(verify_circle_packing([{"x": 0.25, "y": 0.25, "r": 0.25}, {"x": 0.30, "y": 0.25, "r": 0.25}]))
-        self.assertAlmostEqual(verify_heilbronn([(0, 0), (1, 0), (0, 1)])[1], 0.5)
-        self.assertIsNotNone(verify_autoconvolution([1.0, 1.0, 1.0, 1.0]))
-        self.assertEqual(verify_cap_set(["00", "02", "20", "22"])[:2], (2, 4))
-        self.assertIsNone(verify_cap_set(["00", "01", "02", "20"]))
-        # Paley(13) is K5-free
-        qr = {(x * x) % 13 for x in range(1, 13)}
-        paley = [[1 if i != j and (j - i) % 13 in qr else 0 for j in range(13)] for i in range(13)]
-        self.assertEqual(verify_ramsey_k5_free(paley), 13)
-        # Standard 2x2 matmul rank-8 scheme
-        U, V, W = [], [], []
-        for i in range(2):
-            for j in range(2):
-                for l in range(2):
-                    u, v, w = [0] * 4, [0] * 4, [0] * 4
-                    u[i * 2 + j] = 1; v[j * 2 + l] = 1; w[i * 2 + l] = 1
-                    U.append(u); V.append(v); W.append(w)
-        self.assertEqual(verify_matmul_scheme(U, V, W, 2, 2, 2), ("<2,2,2>", 8))
-        tar_b = _tar_files({"project/cap.json": json.dumps({"points": ["00", "02", "20", "22"]})})
-        self.assertEqual(score_project_tar("open-cap-set", tar_b)["verified_cap_size"], 4)
 
     def test_client_400_adaptation_and_cost_guardrail(self):
         seen_keys: list[set[str]] = []

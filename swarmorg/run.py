@@ -231,7 +231,7 @@ def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py", "telemetry.py",
-                  "legacy.py", "evidence.py", "turns.py", "timeline.py")
+                  "evidence.py", "turns.py", "timeline.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}

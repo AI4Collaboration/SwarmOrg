@@ -123,9 +123,9 @@ class ReviewPackets:
 def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, archive: str = "") -> dict:
     """Replay in host observation order, not filesystem timestamp or review order."""
     header = json.loads(stream.readline())
-    task = header["task"]
-    spec = OBJECTIVES[task]
-    if header["schema"] != PROTOCOL or header["objective"] != spec.metadata():
+    task = header.get("task")
+    spec = OBJECTIVES.get(task)
+    if not spec or header.get("schema") != PROTOCOL or header.get("objective") != spec.metadata():
         raise ValueError("Progress log does not match the current objective")
     turns = Counter()
     counts = Counter()

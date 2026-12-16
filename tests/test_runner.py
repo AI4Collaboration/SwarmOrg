@@ -84,7 +84,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "No matching"):
             self.plan([128], tasks=["open-splay-optimality"])
         with self.assertRaisesRegex(ValueError, "Unknown task"):
-            self.plan([16], tasks=["open-cap-set"])
+            self.plan([16], tasks=["unknown-task"])
         self.cfg["scheduler"]["max_agents_per_model"] = 32
         with self.assertRaises(ValueError):
             self.plan([64])

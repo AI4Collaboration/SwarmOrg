@@ -37,15 +37,6 @@ def freeman_centralization(degs: list[int], n: int) -> float:
     return (len(degs) * max(degs) - sum(degs)) / ((n - 1) * (n - 2))
 
 
-def __getattr__(name):
-    """Keep historical imports working without loading project heuristics for v5."""
-    if name in ("score_project_tar", "verify_circle_packing", "verify_heilbronn", "verify_autoconvolution",
-                "verify_cap_set", "verify_ramsey_k5_free", "verify_matmul_scheme", "LEGACY_PROJECT_TASKS"):
-        from swarmorg import legacy
-        return getattr(legacy, name)
-    raise AttributeError(name)
-
-
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
                    reviews: ReviewPackets | None = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
@@ -87,6 +78,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                     break
     if not reg or not summ or final is None:
         raise ValueError(f"Incomplete cohort evidence: {path}")
+    if include_scores and reg.get("schema") != PROTOCOL:
+        raise ValueError(f"Scoring requires {PROTOCOL} evidence; use the original analyzer for {path}")
     identity = {}
     if reg.get("schema") == PROTOCOL:
         summ = checked_outcome(summ)
@@ -161,19 +154,11 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     uvals = list(summ.get("usage", {}).values())
     usage = aggregate_usage(uvals)
     tresp = usage.get("responses", 0)
-    sc = {}
-    if include_scores:
-        if reg.get("schema") == PROTOCOL:
-            if (not progress or progress["task"] != reg["task"]
-                    or reg.get("objective") != OBJECTIVES[reg["task"]].metadata()
-                    or progress["responses"] != tresp
-                    or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
-                raise ValueError(f"Missing or inconsistent progress evidence: {path}")
-        elif progress is not None or reg.get("objective") is not None:
-            raise ValueError(f"Unrecognized objective protocol: {path}")
-        else:
-            from swarmorg.legacy import project_scores
-            sc = project_scores(path, reg["task"])
+    if include_scores and (not progress or progress["task"] != reg["task"]
+                           or reg.get("objective") != OBJECTIVES[reg["task"]].metadata()
+                           or progress["responses"] != tresp
+                           or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
+        raise ValueError(f"Missing or inconsistent progress evidence: {path}")
     sandbox_image_id = (reg.get("sandbox") or {}).get("image_id")
     served_models = summ.get("served_models")
     return {
@@ -206,7 +191,6 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "synth_docs": sum(bool(SYNTH_RE.search(f)) for f in nfiles),
         "code_files": sum(f.lower().endswith((".py", ".c", ".cpp", ".h", ".sh", ".rs")) for f in nfiles),
         "resp_per_agent": round(tresp / N, 1), "tokens_M": round(sum(v.get("tokens", 0) for v in uvals) / 1e6, 2),
-        **({"scores": sc} if sc else {}),
     }
 
 
@@ -246,7 +230,6 @@ def main() -> None:
     if args.at_tokens is not None and args.at_tokens <= 0:
         ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
-    # Older handoffs also wrote a matrix-wide summary.json beside the archives.
     # Only an individual attempt has its own registration.
     raw_attempt = root.is_dir() and (root / "registration.json").is_file()
     try:
@@ -267,8 +250,7 @@ def main() -> None:
             validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:
-                if progress := row.get("progress"):
-                    progress["at_tokens"] = at_tokens(progress, args.at_tokens)
+                row["progress"]["at_tokens"] = at_tokens(row["progress"], args.at_tokens)
         if output:
             write_json(output, rows)
     except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
@@ -283,11 +265,11 @@ def main() -> None:
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
         values = ""
         if args.score:
-            p = r.get("progress", {})
-            value = p["best"]["value"] if p.get("best") else ("—" if p else "legacy")
-            values = f" {r['complete']} | {value} | {p.get('counts', {}).get('pending', 0)} |"
+            p = r["progress"]
+            value = p["best"]["value"] if p["best"] else "—"
+            values = f" {r['complete']} | {value} | {p['counts'].get('pending', 0)} |"
             if args.at_tokens is not None:
-                cp = p.get("at_tokens", {"status": "legacy"})
+                cp = p["at_tokens"]
                 values += f" {cp['best']['value'] if cp['status'] == 'scored' else cp['status']} |"
         if args.audit_turns:
             b = r["turn_budget"]

@@ -3,6 +3,7 @@ import gzip
 import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import time
 import unittest
@@ -15,27 +16,23 @@ from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, ReviewPackets, at_
 from swarmorg.run import archive_cohort
 from swarmorg.tasks import TASKS, build_cohort_inputs
 from tests.test_objectives import constructions
-from tests.test_swarmorg import _tar_files
 
 
 class ProgressTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def cohort(self, task, results, *, legacy=False):
+    def cohort(self, task, results):
         src = self.root / task
         src.mkdir()
-        reg = {"schema": "swarmorg-v4" if legacy else PROTOCOL,
-               "model_alias": "fixture", "population": 2, "task": task}
-        if not legacy:
-            reg.update(catalog_id="fixture", model="gateway/deployment")
-            reg["objective"] = OBJECTIVES[task].metadata()
-            with (src / JOURNAL).open("xb") as f:
-                log = ProgressLog(f, task, time.monotonic())
-                for turn, obj in enumerate(results, 1):
-                    log.response("A", turn, 10)
-                    log.observe("A", turn, {"candidate": json.dumps(obj)})
-                log.response("B", 1, 15)
+        reg = {"schema": PROTOCOL, "model_alias": "fixture", "population": 2, "task": task,
+               "catalog_id": "fixture", "model": "gateway/deployment", "objective": OBJECTIVES[task].metadata()}
+        with (src / JOURNAL).open("xb") as f:
+            log = ProgressLog(f, task, time.monotonic())
+            for turn, obj in enumerate(results, 1):
+                log.response("A", turn, 10)
+                log.observe("A", turn, {"candidate": json.dumps(obj)})
+            log.response("B", 1, 15)
         usage = {"A": {"responses": len(results), "tokens": 10 * len(results)}, "B": {"responses": 1, "tokens": 15}}
         (src / "registration.json").write_text(json.dumps(reg))
         (src / "summary.json").write_text(json.dumps({
@@ -332,19 +329,32 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(row["reason"], "all_participants_limited")
         self.assertEqual(archive.read_bytes(), original)
 
-    def test_no_project_fallback_or_fabricated_historical_timeline(self):
-        task = "open-erdos-autocorrelation"
-        data = _tar_files({"project/candidate.json": '{"weights":[1,1,1,1]}'})
-        old = self.cohort(task, [], legacy=True)
-        (old / "project.tar.gz").write_bytes(data)
-        row = analyze_cohort(self.seal(old), include_scores=True)
-        self.assertEqual(row["scores"]["verified_c1_upper"], 2)
-        self.assertNotIn("progress", row)
-        new = self.cohort(task, [])
-        (new / "project.tar.gz").write_bytes(data)
-        row = analyze_cohort(new, include_scores=True)
+    def test_shared_project_never_substitutes_for_registered_candidates(self):
+        task = "open-circle-packing"
+        src = self.cohort(task, [])
+        data = json.dumps(constructions()[task]).encode()
+        with tarfile.open(src / "project.tar.gz", "w:gz") as project:
+            item = tarfile.TarInfo("project/candidate.json")
+            item.size = len(data)
+            project.addfile(item, io.BytesIO(data))
+        row = analyze_cohort(src, include_scores=True)
         self.assertIsNone(row["progress"]["best"])
         self.assertNotIn("scores", row)
-        (new / JOURNAL).unlink()
+        (src / JOURNAL).unlink()
         with self.assertRaisesRegex(ValueError, "progress evidence"):
-            analyze_cohort(new, include_scores=True)
+            analyze_cohort(src, include_scores=True)
+
+        # An archive with a different protocol remains inspectable but cannot be scored here.
+        reg = src / "registration.json"
+        reg.write_text(json.dumps({"schema": "other", "task": task, "population": 2, "model_alias": "fixture"}))
+        archive = self.seal(src)
+        original = archive.read_bytes()
+        self.assertNotIn("progress", analyze_cohort(archive))
+        with self.assertRaisesRegex(ValueError, "original analyzer"):
+            analyze_cohort(archive, include_scores=True)
+        self.assertEqual(archive.read_bytes(), original)
+
+    def test_unknown_progress_objective_is_rejected(self):
+        header = {"schema": PROTOCOL, "task": "unknown", "objective": {}}
+        with self.assertRaisesRegex(ValueError, "current objective"):
+            score_progress(io.BytesIO(json.dumps(header).encode()))
