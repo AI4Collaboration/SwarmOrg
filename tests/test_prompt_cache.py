@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from swarmorg import prompt_cache
-from swarmorg.client import ChatClient, FatalProviderError, RequestRejected
+from swarmorg.client import ActorRequest, ChatClient, FatalProviderError, RequestRejected
 from swarmorg.run import _matrix_digest, load_config, resolve_api_key
 from swarmorg.tasks import build_cohort_inputs
 
@@ -48,6 +48,26 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
         c = ChatClient(api_base=base, model_id="test", api_key="fixture", **kwargs)
         self.addAsyncCleanup(c.close)
         return c
+
+    def test_incremental_message_encoding_matches_full_wire_bytes_even_after_adaptation(self):
+        msgs = [{"role": "user", "content": "π, 中文, and escaped \"messages\":[]\n"}]
+        req = ActorRequest(model="test", tools=[{"example": {"messages": []}}], messages=msgs,
+                           stream=True, max_tokens=100, prompt_cache_key="one-actor")
+        for turn in range(40):
+            body = dict(req)
+            if turn >= 2:
+                body.pop("prompt_cache_key")
+                body["max_completion_tokens"] = body.pop("max_tokens")
+            expected = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+            self.assertEqual(req.encode(body), expected)
+            self.assertEqual(req.encode(body), expected)
+            msgs.extend([
+                {"role": "assistant", "content": None, "tool_calls": [{"id": str(turn), "function": {
+                    "name": "bash", "arguments": '{"command":"true"}'}}]},
+                {"role": "tool", "tool_call_id": str(turn), "content": "{" + str(turn) + "}"},
+            ])
+        self.assertEqual(ActorRequest(messages=msgs).encode({"messages": msgs}),
+                         json.dumps({"messages": msgs}, ensure_ascii=False, separators=(",", ":")).encode())
 
     async def test_openrouter_does_not_accept_replayed_completions(self):
         client = self.client(ROUTER)

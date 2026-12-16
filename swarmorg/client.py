@@ -400,6 +400,42 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     return out
 
 
+def _compact_json(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+class ActorRequest(dict):
+    """One runner-owned, append-only conversation. Ordinary client callers use plain dicts."""
+
+    def __init__(self, **fields):
+        super().__init__(fields)
+        self._history = fields["messages"]
+        self._encoded = 0
+        self._parts: list[bytes] = []
+
+    def encode(self, adapted: dict) -> bytes:
+        # The runner never edits a previous message. Encode only the new turn,
+        # then join the existing bytes once for HTTPX. Keep no cross-actor state.
+        if adapted["messages"] is not self._history or len(self._history) < self._encoded:
+            raise ValueError("Expected an append-only actor transcript")
+        if len(self._history) > self._encoded:
+            block = _compact_json(self._history[self._encoded:])[1:-1]
+            self._parts.append((b"," if self._encoded else b"") + block)
+            self._encoded = len(self._history)
+
+        # HTTP 400 adaptation may have changed options on either side of the
+        # message list. Preserve the field order of the full JSON encoding.
+        before, after = {}, {}
+        target = before
+        for key, value in adapted.items():
+            if key == "messages":
+                target = after
+            else:
+                target[key] = value
+        return b"".join((_compact_json(before)[:-1], b"," if before else b"", b'"messages":[',
+                         *self._parts, b"]", b"," if after else b"", _compact_json(after)[1:]))
+
+
 class ChatClient:
     def __init__(
         self,
@@ -541,7 +577,7 @@ class ChatClient:
                     body = self._adapt(request_body)
                     if body != adapted:
                         adapted = body
-                        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+                        raw = request_body.encode(body) if isinstance(request_body, ActorRequest) else _compact_json(body)
                         est = len(raw) // 4 + 2000
                     # Sleeping callers hold neither model nor gateway slots.
                     delay = max(self.pacing.delay(est), self.gateway.delay(est))

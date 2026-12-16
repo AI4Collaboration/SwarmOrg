@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from swarmorg import prompt_cache
 from swarmorg.analyze import analyze_cohort, verified_archive_digest
 from swarmorg.client import (
-    ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected,
+    ActorRequest, ChatClient, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected,
     RequestWindow, RetryExhausted, RunBudget,
 )
 from swarmorg.comms import MessageBus, comms_tools
@@ -519,9 +519,9 @@ async def _run_agents(inputs, cfg, model_cfg, sandbox, sb_info, client, out_dir,
     async def _run_actor(actor: str) -> None:
         nonlocal retry_after
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
-        req = {"model": model_cfg["model_id"], "tools": tools, "messages": msgs,
-               "stream": True, "stream_options": {"include_usage": True}, "max_tokens": int(cfg["max_output_tokens"]),
-               **prompt_cache.new_conversation(cache_fields)}
+        req = ActorRequest(model=model_cfg["model_id"], tools=tools, messages=msgs, stream=True,
+                           stream_options={"include_usage": True}, max_tokens=int(cfg["max_output_tokens"]),
+                           **prompt_cache.new_conversation(cache_fields))
         if effort:
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
         previous, streak = None, 0
