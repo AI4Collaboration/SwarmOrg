@@ -116,3 +116,11 @@ class ObjectiveTests(unittest.TestCase):
         for bad in (over_51, "1e-81", "1e81"):
             with self.assertRaises(ValueError):
                 parse_candidate("navier-stokes-3d-possible", f'{{"bound":{bad},"proof":"x"}}')
+
+    def test_extreme_exponents_cannot_underflow_into_valid_zero_weights(self):
+        for number in ("-1e-10000000", "1e-10000000", "1e10000000", "10e80", "1.0e-81"):
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, "precision"):
+                parse_candidate("open-erdos-autocorrelation", '{"weights":[' + number + ",1" * 199 + "]}")
+        for token, expected in (("10e-81", Fraction(1, 10**80)), ("1.000e80", 10**80)):
+            claim = parse_candidate("navier-stokes-3d-possible", f'{{"bound":{token},"proof":"test"}}')
+            self.assertEqual(claim.key, expected)

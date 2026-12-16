@@ -1,6 +1,6 @@
 """Exact comparisons of fixed-instance data. A proof claim is never a verified score here."""
 from dataclasses import dataclass
-from decimal import Context, Decimal
+from decimal import Decimal
 from fractions import Fraction
 from itertools import combinations
 import json
@@ -28,7 +28,7 @@ def unique_fields(pairs: list) -> dict:
     return obj
 
 
-_PREC_CTX = Context(prec=128)
+_PRECISION_ERROR = "Expected a finite decimal within the stated precision limits"
 
 
 def _number(token: str) -> Decimal:
@@ -36,10 +36,19 @@ def _number(token: str) -> Decimal:
         raise ValueError("Number too long")
     x = Decimal(token)
     if not x.is_finite():
-        raise ValueError("Expected a finite decimal within the stated precision limits")
-    x = _PREC_CTX.normalize(x)
-    if len(x.as_tuple().digits) > 50 or abs(x.as_tuple().exponent) > 80:
-        raise ValueError("Expected a finite decimal within the stated precision limits")
+        raise ValueError(_PRECISION_ERROR)
+    # A short fixed-point literal cannot exceed either limit. For scientific
+    # notation count digits exactly: Context.normalize can underflow to zero.
+    if len(token) <= 50 and "e" not in token and "E" not in token:
+        return x
+    if x.is_zero():
+        return Decimal(0)
+    _, digits, exponent = x.as_tuple()
+    end = len(digits)
+    while digits[end - 1] == 0:
+        end -= 1
+    if end > 50 or abs(exponent + len(digits) - end) > 80:
+        raise ValueError(_PRECISION_ERROR)
     return x
 
 
@@ -54,12 +63,15 @@ def _scaled(values: list) -> tuple[list[int], int]:
 
 def _peak(left: list[int], right: list[int]) -> int:
     """Exact peak of a linear convolution, packing without carries between coefficients."""
-    width = ((sum(left) * sum(right)).bit_length() + 7) // 8
+    mass = sum(left)
+    width = ((mass * (mass if left is right else sum(right))).bit_length() + 7) // 8
 
     def pack(xs):
         return int.from_bytes(b"".join(x.to_bytes(width) for x in xs))
 
-    product = (pack(left) * pack(right)).to_bytes(width * (len(left) + len(right) - 1))
+    lhs = pack(left)
+    rhs = lhs if left is right else pack(right)
+    product = (lhs * rhs).to_bytes(width * (len(left) + len(right) - 1))
     return int.from_bytes(max(product[i:i + width] for i in range(0, len(product), width)))
 
 
