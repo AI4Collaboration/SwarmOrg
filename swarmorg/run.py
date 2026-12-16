@@ -225,7 +225,7 @@ def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py", "telemetry.py",
-                  "legacy.py", "evidence.py")
+                  "legacy.py", "evidence.py", "turns.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
@@ -605,6 +605,7 @@ def main() -> int:
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
+            "max_turns_per_agent": cfg["max_turns_per_agent"], "cohort_seconds": cfg["cohort_seconds"],
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
             "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],

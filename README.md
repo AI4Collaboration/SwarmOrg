@@ -115,6 +115,7 @@ python3.12 -m swarmorg.run --models haiku --tasks open-circle-packing --populati
 
 Add `--model-map ../model-map.json` if needed. Confirm before spending tokens:
 - `protocol` is `"swarmorg-v5"`, `total_cohorts` is `720`, `pending_cohorts` is `720`, and `max_agent_turns` is `1574400` (the full matrix allows **1,574,400 agent-turns**; this is not a token or price estimate).
+- `max_turns_per_agent` is `40` and `cohort_seconds` is `3600` at every size. Participants run concurrently. These are ceilings, not a requirement to use every turn or an hour divided by N.
 - All 10 `models` show the intended `catalog_id`, outbound `model_id` and `expected_response_ids`.
 - Both preview commands output the exact same `matrix_sha256`.
 
@@ -129,6 +130,7 @@ python3.12 -m swarmorg.run --tasks open-circle-packing --populations 16 --repeat
 Add `--model-map ../model-map.json` and any gateway pacing flags if used. Before proceeding to Step 5, verify:
 - Command exits `0` and `../swarmorg-v5/index.json` shows `completed == 10`, `stop == ""`, and `missing_usage_responses == 0` for every model.
 - `../swarmorg-v5/analysis.json` has 10 entries with `complete == true` and `model_identity == "matched"`. Each `served_models` count must cover all `usage.responses` for that rollout. Inspect construction `progress` separately.
+- Check `turn_budget` by model. Use the [offline turn audit](#did-the-turn-cap-interrupt-communication) on the pilot and again at each larger size. A successful N=16 run does not establish that larger swarms have the same opportunity to respond.
 - On `model_identity_error`, stop and verify the route with the gateway operator. Do not relabel records or accept an opaque echo. If the gateway or mapping changes, use a **fresh** `--out` directory. Existing archives with missing or inconsistent model evidence cannot be reused.
 
 ### Step 5: Run the selected scope
@@ -213,3 +215,19 @@ Have an independent subject expert check the exact statement, hypotheses, reason
 Compare only like tasks under the same protocol. For a three-size comparison use the four common tasks. The per-agent turn cap gives larger swarms more total resources. `--at-tokens` adds a common checkpoint using gateway-reported total tokens of returned responses, including cached tokens, excluding in-flight calls and HTTP retries. Checkpoints strictly reached before any missing-usage response remain scored, while checkpoints at or beyond a usage gap report `unknown_usage` and checkpoints with pending proof reviews set `best` to `null` (`pending_review`). Compare `exact` rational values rather than rounded floats when breaking close ties. Use the invocation ledger for billing. Earlier archives retain only their historical project scores, never an inferred progress curve.
 
 Communication metrics describe messages and reads. `targeted_lcc` includes mutual reads through public topic channels, not just private exchanges. File counts and filename matches do not establish research progress or peer review.
+
+### Did the turn cap interrupt communication?
+
+For registered v5 runs, `turn_budget.agents` reports each participant's actual model responses and stop reason. A turn can contain several tools. `reached_cap` includes final answers on the last turn; `stopped_by_cap` counts only `turn_limit`. A swarm deadline (`time_limit`) and individual command timeouts are separate.
+
+For a deeper check, replay the existing evidence offline. This reads transcripts without running participant code or making API requests:
+
+```sh
+python3.12 -m swarmorg.analyze ../swarmorg-v5 --audit-turns --score --at-tokens 1000000 --json-out ../turn-audit.json
+```
+
+- `turns_after_first_read` counts actual subsequent responses, not unused budget. It is `null` if the participant never read a peer message. Empty reads, self-messages and rereads of the same ID do not count.
+- `turn_budget.communication.capped_on_fresh_read` counts participants who received new peer information on the turn that exhausted their allowance, leaving no next response. `read_send_read` requires three distinct turns in order; `read_send_read_with_followup` also requires a response after the second read. These are opportunities for coordination, not evidence of adoption or authorship.
+- Compare repeated rollouts within each model, task and size. Check whether new interactions, use of peer work or verified improvements still appear near the cap. Look for actual reuse or corrections before attributing a good score to self-organization. Do not extend individual runs based on communication or score.
+
+Directory sweeps cover sealed archives. Inspect `index.json` and incomplete attempts separately: passing an individual attempt directory with a summary and final export reports its observed turns, with `communication: null` if incomplete. A different turn cap requires a separate pilot and output root.

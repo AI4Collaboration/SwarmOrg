@@ -176,6 +176,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         plan = json.loads(stdout.getvalue())
         self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 720))
         self.assertEqual(plan["max_agent_turns"], 1_574_400)
+        self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (40, 3600))
         self.assertEqual(plan["pending_cohorts"], 720)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
@@ -204,6 +205,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["sandbox_memory"], {"budget_mb": 49152, "per_cohort_mb": {"128": 12288}})
         self.assertEqual(plan["total_cohorts"], 2)
         self.assertEqual(plan["matrix_sha256"], preview()["matrix_sha256"])
+        pilot = preview("--max-turns", "12", "--cohort-seconds", "300")
+        self.assertEqual((pilot["max_turns_per_agent"], pilot["cohort_seconds"]), (12, 300))
+        self.assertEqual(pilot["max_agent_turns"], 2 * 128 * 12)
+        self.assertNotEqual(pilot["matrix_sha256"], plan["matrix_sha256"])
         for m in plan["models"]:
             self.assertEqual(m["pacing"], {"max_inflight": 16, "rpm_limit": 240, "tpm_limit": 700000})
         with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):

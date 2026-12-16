@@ -17,6 +17,7 @@ from swarmorg.identity import ModelIdentityError, check_model_report, model_repo
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
+from swarmorg.turns import TurnAudit, turn_budget
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
 AUDIT_RE = re.compile(r"(?:audit|check|verif|test|crosscheck|correct|confirm|review|validate|referee|falsif|critique|bug|errata|retract|supersed)", re.I)
@@ -44,9 +45,10 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-def analyze_cohort(path: Path, *, include_scores: bool = False,
+def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
                    reviews: ReviewPackets | None = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
+    audit = TurnAudit() if audit_turns else None
     if reviews is not None and (path.is_dir() or not include_scores):
         raise ValueError("Proof reviews require --score and sealed archives")
     if path.is_dir():
@@ -56,6 +58,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
         if include_scores and (path / JOURNAL).is_file():
             with (path / JOURNAL).open("rb") as log:
                 progress = score_progress(log)
+        if audit and summ.get("complete"):
+            for transcript in (path / "transcripts").glob("*.json.gz"):
+                audit.add(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
         digest = verified_archive_digest(path, require_complete=reviews is not None)
         with tarfile.open(path, "r|gz") as tf:
@@ -67,7 +72,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif include_scores and n == JOURNAL:
                     progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
-                if reg is not None and summ is not None and final is not None and comms is not None and (
+                elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
+                    audit.add(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
+                if not audit and reg is not None and summ is not None and final is not None and comms is not None and (
                     not include_scores or progress is not None
                 ):
                     break
@@ -85,6 +92,17 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
                 # unverified route as a successful result for the named model.
                 identity = {"model_identity": "unverified", "model_identity_error": str(exc)}
                 summ = {**summ, "complete": False, "reason": "model_identity_error"}
+    budget = None
+    if reg.get("schema") == PROTOCOL and "max_turns_per_agent" in reg:
+        budget = turn_budget(reg, summ)
+        if audit and summ.get("complete"):
+            audit.annotate(budget, comms)
+        elif audit:
+            # Cancellation can leave a delivered tool result out of a transcript.
+            # Preserve actual turn counts but do not infer interaction from partial evidence.
+            budget["communication"] = None
+    elif audit:
+        raise ValueError("Turn audits require a registered v5 turn budget")
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
     aset, seeds = set(actors), set(reg.get("initial_project_sha256", {}))
     sends, bc, dm, ch, ch_names = Counter(), 0, 0, 0, []
@@ -152,6 +170,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **identity,
+        **({"turn_budget": budget} if budget else {}),
         **({"archive_sha256": digest} if digest else {}),
         **({"progress": progress} if progress is not None else {}),
         **({"catalog_id": reg["catalog_id"], "model_id": reg["model"], "matrix_sha256": reg["matrix_sha256"]}
@@ -205,6 +224,8 @@ def main() -> None:
     ap.add_argument("--json-out", type=Path, default=None)
     ap.add_argument("--score", action="store_true", help="Compute constructions and apply independent proof reviews")
     ap.add_argument("--at-tokens", type=int, help="Also compare at a common reported response-token budget")
+    ap.add_argument("--audit-turns", action="store_true",
+                    help="Check v5 transcripts for peer reads and opportunities to respond before the turn cap")
     review = ap.add_mutually_exclusive_group()
     review.add_argument("--export-reviews", type=Path, help="Write proof packets to a new operator directory")
     review.add_argument("--reviews", type=Path, help="Apply decisions from a trusted operator directory")
@@ -230,7 +251,8 @@ def main() -> None:
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
         with _review_packets(directory, export=bool(args.export_reviews)) as packets:
-            rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]
+            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns, reviews=packets)
+                    for path in targets]
             validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:
@@ -238,11 +260,13 @@ def main() -> None:
                     progress["at_tokens"] = at_tokens(progress, args.at_tokens)
         if output:
             write_json(output, rows)
-    except (OSError, ValueError, tarfile.TarError) as exc:
+    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
         ap.error(str(exc))
     extra = " Complete | Best | Pending |" if args.score else ""
     if args.at_tokens is not None:
         extra += f" At {args.at_tokens} tokens |"
+    if args.audit_turns:
+        extra += " Reason | Median/cap | Stopped by cap | Capped on fresh read | Read-send-read |"
     print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |" + extra)
     print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" + " --- |" * extra.count("|"))
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
@@ -254,6 +278,11 @@ def main() -> None:
             if args.at_tokens is not None:
                 cp = p.get("at_tokens", {"status": "legacy"})
                 values += f" {cp['best']['value'] if cp['status'] == 'scored' else cp['status']} |"
+        if args.audit_turns:
+            b = r["turn_budget"]
+            c = b["communication"] or {}
+            values += (f" {r['reason']} | {b['median_turns']:g}/{b['max_turns_per_agent']} | {b['stopped_by_cap']} |"
+                       f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_read', '—')} |")
         print(f"| {r['model']} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
               f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
               f"{r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)

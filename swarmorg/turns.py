@@ -1,0 +1,121 @@
+"""Offline turn budgets and opportunities to respond to peer messages."""
+from collections import Counter, defaultdict
+import gzip
+import json
+from statistics import median
+
+
+def turn_budget(registration: dict, summary: dict) -> dict:
+    """A final answer on the last allowed turn is not a turn-limit stop."""
+    cap = registration["max_turns_per_agent"]
+    stops = summary.get("finished", {})
+    agents = {a: {"turns": u.get("responses"), "stop": stops.get(a)}
+              for a, u in sorted(summary.get("usage", {}).items())}
+    turns = [v["turns"] for v in agents.values()]
+    if (type(cap) is not int or cap <= 0 or not turns or len(agents) != registration["population"]
+            or (summary.get("complete") and stops.keys() != agents.keys())
+            or any(type(t) is not int or not 0 <= t <= cap for t in turns)
+            or any(v["stop"] == "turn_limit" and v["turns"] != cap for v in agents.values())):
+        raise ValueError("Inconsistent participant turn counts")
+    return {
+        "max_turns_per_agent": cap, "cohort_seconds": registration.get("cohort_seconds"),
+        "min_turns": min(turns), "median_turns": median(turns), "max_turns": max(turns),
+        "reached_cap": turns.count(cap),
+        "stopped_by_cap": sum(v["stop"] == "turn_limit" for v in agents.values()),
+        "agents": agents,
+    }
+
+
+class TurnAudit:
+    """Join tool results to bus receipts by ID, not timestamps from different clocks."""
+
+    def __init__(self):
+        self.responses = {}
+        self.caps = set()
+        self.sent = {}
+        self.first_read = {}
+        self.deliveries = Counter()
+
+    def add(self, actor: str, compressed: bytes) -> None:
+        """Retain only turn numbers and message identities, one transcript at a time."""
+        if actor in self.responses:
+            raise ValueError(f"Duplicate turn evidence for {actor}")
+        turn, calls = 0, {}
+        for msg in json.loads(gzip.decompress(compressed)):
+            if msg["role"] == "assistant":
+                turn += 1
+                calls = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls") or []}
+            elif msg["role"] == "tool":
+                name = calls.pop(msg["tool_call_id"], None)
+                if not name:
+                    raise ValueError(f"Unmatched tool result for {actor}")
+                result = json.loads(msg["content"])
+                current, sep, cap = result.get("turn", "").partition("/")
+                if not sep or current != str(turn):
+                    raise ValueError(f"Inconsistent tool turn for {actor}")
+                self.caps.add(cap)
+                if name not in ("read_messages", "send_message") or not result.get("ok"):
+                    continue
+                if name == "send_message":
+                    for mid in result["ids"]:
+                        if mid in self.sent:
+                            raise ValueError("Duplicate message ID in turn evidence")
+                        self.sent[mid] = (actor, turn)
+                else:
+                    for m in result["messages"]:
+                        mid = m["id"]
+                        self.deliveries[actor, mid, m["sender"]] += 1
+                        if m["sender"] != actor:
+                            self.first_read.setdefault((actor, mid), turn)
+        self.responses[actor] = turn
+
+    def annotate(self, budget: dict, comms: dict | None) -> None:
+        """Enrich a checked budget in place. No raw messages enter the report."""
+        agents = budget["agents"]
+        cap = budget["max_turns_per_agent"]
+        if (self.responses != {a: v["turns"] for a, v in agents.items()}
+                or self.caps - {str(cap)} or not comms or not {"messages", "receipts"} <= comms.keys()):
+            raise ValueError("Missing or inconsistent turn evidence")
+        messages = {m["id"]: m for m in comms["messages"]}
+        posted = Counter((r["actor"], r["id"]) for r in comms["receipts"] if r["op"] == "send")
+        expected = Counter((r["actor"], m["id"], m["sender"]) for r in comms["receipts"]
+                           if r["op"] == "read" for m in r["messages"])
+        if (len(messages) != len(comms["messages"]) or messages.keys() != self.sent.keys()
+                or posted != Counter((a, mid) for mid, (a, _) in self.sent.items())
+                or self.deliveries != expected
+                or any(messages.get(mid, {}).get("sender") != sender for _, mid, sender in expected)):
+            raise ValueError("Message receipts do not match turn evidence")
+
+        reads, sends = defaultdict(set), defaultdict(set)
+        for (actor, _), t in self.first_read.items():
+            reads[actor].add(t)
+        for mid, (actor, t) in self.sent.items():
+            msg = messages[mid]
+            if actor != msg["sender"]:
+                raise ValueError("Message sender does not match turn evidence")
+            if msg["scope"] != "direct" or any(peer != actor for peer in msg["recipients"]):
+                sends[actor].add(t)
+
+        remaining = []
+        for actor, info in agents.items():
+            r, s = reads[actor], sends[actor]
+            first = min(r, default=None)
+            after = None if first is None else info["turns"] - first
+            if after is not None:
+                remaining.append(after)
+            # Tools in one model response can run concurrently. A same-turn
+            # send cannot be a reaction to a read in that response.
+            send = min((t for t in s if first is not None and t > first), default=None)
+            again = min((t for t in r if send is not None and t > send), default=None)
+            info.update(peer_read_turns=len(r), send_turns=len(s), first_peer_read=first,
+                        last_peer_read=max(r, default=None), turns_after_first_read=after,
+                        first_read_send_read=again)
+        budget["communication"] = {
+            "peer_readers": len(remaining),
+            "median_turns_after_first_read": median(remaining) if remaining else None,
+            "read_send_read": sum(v["first_read_send_read"] is not None for v in agents.values()),
+            "read_send_read_with_followup": sum(v["first_read_send_read"] is not None
+                                                and v["first_read_send_read"] < v["turns"] for v in agents.values()),
+            "capped_on_fresh_read": sum(v["stop"] == "turn_limit" and v["last_peer_read"] == cap
+                                        for v in agents.values()),
+        }
