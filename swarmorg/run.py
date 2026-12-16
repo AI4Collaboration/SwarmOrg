@@ -3,6 +3,7 @@ import argparse
 import asyncio
 from collections import Counter, defaultdict, deque
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -172,7 +173,15 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
             return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal)
 
 
-def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
+@dataclass(frozen=True)
+class _Plan:
+    states: list[tuple[str, Path]]
+    matrix_digest: str
+    recorded_image: str | None
+    scratch: list[Path]
+
+
+def _prepare(rows, cfg, out_root, *, image_id: str | None = None) -> _Plan:
     cap = settings.validate_limits(cfg)
     history = evidence.RunHistory(out_root)
     current_scratch = evidence.scratch_root(out_root, cfg)
@@ -180,10 +189,10 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
     if any(root.is_relative_to(REPO) for root in roots):
         raise ValueError("Outputs and scratch must be outside the repository")
     matrix_digest = _matrix_digest(cfg)
-    attempts = evidence.inventory(roots, matrix_digest, image_id=image_id)
+    attempts, recorded_image = evidence.inventory(roots, matrix_digest, image_id=image_id)
     deployments = {m["alias"]: m for m in select_models(cfg)}
+    states = []
     for row in rows:
-        dest, work = evidence.attempt_paths(out_root, cfg, row)
         if not 2 <= row["population"] <= cap:
             raise ValueError("Cohort exceeds configured concurrency")
         cid = row["cohort_id"]
@@ -199,11 +208,17 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
         paths = attempts.get(cid, ())
         if any(path.parent not in search_dirs for path in paths):
             raise ValueError(f"{cid} already exists under another alias; resume with the original alias")
-        state = evidence.resume_state(dest, work, cid, {path.name for path in paths},
+        state = evidence.resume_state(out_root / rel, current_scratch / rel, cid, {path.name for path in paths},
                                       expected_model=expected, search_dirs=search_dirs)
         if state[0] == "pending":
             history.check_pending(cid, search_dirs)
-        yield state
+        states.append(state)
+    return _Plan(states, matrix_digest, recorded_image, history.scratch)
+
+
+def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
+    """Read-only state iterator for callers previewing filtered plans."""
+    return iter(_prepare(rows, cfg, out_root, image_id=image_id).states)
 
 
 def _analyze_archives(root: Path):
@@ -215,18 +230,15 @@ def _analyze_archives(root: Path):
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
     rows = []
-    for path in sorted(root.rglob("*.archive.json")):
-        arc = path.with_name(path.name.removesuffix(".archive.json") + ".tar.gz")
-        if not arc.is_file():
-            continue
-        digest = json.loads(path.read_bytes())["archive_sha256"]
+    for arc in evidence.archive_targets(root):
+        manifest = arc.with_name(arc.name.removesuffix(".tar.gz") + ".archive.json")
+        digest = json.loads(manifest.read_bytes())["archive_sha256"] if cached else None
         if digest in cached:
             rows.append(cached[verified_archive_digest(arc)])
         else:
             # analyze_cohort verifies the archive before reading any of its evidence.
-            row = {**analyze_cohort(arc, include_scores=True), "analyzer_sha256": version}
-            cached[row["archive_sha256"]] = row
-            rows.append(row)
+            rows.append({**analyze_cohort(arc, include_scores=True), "analyzer_sha256": version})
+    evidence.validate_report(rows)
     if rows != previous:
         _write_json(output, rows)
 
@@ -246,14 +258,17 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
     fd = os.open(out_root, os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        states = await finish_io(asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root))))
-        image_id = None
-        if any(status == "pending" for status, _ in states):
+        # Inventory and checksum the locked root once. Only pending work needs
+        # a local Docker image; compare it with the digest found in that pass.
+        plan = await finish_io(asyncio.to_thread(_prepare, rows, cfg, out_root))
+        image_id = plan.recorded_image
+        if any(status == "pending" for status, _ in plan.states):
             resolved = await asyncio.to_thread(SwarmOrgSandbox.resolve_image, cfg)
             if isinstance(resolved, str) and resolved:
+                if image_id and image_id != resolved:
+                    raise ValueError(f"Sandbox image changed ({image_id} != {resolved}); use a separate --out")
                 image_id = resolved
-                states = await finish_io(asyncio.to_thread(lambda: list(_preflight(rows, cfg, out_root, image_id=image_id))))
-        result = await _execute(rows, states, cfg, api_key, out_root, image_id=image_id)
+        result = await _execute(rows, plan, cfg, api_key, out_root, image_id=image_id)
         if analyze:
             await finish_io(asyncio.to_thread(_analyze_archives, out_root))
         return result
@@ -273,7 +288,7 @@ def _memory_plan(cfg, populations, *, docker=False):
     return {"budget_mb": budget_mb, "per_cohort_mb": per_cohort}
 
 
-async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None = None):
+async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str | None = None):
     sched, arch = cfg["scheduler"], cfg["archiving"]
     budget = settings.make_budget(cfg)
     clients: dict[str, ChatClient] = {}
@@ -290,7 +305,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
         track(row, path, "pending_archive")
         to_seal.append((row, path, remove_source))
 
-    for row, (status, path) in zip(rows, states, strict=True):
+    for row, (status, path) in zip(rows, plan.states, strict=True):
         if status == "pending":
             queues[row["alias"]].append((row, path, 1))
         elif status == "complete" and arch["enabled"]:
@@ -301,10 +316,9 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
     pending_sizes = {r["population"] for queue in queues.values() for r, _, _ in queue}
     memory = await asyncio.to_thread(_memory_plan, cfg, pending_sizes, docker=True)
     memory.update(reserved_mb=0, peak_reserved_mb=0)
-    scratch_roots = evidence.remember_scratch_root(out_root, evidence.scratch_root(out_root, cfg)) if queues else [
-        str(p) for p in evidence.RunHistory(out_root).scratch
-    ]
-    index = {"protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
+    scratch_roots = (evidence.remember_scratch_root(out_root, evidence.scratch_root(out_root, cfg), plan.scratch)
+                     if queues else [str(p) for p in plan.scratch])
+    index = {"protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest, "suite": cfg["default_suite"],
              "prompt_cache": cfg["prompt_cache"],
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
@@ -355,7 +369,7 @@ async def _execute(rows, states, cfg, api_key, out_root, *, image_id: str | None
                 (rdir / name).is_file() for name in ("registration.json", "summary.json")):
             budget.stop(f"Missing failed attempt at {rdir}; restore its evidence before retrying")
             return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
-        status, next_dir = await asyncio.to_thread(evidence.retry_state, out_root, cfg, r)
+        status, next_dir = await asyncio.to_thread(evidence.retry_state, out_root, cfg, r, plan.scratch)
         if status != "pending":
             return {"cohort_id": cid, "status": status, "path": str(next_dir)}
         if budget.stopped:
@@ -584,14 +598,14 @@ def main() -> int:
         rows = build_suite_plan(models=models, tasks=args.tasks, populations=args.populations, cfg=cfg, repeats=args.repeats)
         requires_opt_in = settings.requires_opt_in(cfg, models)
         if not args.execute:
-            states = list(_preflight(rows, cfg, out))
+            plan = _prepare(rows, cfg, out)
     except ValueError as exc:
         ap.error(str(exc))
 
     if not args.execute:
-        pending = [r for r, (status, _) in zip(rows, states) if status == "pending"]
+        pending = [r for r, (status, _) in zip(rows, plan.states, strict=True) if status == "pending"]
         print(json.dumps({
-            "protocol": PROTOCOL, "matrix_sha256": _matrix_digest(cfg),
+            "protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest,
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
@@ -608,7 +622,7 @@ def main() -> int:
                         "cache_hints": prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], m["catalog_id"]),
                         "pacing": settings.pacing(cfg, m)} for m in models],
             "rows": [{**{k: v for k, v in r.items() if k != "model_cfg"}, "status": status}
-                     for r, (status, _) in zip(rows, states)],
+                     for r, (status, _) in zip(rows, plan.states, strict=True)],
         }, indent=2))
         return 0
 

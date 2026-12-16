@@ -8,7 +8,7 @@ import re
 import tarfile
 from typing import Any
 
-from swarmorg.evidence import archive_targets as _archive_targets, verified_archive_digest
+from swarmorg.evidence import archive_targets as _archive_targets, report_path, validate_report, verified_archive_digest, write_json
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
@@ -194,26 +194,29 @@ def main() -> None:
     # Older handoffs also wrote a matrix-wide summary.json beside the archives.
     # Only an individual attempt has its own registration.
     raw_attempt = root.is_dir() and (root / "registration.json").is_file()
-    if args.json_out and raw_attempt and args.json_out.resolve() == root / "summary.json":
-        ap.error("Do not overwrite the attempt's summary.json; choose a separate report path")
     try:
+        output = report_path(args.json_out) if args.json_out else None
+        directory = args.export_reviews or args.reviews
+        if output and (output == root or (directory and output.is_relative_to(directory.expanduser().resolve()))):
+            ap.error("Choose a report path separate from the source and review packets")
         targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
         packets = None
-        if directory := args.export_reviews or args.reviews:
+        if directory:
             if raw_attempt:
                 ap.error("Proof reviews require sealed archives")
             packets = ReviewPackets(directory.expanduser(), export=bool(args.export_reviews))
         rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]
+        validate_report(rows)
+        if args.at_tokens is not None:
+            for row in rows:
+                if progress := row.get("progress"):
+                    progress["at_tokens"] = at_tokens(progress, args.at_tokens)
+        if output:
+            write_json(output, rows)
     except (OSError, ValueError, tarfile.TarError) as exc:
         ap.error(str(exc))
-    if args.at_tokens is not None:
-        for row in rows:
-            if progress := row.get("progress"):
-                progress["at_tokens"] = at_tokens(progress, args.at_tokens)
-    if args.json_out:
-        args.json_out.write_text(json.dumps(rows, indent=2) + "\n")
     extra = " Complete | Best | Pending |" if args.score else ""
     if args.at_tokens is not None:
         extra += f" At {args.at_tokens} tokens |"

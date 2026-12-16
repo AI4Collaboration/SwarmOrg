@@ -22,9 +22,22 @@ def file_sha256(p: Path) -> str:
 
 
 def write_json(path: Path, data: Any):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    """Publish a complete document or leave the previous file untouched."""
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+                                         mode="w", encoding="utf-8", delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            # A heartbeat can contain hundreds of receipts. Avoid the slower
+            # indented encoder on the scheduling loop.
+            if path.name == "index.json":
+                stream.write(json.dumps(data, separators=(",", ":")))
+            else:
+                json.dump(data, stream, indent=2)
+            stream.write("\n")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def require_complete_source(folder: Path, summary: dict, expected_model: dict | None = None):
@@ -59,23 +72,24 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     if require_complete:
         # Automatic seals must have a complete export, including after a scratch remount.
         require_complete_source(src, json.loads((src / "summary.json").read_bytes()))
-    files = sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
-    with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files) or 1))) as pool:
-        inv = {p.relative_to(src).as_posix(): d for p, d in zip(files, pool.map(file_sha256, files))}
     # Pack small metadata members first so streaming analyzers can stop before large project/transcript payloads.
     head = ("registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL)
     rank = {name: i for i, name in enumerate(head)}
-    ordered = sorted(files, key=lambda p: (rank.get(p.relative_to(src).as_posix(), len(head)), p.relative_to(src).as_posix()))
+    files = {p.relative_to(src).as_posix(): p for p in src.rglob("*") if p.is_file() and not p.is_symlink()}
+    ordered = sorted(files, key=lambda name: (rank.get(name, len(head)), name))
+    with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files)))) as pool:
+        inv = dict(zip(ordered, pool.map(file_sha256, (files[name] for name in ordered)), strict=True))
     # A previous compressor may have left a partial file. Never truncate it.
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)
     if ordered and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
-        listing = b"\0".join(p.relative_to(src).as_posix().encode("utf-8") for p in ordered)
+        listing = b"\0".join(name.encode("utf-8") for name in ordered)
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "--null", "-T", "-"],
                        input=listing, check=True)
     else:
         with tarfile.open(tmp, "w:gz", compresslevel=1) as tf:
-            for p in ordered: tf.add(p, arcname=p.relative_to(src).as_posix())
+            for name in ordered:
+                tf.add(files[name], arcname=name)
     manifest = {"schema": "swarmorg-archive-v1", "archive": arc.name, "archive_bytes": tmp.stat().st_size,
                 "archive_sha256": file_sha256(tmp), "files": inv}
     if "registration.json" in inv:
@@ -115,8 +129,7 @@ def verified_archive_digest(archive: Path, *, require_complete: bool = False,
     meta = json.loads(manifest.read_bytes())
     if meta.get("archive") != archive.name or meta.get("archive_bytes") != archive.stat().st_size:
         raise ValueError(f"Archive checksum mismatch: {archive}")
-    with archive.open("rb") as fh:
-        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    digest = file_sha256(archive)
     if meta.get("archive_sha256") != digest:
         raise ValueError(f"Archive checksum mismatch: {archive}")
     if require_complete:
@@ -154,6 +167,8 @@ def archive_targets(root: Path) -> list[Path]:
         cohort = (manifest.parent, re.sub(r"-attempt-\d+$", "", stem))
         arc = manifest.with_name(stem + ".tar.gz")
         if arc.is_file():
+            if cohort in recovered:
+                raise ValueError(f"Multiple sealed attempts for {cohort[1]}; analyze them separately")
             targets.append(arc)
             recovered.add(cohort)
         else:
@@ -185,6 +200,36 @@ _ATTEMPT = re.compile(
 
 
 _SCRATCH_LEDGER = ".swarmorg-scratch.json"
+
+
+def report_path(path: Path) -> Path:
+    """Only aggregate reports may be replaced, never run evidence or receipts."""
+    path = path.expanduser()
+    target = path.resolve()
+    if (path.is_symlink() or target.name in {"index.json", "registration.json", JOURNAL, _SCRATCH_LEDGER}
+            or target.name.endswith((".archive.json", ".gz", ".partial", ".tmp"))
+            or re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.json", target.name)
+            or any(parent.name == "invocations" or _ATTEMPT.fullmatch(parent.name)
+                   or (parent / "registration.json").is_file() for parent in target.parents)):
+        raise ValueError(f"Refusing to overwrite evidence: {path}; choose a separate report path")
+    return target
+
+
+def validate_report(rows: list[dict]) -> None:
+    """Do not pool different conditions or count a copied successful cell twice."""
+    if not any(row["protocol"] == PROTOCOL for row in rows):
+        return
+    conditions = {(r["protocol"], r.get("matrix_sha256"), r.get("sandbox_image_id")) for r in rows}
+    if len(conditions) > 1:
+        raise ValueError("Mixed experiment fingerprints or sandbox images; analyze each root separately")
+    seen = set()
+    for row in rows:
+        if not row["complete"]:
+            continue
+        cell = row["model"], row["task"], row["N"], row["repeat"]
+        if cell in seen:
+            raise ValueError(f"Duplicate completed cell {cell}; analyze the attempts separately")
+        seen.add(cell)
 
 
 class RunHistory:
@@ -233,8 +278,8 @@ class RunHistory:
             raise ValueError("Recorded scratch is missing or empty after an interrupted run; restore it before resuming")
 
 
-def remember_scratch_root(out_root: Path, scratch_root: Path) -> list[str]:
-    recorded = [str(p) for p in RunHistory(out_root).scratch]
+def remember_scratch_root(out_root: Path, scratch_root: Path, previous: list[Path]) -> list[str]:
+    recorded = [str(p) for p in previous]
     if scratch_root != out_root and str(scratch_root) not in recorded:
         recorded.append(str(scratch_root))
         write_json(out_root / _SCRATCH_LEDGER, recorded)
@@ -274,21 +319,25 @@ def inventory(roots, matrix_digest, *, image_id: str | None = None):
             for name in (*dirs, *files):
                 if match := _ATTEMPT.fullmatch(name):
                     attempts[match[2]].add(folder / match[1])
-    return attempts
+    return attempts, seen_image
 
 
 def resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
                   expected_model: dict, search_dirs: list[Path] | None = None) -> tuple[str, Path]:
     """Recognize successful retries even after scratch cleanup. Never reuse a partial name."""
     folders = list(dict.fromkeys(search_dirs or [dest, work]))
-    orphan = None
+    sealed = orphan = None
     for name in sorted(names):
         arc, man = dest / f"{name}.tar.gz", dest / f"{name}.archive.json"
         if arc.is_file() and man.is_file():
-            verified_archive_digest(arc, require_complete=True, expected_model=expected_model)
-            return "skipped_archived", arc
-        if arc.exists() or man.exists():
+            if sealed is not None:
+                raise ValueError(f"Multiple sealed attempts for {cid}; preserve both and resolve before resuming")
+            sealed = arc
+        elif arc.exists() or man.exists():
             orphan = arc if arc.exists() else man
+    if sealed is not None:
+        verified_archive_digest(sealed, require_complete=True, expected_model=expected_model)
+        return "skipped_archived", sealed
     for name in sorted(names):
         for folder in folders:
             summary = folder / name / "summary.json"
@@ -323,11 +372,11 @@ def free_archive_stem(dest: Path, cid: str, preferred: str, extra_dirs: tuple[Pa
     return stem
 
 
-def retry_state(root, cfg, row):
+def retry_state(root, cfg, row, scratch):
     """The root is already locked and preflighted. Other cohorts may be sealing concurrently."""
     dest, work = attempt_paths(root, cfg, row)
     rel = Path(row["alias"]) / f"n{row['population']}"
-    search_dirs = list(dict.fromkeys([dest, work, *(p / rel for p in RunHistory(root).scratch if p.exists())]))
+    search_dirs = list(dict.fromkeys([dest, work, *(p / rel for p in scratch if p.exists())]))
     cid = row["cohort_id"]
     names = {
         match[1] for folder in search_dirs if folder.is_dir() for item in folder.iterdir()

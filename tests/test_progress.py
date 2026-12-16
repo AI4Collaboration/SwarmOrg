@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from swarmorg.analyze import analyze_cohort, main
+from swarmorg.evidence import validate_report, write_json
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, ReviewPackets, at_tokens, score_progress
 from swarmorg.run import archive_cohort
@@ -91,6 +92,48 @@ class ProgressTests(unittest.TestCase):
                 main()
         self.assertFalse(packets.exists())
         self.assertEqual(summary.read_bytes(), original)
+
+    def test_reports_cannot_replace_ledger_seals_or_nested_attempts(self):
+        archive = self.seal(self.cohort("open-collatz", []))
+        raw = self.cohort("open-circle-packing", [])
+        receipt = self.root / "invocations" / "saved.json"
+        receipt.parent.mkdir()
+        receipt.write_text("{}")
+        index = self.root / "index.json"
+        index.write_text("{}")
+        alias = self.root / "alias.json"
+        alias.symlink_to(index)
+        seal = archive.with_name("open-collatz.archive.json")
+        for target in (archive, seal, receipt, index, alias, raw / "registration.json", raw / "summary.json", raw / JOURNAL):
+            original = target.read_bytes()
+            argv = ["swarmorg-analyze", str(archive.parent), "--json-out", str(target)]
+            with self.subTest(path=target), patch("sys.argv", argv), patch("sys.stderr", new_callable=io.StringIO), \
+                 self.assertRaises(SystemExit):
+                main()
+            self.assertEqual(target.read_bytes(), original)
+
+    def test_atomic_report_does_not_destroy_previous_output_or_other_temporary_files(self):
+        out = self.root / "report.json"
+        out.write_text("previous")
+        partial = self.root / "report.tmp"
+        partial.write_text("previous partial")
+        with self.assertRaises(TypeError):
+            write_json(out, [{"unserializable": object()}])
+        self.assertEqual(out.read_text(), "previous")
+        write_json(out, [{"valid": True}])
+        self.assertEqual(json.loads(out.read_text()), [{"valid": True}])
+        self.assertEqual(partial.read_text(), "previous partial")
+        self.assertEqual(set(self.root.iterdir()), {out, partial})
+
+    def test_same_cell_or_mixed_conditions_cannot_hide_behind_different_filenames(self):
+        row = {"protocol": PROTOCOL, "matrix_sha256": "abc", "sandbox_image_id": "img",
+               "complete": True, "model": "m", "task": "open-collatz", "N": 128, "repeat": 1}
+        validate_report([row, {**row, "repeat": 2}])
+        with self.assertRaisesRegex(ValueError, "Duplicate completed cell"):
+            validate_report([row, {**row, "archive_sha256": "other"}])
+        for change in ({"matrix_sha256": "other"}, {"sandbox_image_id": "other"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Mixed experiment"):
+                validate_report([row, {**row, "repeat": 2, **change}])
 
     def test_same_problem_for_all_sizes_and_all_ten_have_an_evidence_path(self):
         fixtures = constructions()

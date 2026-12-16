@@ -1030,6 +1030,43 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             analyze()
         self.assertEqual(len(json.loads(out.read_bytes())), 1)
 
+    async def test_partial_resume_inventories_and_hashes_existing_seals_only_once(self):
+        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
+        self.sandbox.start.return_value = {"image_id": "sha256:fixture"}
+        args = dict(cfg=self.cfg, api_key="mock", out_root=self.root)
+        with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:fixture") as resolve, \
+             patch.object(ChatClient, "chat_completion", return_value=answer()) as send:
+            initial = await execute_matrix(rows=rows[:1], **args)
+            existing = Path(initial["runs"][0]["path"])
+            with patch.object(run.evidence, "inventory", wraps=run.evidence.inventory) as scan, \
+                 patch.object(run.evidence, "file_sha256", wraps=run.evidence.file_sha256) as digest:
+                result = await execute_matrix(rows=rows, **args)
+            self.assertEqual(result["completed"], 2)
+            scan.assert_called_once()
+            self.assertEqual(sum(call.args[0] == existing for call in digest.call_args_list), 1)
+            resolve.reset_mock()
+            reused = await execute_matrix(rows=rows, **args)
+            resolve.assert_not_called()
+            self.assertEqual(reused["sandbox_image_id"], "sha256:fixture")
+            self.assertEqual(send.await_count, 32)
+
+    async def test_duplicate_seals_block_resume_and_both_analysis_paths(self):
+        self.cfg["archiving"]["remove_source"] = False
+        rows = self.plan(tasks=["open-circle-packing"])
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            result = await execute_matrix(**args)
+            folder = Path(result["runs"][0]["path"]).parent
+            cid = rows[0]["cohort_id"]
+            archive_cohort(folder / cid, folder, archive_name=f"{cid}-attempt-02", remove_source=False)
+            with self.assertRaisesRegex(ValueError, "Multiple sealed attempts"):
+                await execute_matrix(**args)
+            self.assertEqual(post.await_count, 16)
+        with self.assertRaisesRegex(ValueError, "Multiple sealed attempts"):
+            run._analyze_archives(self.root)
+        with self.assertRaisesRegex(ValueError, "Multiple sealed attempts"):
+            run.evidence.archive_targets(self.root)
+
     async def test_sandbox_image_digest_change_blocks_resume(self):
         rows = self.plan(tasks=["open-circle-packing"], repeats=2)
         with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:image-v1"):
