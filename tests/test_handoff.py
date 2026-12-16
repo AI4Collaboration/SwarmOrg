@@ -50,6 +50,14 @@ class HandoffTests(unittest.TestCase):
         pilot_total = len(roster) * len(pilot_tasks) * config["repeats"]
         top = text.split("## Model lineup", 1)[0]
         self.assertIn("Tonight's assignment: PILOT ONLY", top)
+        for command in pilot_commands[::2]:
+            self.assertIn(f"`{command}`", top)
+        self.assertLess(top.index("before any paid call"), top.index("--execute --allow-paid"))
+        self.assertLess(top.index("--pilot check"), top.index("--pilot complete"))
+        self.assertLess(top.index("--pilot complete"), top.index("--audit-turns --score"))
+        self.assertIn(f"N={config['pilot']['population']}, up to {config['max_turns_per_agent']} turns", top)
+        self.assertIn(f"{config['cohort_seconds']:,} seconds per swarm", top)
+        self.assertIn(f"{config['max_identical_tool_turns']} consecutive identical tool turns", top)
         self.assertIn(f"Do not launch the {total}-rollout study", top)
         self.assertIn(f"{pilot_total - len(roster)} more rollouts", top)
         self.assertIn(f"{pilot_total} total", top)

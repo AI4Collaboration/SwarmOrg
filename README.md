@@ -1,12 +1,18 @@
 # SwarmOrg
 
+## Final pilot instructions
+
 > [!IMPORTANT]
-> **Tonight's assignment: PILOT ONLY.** All 11 models are required. Follow [Steps 1–4](#instructions-for-the-executing-agent). **Do not launch the 792-rollout study or extend the turn cap tonight.**
+> **Tonight's assignment: PILOT ONLY.** Do not launch the 792-rollout study (`--formal`) or change the budgets.
 >
-> 1. Preview the [11-model lineup](#model-lineup) and get the study owner's confirmation **before any paid call**.
-> 2. Run [11 gateway checks](#step-3-mandatory-pilot-first-11-rollouts) at **N=16, up to 50 turns**. If any check fails, stop and report it.
-> 3. If all pass, run [55 more rollouts](#step-4-complete-the-pilot-audit-and-stop) in `../swarmorg-pilot-50`. **66 total** = 11 models × 2 tasks × 3 repetitions.
-> 4. Run `--audit-turns`, return the evidence and report privately, then **stop and wait for approval**.
+> **66 total** = all [11 models](#model-lineup) × 2 tasks (`open-circle-packing`, `open-collatz`) × 3 repetitions. **N=16, up to 50 turns per agent, 3,600 seconds per swarm.** The loop guard stops after 10 consecutive identical tool turns.
+
+1. **[Set up](#instructions-for-the-executing-agent).** Start a new pilot on the latest `main` with a fresh `../swarmorg-pilot-50`. Pass offline CI, including shared-file tracing. On resume, keep the same commit, image and output directory.
+2. **[Configure the gateway](#step-2-configure-the-gateway-and-check-all-11-model-ids) and preview:** `python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-50`. Keep any gateway flags on every run. Get the owner's approval for all 11 model mappings **before any paid call**.
+3. **[Run the 11 checks](#step-3-mandatory-pilot-first-11-rollouts).** After approval, add `--execute --allow-paid` to the preview command. If any check fails, stop and report it.
+4. **[Complete the pilot](#step-4-complete-the-pilot-audit-and-stop).** Preview `python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-50`. Verify that it skips the 11 checks and schedules **55 more rollouts**. Then add `--execute --allow-paid`.
+
+**[Audit and stop](#did-the-turn-cap-interrupt-communication).** Require 66 archived and zero pending. Run `--audit-turns --score`, return `turn-audit.json` and the evidence privately, then **stop and wait for approval**.
 
 SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
 
