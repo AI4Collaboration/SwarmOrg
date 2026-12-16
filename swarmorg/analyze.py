@@ -1,14 +1,18 @@
 """Analyze communications and replay candidate evidence without executing participant code."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 import gzip
 import json
 from pathlib import Path
 import re
 import tarfile
+import tempfile
 from typing import Any
 
-from swarmorg.evidence import archive_targets as _archive_targets, report_path, validate_report, verified_archive_digest, write_json
+from swarmorg.evidence import (
+    archive_targets as _archive_targets, report_path, validate_report, verified_archive_digest, write_json,
+)
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
@@ -176,6 +180,25 @@ def analyze_cohort(path: Path, *, include_scores: bool = False,
     }
 
 
+@contextmanager
+def _review_packets(directory: Path | None, *, export: bool):
+    """Do not publish a partial review set if a later seal or the collection fails validation."""
+    if directory is None:
+        yield None
+    elif not export:
+        yield ReviewPackets(directory)
+    else:
+        if directory.exists():
+            raise FileExistsError(f"Review directory already exists: {directory}")
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".reviews-") as temp:
+            staged = Path(temp) / "packets"
+            yield ReviewPackets(staged, export=True)
+            if directory.exists():
+                raise FileExistsError(f"Review directory already exists: {directory}")
+            staged.rename(directory)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Analyze SwarmOrg archives and replay research progress offline.")
     ap.add_argument("root", type=Path)
@@ -197,18 +220,18 @@ def main() -> None:
     try:
         output = report_path(args.json_out) if args.json_out else None
         directory = args.export_reviews or args.reviews
-        if output and (output == root or (directory and output.is_relative_to(directory.expanduser().resolve()))):
+        if directory:
+            if raw_attempt:
+                ap.error("Proof reviews require sealed archives")
+            directory = directory.expanduser().resolve()
+        if output and (output == root or (directory and output.is_relative_to(directory))):
             ap.error("Choose a report path separate from the source and review packets")
         targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
-        packets = None
-        if directory:
-            if raw_attempt:
-                ap.error("Proof reviews require sealed archives")
-            packets = ReviewPackets(directory.expanduser(), export=bool(args.export_reviews))
-        rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]
-        validate_report(rows)
+        with _review_packets(directory, export=bool(args.export_reviews)) as packets:
+            rows = [analyze_cohort(path, include_scores=args.score, reviews=packets) for path in targets]
+            validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:
                 if progress := row.get("progress"):

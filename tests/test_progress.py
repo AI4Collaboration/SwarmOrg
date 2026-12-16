@@ -93,6 +93,43 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(packets.exists())
         self.assertEqual(summary.read_bytes(), original)
 
+    def test_review_aliases_are_packet_local_and_old_decisions_still_bind_the_original(self):
+        proof = "Research114 used R128 = 128. Research02 cited research114."
+        archive = self.seal(self.cohort("open-collatz", [{"bound": 0.25, "proof": proof}]))
+        original = archive.read_bytes()
+        reviews = self.root / "reviews"
+        analyze_cohort(archive, include_scores=True, reviews=ReviewPackets(reviews, export=True))
+        path, = reviews.iterdir()
+        packet = json.loads(path.read_bytes())
+        self.assertEqual(packet["proof"], "[contributor 1] used R128 = 128. [contributor 2] cited [contributor 1].")
+        packet.update(decision="accepted", reviewer="fixture", reason="fixture")
+
+        def replay(data):
+            path.write_text(json.dumps(data))
+            return analyze_cohort(archive, include_scores=True, reviews=ReviewPackets(reviews))["progress"]
+
+        self.assertEqual(replay(packet)["best"]["value"], 0.25)
+        for change in ({"proof": proof}, {"proof_format": "unknown"}, {"proof": "different"}):
+            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+                replay({**packet, **change})
+        del packet["proof_format"]
+        with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+            replay(packet)
+        self.assertEqual(replay({**packet, "proof": proof})["best"]["value"], 0.25)
+        self.assertEqual(archive.read_bytes(), original)
+
+    def test_cli_never_publishes_partial_proof_packets_on_late_archive_failure(self):
+        first = self.seal(self.cohort("open-collatz", [{"bound": 0.25, "proof": "fixture"}]))
+        last = self.seal(self.cohort("open-erdos-straus", [{"bound": 0.5, "proof": "fixture"}]))
+        with last.open("ab") as f:
+            f.write(b"corrupt")
+        directory = self.root / "reviews"
+        argv = ["swarmorg-analyze", str(first.parent), "--score", "--export-reviews", str(directory)]
+        with patch("sys.argv", argv), patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            main()
+        self.assertFalse(directory.exists())
+        self.assertFalse(list(self.root.glob(".reviews-*")))
+
     def test_reports_cannot_replace_ledger_seals_or_nested_attempts(self):
         archive = self.seal(self.cohort("open-collatz", []))
         raw = self.cohort("open-circle-packing", [])

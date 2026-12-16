@@ -56,6 +56,20 @@ class ProgressLog:
         self.stream.flush()
 
 
+_PARTICIPANT = re.compile(r"(?<![a-z0-9])Research([0-9]{1,3})(?![a-z0-9])", re.IGNORECASE)
+
+
+def _review_text(proof: str) -> str:
+    """Hide participant numbers in the review copy, preserving repeated references."""
+    aliases = {}
+
+    def replace(match):
+        number = int(match[1])
+        return aliases.setdefault(number, f"[contributor {len(aliases) + 1}]")
+
+    return _PARTICIPANT.sub(replace, proof)
+
+
 class ReviewPackets:
     """Trusted operator files, never read from a participant workspace or project."""
 
@@ -63,17 +77,22 @@ class ReviewPackets:
         self.directory = directory
         self.export = export
         if export:
-            directory.mkdir(parents=True, exist_ok=False)
+            directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         elif not directory.is_dir():
             raise ValueError(f"Missing review directory: {directory}")
 
     def decision(self, archive: str, task: str, digest: str, candidate: Candidate) -> dict:
         if not re.fullmatch("[0-9a-f]{64}", archive) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Review requires a sealed archive and a candidate digest")
+        if candidate.proof is None:
+            raise ValueError("Review requires a proof")
         path = self.directory / f"{archive}-{digest}.json"
+        if not self.export and not path.exists():
+            return {"status": "pending"}
         evidence = {
             "archive_sha256": archive, "candidate_sha256": digest, "task": task,
-            "statement": OBJECTIVES[task].task, "bound": str(candidate.key), "proof": candidate.proof,
+            "statement": OBJECTIVES[task].task, "bound": str(candidate.key),
+            "proof_format": "contributor-aliases-v1", "proof": _review_text(candidate.proof),
         }
         if self.export:
             packet = {**evidence, "decision": "pending", "reviewer": "", "reason": ""}
@@ -81,10 +100,12 @@ class ReviewPackets:
                 json.dump(packet, f, ensure_ascii=False, indent=2)
                 f.write("\n")
             return {"status": "pending"}
-        if not path.exists():
-            return {"status": "pending"}
         raw = path.read_bytes()
         packet = json.loads(raw, object_pairs_hook=unique_fields)
+        if isinstance(packet, dict) and "proof_format" not in packet:
+            # Old decisions must still match the exact original unmasked proof.
+            del evidence["proof_format"]
+            evidence["proof"] = candidate.proof
         if (not isinstance(packet, dict) or packet.keys() != evidence.keys() | {"decision", "reviewer", "reason"}
                 or any(packet[k] != v for k, v in evidence.items())):
             raise ValueError(f"Review evidence mismatch: {path}")

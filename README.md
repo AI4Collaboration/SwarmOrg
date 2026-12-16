@@ -192,7 +192,9 @@ HTTP limits are separate and can be smaller than a swarm:
 
 ## Offline scoring and proof review
 
-Collection requires no reviewer. The default `analysis.json` includes construction scores and pending proof claims. To [rescore](swarmorg/analyze.py) sealed archives without executing participant code:
+Collection requires no reviewer. The default `analysis.json` includes construction scores and pending proof claims. Both analysis paths reject duplicate completions, mixed v5 fingerprints and inconsistent sandbox images. Analyze each experiment root separately. `--json-out` writes reports atomically and refuses evidence, ledger and review-packet paths.
+
+To [rescore](swarmorg/analyze.py) sealed archives without executing participant code:
 
 ```sh
 python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --export-reviews ../proofs --json-out ../before-review.json
@@ -200,7 +202,9 @@ python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --export-reviews ../proofs
 python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --reviews ../proofs --at-tokens 1000000 --json-out ../reviewed.json
 ```
 
-`--export-reviews` creates a new private directory of proof packets without model, N or timing labels. Have an independent subject expert check the exact statement, hypotheses, reasoning and claimed numerical bound. Change only `decision` (`accepted`, `rejected` or `pending`), `reviewer` and `reason`; both text fields are required for a decision. Use only trusted operator files with `--reviews`. Decisions are bound to the sealed archive and original candidate, not read from the swarm. Missing decisions stay pending. Neither automatic checks nor expert review establish optimality.
+`--export-reviews` publishes a new private directory only after the collection passes validation. Packets omit model, N and timing labels. The review copy replaces explicit participant names such as `Research114` with consistent aliases local to each proof. This is not general text anonymization: inspect other free-text clues before sharing. The sealed proof and candidate digest never change.
+
+Have an independent subject expert check the exact statement, hypotheses, reasoning and claimed numerical bound. Change only `decision` (`accepted`, `rejected` or `pending`), `reviewer` and `reason`; both text fields are required for a decision. `--reviews` verifies the packet against the sealed proof, including exact text for older unmasked packets. Use only trusted operator files. Missing decisions stay pending. Neither automatic checks nor expert review establish optimality.
 
 `progress.best_so_far` records strict improvements at their original observation time, with cumulative responses and tokens across **all** participants. `progress.best` is the strongest computed or accepted submission, even if overwritten later. No result is `null`, not zero. Inspect `progress.counts` for pending, invalid, rejected and duplicate entries. A result is provisional while reviews are outstanding.
 
