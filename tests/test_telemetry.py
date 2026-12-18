@@ -49,9 +49,9 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(perf["cache_read_fraction"])
             self.assertEqual(perf["cache_read_coverage"], 0.5)
             self.assertEqual(perf["cache_hit_fraction"], 0.0)
-        old = performance({"responses": 10, "cached_tokens": 0, "cost_usd": 0.0})
+        minimal = performance({"responses": 10, "cached_tokens": 0, "cost_usd": 0.0})
         for k in ("cache_read_fraction", "cache_read_coverage", "cache_hit_fraction", "mean_ttft_ms", "cost_usd"):
-            self.assertIsNone(old[k])
+            self.assertIsNone(minimal[k])
 
     def test_cache_fraction_is_token_weighted_not_a_mean_of_hit_rates(self):
         usage = aggregate_usage([

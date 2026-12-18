@@ -138,27 +138,11 @@ def verified_archive_digest(archive: Path, *, require_complete: bool = False,
     if meta.get("archive_sha256") != digest:
         raise ValueError(f"Archive checksum mismatch: {archive}")
     if require_complete:
-        complete = meta.get("cohort_complete")
-        report = meta.get("model_report")
-        if complete is None or report is None:
-            # Read pre-check manifests' original evidence; never assume that
-            # cohort_complete alone establishes which model was served.
-            records = {}
-            with tarfile.open(archive, "r|gz") as tf:
-                for member in tf:
-                    name = member.name.lstrip("./")
-                    if member.isfile() and name in ("registration.json", "summary.json"):
-                        records[name] = json.load(tf.extractfile(member))
-                    if len(records) == 2:
-                        break
-            summary = checked_outcome(records.get("summary.json", {}))
-            complete = summary.get("complete")
-            report = model_report(records.get("registration.json", {}), summary)
-        if complete is not True:
+        if meta.get("cohort_complete") is not True:
             raise ValueError(f"Archive has no completed cohort: {archive}; preserve it and use a fresh --out")
         if expected_model is not None or meta.get("protocol") == PROTOCOL:
             try:
-                check_model_report(report, expected_model)
+                check_model_report(meta.get("model_report"), expected_model)
             except ModelIdentityError as exc:
                 raise ModelIdentityError(f"Cannot verify model in {archive}: {exc}") from exc
         if expected_model is not None and TIMELINE not in meta.get("files", {}):
@@ -248,7 +232,7 @@ class RunHistory:
         self.completed = {}
         self.started = defaultdict(set)
         indexes = [root / "index.json", *(root / "invocations").glob("*.json")]
-        seen_index = interrupted_legacy = False
+        seen_index = False
         for path in indexes:
             if not path.is_file():
                 continue
@@ -256,8 +240,6 @@ class RunHistory:
             index = json.loads(path.read_bytes())
             found.extend(index.get("scratch_roots") or ())
             runs = index.get("runs", [])
-            if "in_progress" not in index and index.get("total") != len(runs):
-                interrupted_legacy = True
             for entry in (*runs, *index.get("in_progress", {}).values(), *index.get("retry_history", [])):
                 status = entry["status"]
                 cid = entry["cohort_id"]
@@ -266,8 +248,7 @@ class RunHistory:
                 elif status in ("running", "retry_wait"):
                     self.started[cid].add(Path(entry["path"]).name)
         self.scratch = [Path(p) for p in dict.fromkeys(found) if isinstance(p, str) and p]
-        # Older invocations could die before indexing any individual attempts.
-        self.unknown = (not seen_index or interrupted_legacy) and any(
+        self.unknown = (not seen_index) and any(
             not p.is_dir() or not any(p.iterdir()) for p in self.scratch
         )
 

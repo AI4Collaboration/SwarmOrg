@@ -20,7 +20,6 @@ def checked_outcome(summary: dict) -> dict:
     stops = summary.get("finished")
     if (summary.get("complete") is True and stops
             and all(s in ("length", "context_limit", "content_filter") for s in stops.values())):
-        # Older v5 runners reported these as all_finished, even with zero responses.
         return {**summary, "complete": False, "reason": "all_participants_limited"}
     return summary
 
@@ -102,10 +101,6 @@ class ReviewPackets:
             return {"status": "pending"}
         raw = path.read_bytes()
         packet = json.loads(raw, object_pairs_hook=unique_fields)
-        if isinstance(packet, dict) and "proof_format" not in packet:
-            # Old decisions must still match the exact original unmasked proof.
-            del evidence["proof_format"]
-            evidence["proof"] = candidate.proof
         if (not isinstance(packet, dict) or packet.keys() != evidence.keys() | {"decision", "reviewer", "reason"}
                 or any(packet[k] != v for k, v in evidence.items())):
             raise ValueError(f"Review evidence mismatch: {path}")

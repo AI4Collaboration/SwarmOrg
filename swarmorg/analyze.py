@@ -88,8 +88,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 check_model_report(model_report(reg, summ))
                 identity["model_identity"] = "matched"
             except ModelIdentityError as exc:
-                # Preserve older evidence for inspection without counting an
-                # unverified route as a successful result for the named model.
+                # Keep unverified evidence inspectable without counting it as complete.
                 identity = {"model_identity": "unverified", "model_identity_error": str(exc)}
                 summ = {**summ, "complete": False, "reason": "model_identity_error"}
     budget = None

@@ -56,11 +56,11 @@ class ProgressTests(unittest.TestCase):
                 main()
             return output.read_bytes()
 
-        legacy = root / "summary.json"
+        alt_report = root / "summary.json"
         report = root / "matrix-summary.json"
-        original = score(legacy)
+        original = score(alt_report)
         self.assertEqual(len(json.loads(original)), 2)
-        self.assertEqual(score(legacy), original)
+        self.assertEqual(score(alt_report), original)
         self.assertEqual(score(report), original)
         self.assertEqual(score(report), original)
         packets = self.root / "proofs"
@@ -71,7 +71,7 @@ class ProgressTests(unittest.TestCase):
         packet.write_text(json.dumps(review))
         rows = json.loads(score(report, "--reviews", packets))
         self.assertEqual(next(r for r in rows if r["task"] == "open-collatz")["progress"]["best"]["value"], .5)
-        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(alt_report.read_bytes(), original)
 
     def test_raw_attempt_summary_remains_evidence(self):
         src = self.cohort("open-collatz", [])
@@ -90,7 +90,7 @@ class ProgressTests(unittest.TestCase):
         self.assertFalse(packets.exists())
         self.assertEqual(summary.read_bytes(), original)
 
-    def test_review_aliases_are_packet_local_and_old_decisions_still_bind_the_original(self):
+    def test_review_aliases_are_packet_local_and_require_proof_format(self):
         proof = "Research114 used R128 = 128. Research02 cited research114."
         archive = self.seal(self.cohort("open-collatz", [{"bound": 0.25, "proof": proof}]))
         original = archive.read_bytes()
@@ -110,9 +110,9 @@ class ProgressTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "evidence mismatch"):
                 replay({**packet, **change})
         del packet["proof_format"]
-        with self.assertRaisesRegex(ValueError, "evidence mismatch"):
-            replay(packet)
-        self.assertEqual(replay({**packet, "proof": proof})["best"]["value"], 0.25)
+        for variant in (packet, {**packet, "proof": proof}):
+            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
+                replay(variant)
         self.assertEqual(archive.read_bytes(), original)
 
     def test_cli_never_publishes_partial_proof_packets_on_late_archive_failure(self):
@@ -316,7 +316,7 @@ class ProgressTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))
 
-    def test_analyzer_corrects_old_all_limited_flag_without_mutating_evidence(self):
+    def test_analyzer_corrects_all_limited_flag_without_mutating_evidence(self):
         src = self.cohort("open-collatz", [])
         path = src / "summary.json"
         summary = json.loads(path.read_bytes())

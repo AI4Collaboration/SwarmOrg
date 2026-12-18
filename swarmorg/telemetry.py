@@ -105,7 +105,7 @@ def response_metrics(delta: dict, timing: dict | None) -> dict:
 
 
 def performance(counts: dict, elapsed: float | None = None) -> dict:
-    """Compute ratios from totals, not per-actor averages. Older records lack coverage."""
+    """Compute ratios from totals, not per-actor averages. Missing coverage yields None."""
     def ratio(numerator, denominator):
         return round(numerator / denominator, 6) if denominator else None
 

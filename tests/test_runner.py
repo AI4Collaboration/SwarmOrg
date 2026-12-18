@@ -470,7 +470,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.kill_actor.assert_awaited_once()
         self.assertEqual(result["runs"][0]["summary"]["reason"], "model_identity_error")
 
-    async def test_resume_checks_old_and_new_model_evidence_before_reuse(self):
+    async def test_resume_checks_model_evidence_before_reuse(self):
         rows = self.plan(tasks=["open-collatz"])
         self.cfg["archiving"]["enabled"] = False
         with patch.object(ChatClient, "chat_completion", return_value=answer()):
@@ -488,7 +488,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(analyze_cohort(arc)["model_identity"], "unverified")
         with self.assertRaisesRegex(ValueError, "Cannot verify model"):
             list(_preflight(rows, self.cfg, self.root))
-        del manifest["model_report"]  # pre-guard v5 sidecar: inspect the sealed summary
+        del manifest["model_report"]
         source.with_name(source.name + ".archive.json").write_text(json.dumps(manifest))
         with self.assertRaisesRegex(ValueError, "Cannot verify model"):
             list(_preflight(rows, self.cfg, self.root))
@@ -962,7 +962,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             names = [m.name.lstrip("./") for m in tf.getmembers()]
         self.assertEqual(names[:5], ["registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL])
 
-    def test_legacy_false_completion_never_reused_or_silently_replayed(self):
+    def test_all_limited_false_completion_never_reused_or_silently_replayed(self):
         row = self.plan(tasks=["open-collatz"])[0]
         src = self.root / "mock/n16" / row["cohort_id"]
         src.mkdir(parents=True)
@@ -975,7 +975,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         manifest = archive_cohort(src, src.parent)
         self.assertFalse(manifest.pop("cohort_complete"))
         sidecar = src.with_name(src.name + ".archive.json")
-        sidecar.write_text(json.dumps(manifest))  # pre-fix v5 manifest
+        sidecar.write_text(json.dumps(manifest))
         with self.assertRaisesRegex(ValueError, "no completed cohort"):
             list(_preflight([row], self.cfg, self.root))
 
