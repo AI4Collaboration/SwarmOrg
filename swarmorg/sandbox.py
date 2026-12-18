@@ -56,50 +56,113 @@ class ProjectOpens:
             err = ctypes.get_errno()
             if fd >= 0: os.close(fd)
             raise RuntimeError(f"Shared project tracing needs fanotify: {os.strerror(err)}")
+        self.wake_r, self.wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.cond = threading.Condition()
+        self.epoch = self.requested = 0
         self.done = threading.Event()
         self.worker = threading.Thread(target=self._watch, args=(fd,), daemon=True)
         self.worker.start()
 
+    def _handle(self, fd, data):
+        size, version, _, _, mask, target, pid = self.META.unpack(data)
+        if mask & self.OVERFLOW or target < 0:
+            raise RuntimeError("Lost project open events")
+        try:
+            if version != 3 or size != self.META.size or not mask & self.OPEN_PERM:
+                raise RuntimeError("Unexpected fanotify event")
+            path = Path(os.readlink(f"/proc/self/fd/{target}"))
+            info = os.fstat(target)
+            if not path.is_relative_to(PROJECT) or not stat.S_ISREG(info.st_mode):
+                return
+            try:
+                uid = os.stat(f"/proc/{pid}").st_uid
+            except (FileNotFoundError, ProcessLookupError):
+                # A detached child killed during OPEN_PERM never completed open().
+                return
+            actor = self.actors.get(uid)
+            if actor is None:
+                return
+            turn = ACTOR_TURNS[actor]
+            if actor not in self.seen or self.seen[actor][0] != turn:
+                self.seen[actor] = (turn, set())
+            key = (str(path.relative_to(PROJECT)), info.st_ino)
+            seen = self.seen[actor][1]
+            if key not in seen:
+                seen.add(key)
+                emit({"id": 0, "op": "project_open", "actor": actor, "turn": turn,
+                      "path": key[0], "inode": key[1]})
+                self.count += 1
+        finally:
+            # Never decide access based on file, actor or study outcome.
+            try:
+                os.write(fd, struct.pack("=iI", target, self.ALLOW))
+            except OSError:
+                pass
+            finally:
+                os.close(target)
+
     def _watch(self, fd):
         try:
-            while not self.done.is_set():
-                if not select.select([fd], [], [], 0.05)[0]: continue
-                try: data = os.read(fd, self.META.size)
-                except BlockingIOError: continue
-                size, version, _, _, mask, target, pid = self.META.unpack(data)
-                if mask & self.OVERFLOW or target < 0:
-                    raise RuntimeError("Lost project open events")
-                try:
-                    if version != 3 or size != self.META.size or not mask & self.OPEN_PERM:
-                        raise RuntimeError("Unexpected fanotify event")
-                    path = Path(os.readlink(f"/proc/self/fd/{target}"))
-                    info = os.fstat(target)
-                    if not path.is_relative_to(PROJECT) or not stat.S_ISREG(info.st_mode):
-                        continue
-                    actor = self.actors[os.stat(f"/proc/{pid}").st_uid]
-                    turn = ACTOR_TURNS[actor]
-                    if actor not in self.seen or self.seen[actor][0] != turn:
-                        self.seen[actor] = (turn, set())
-                    key = (str(path.relative_to(PROJECT)), info.st_ino)
-                    seen = self.seen[actor][1]
-                    if key not in seen:
-                        seen.add(key)
-                        emit({"id": 0, "op": "project_open", "actor": actor, "turn": turn,
-                              "path": key[0], "inode": key[1]})
-                        self.count += 1
-                finally:
-                    # Never decide access based on file, actor or study outcome.
-                    try: os.write(fd, struct.pack("=iI", target, self.ALLOW))
-                    finally: os.close(target)
+            while True:
+                stopping = self.done.is_set()
+                with self.cond:
+                    target_epoch = self.requested
+                while True:
+                    try:
+                        data = os.read(fd, self.META.size)
+                    except BlockingIOError:
+                        break
+                    self._handle(fd, data)
+                if target_epoch > self.epoch:
+                    with self.cond:
+                        self.epoch = target_epoch
+                        self.cond.notify_all()
+                if stopping:
+                    break
+                ready, _, _ = select.select([fd, self.wake_r], [], [], 0.05)
+                if self.wake_r in ready:
+                    try:
+                        os.read(self.wake_r, 4096)
+                    except BlockingIOError:
+                        pass
         except BaseException as exc:
             self.error = f"{type(exc).__name__}: {exc}"
         finally:
+            with self.cond:
+                self.epoch = -1
+                self.cond.notify_all()
             os.close(fd)
+
+    def drain(self):
+        if not hasattr(self, "cond"):
+            return
+        with self.cond:
+            if self.epoch < 0:
+                return
+            self.requested += 1
+            want = self.requested
+            try:
+                os.write(self.wake_w, b"x")
+            except OSError:
+                pass
+            while 0 <= self.epoch < want:
+                self.cond.wait(timeout=0.1)
 
     def stop(self):
         if hasattr(self, "done"):
             self.done.set()
+            with self.cond:
+                if self.epoch >= 0:
+                    try:
+                        os.write(self.wake_w, b"x")
+                    except OSError:
+                        pass
             self.worker.join()
+            for pipe_fd in (self.wake_r, self.wake_w):
+                try:
+                    os.close(pipe_fd)
+                except OSError:
+                    pass
 
 OPENS = ProjectOpens()
 
@@ -156,19 +219,27 @@ def _kill_tree(root_pid: int) -> None:
         try: os.killpg(root_pid, signal.SIGKILL)
         except OSError: pass
 
-def _kill_uids(target_uids: set[int]) -> int:
+def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.0) -> int:
     anchors, killed = {p for _, p in NS_PIDS.values()}, 0
     anchors.update((1, os.getpid()))
-    with os.scandir("/proc") as entries:
-        for e in entries:
-            if not e.name.isdigit(): continue
-            pid = int(e.name)
-            if pid in anchors: continue
-            try:
-                if e.stat().st_uid in target_uids:
+    deadline = time.monotonic() + timeout
+    while True:
+        alive = 0
+        with os.scandir("/proc") as entries:
+            for e in entries:
+                if not e.name.isdigit(): continue
+                pid = int(e.name)
+                if pid in anchors: continue
+                try:
+                    if e.stat().st_uid not in target_uids: continue
+                    st = (Path(e.path) / "stat").read_text()
+                    if st[st.rfind(")") + 2:].startswith("Z"): continue
+                    alive += 1
                     os.kill(pid, signal.SIGKILL); killed += 1
-            except OSError: pass
-    return killed
+                except OSError: pass
+        if not wait or not alive or time.monotonic() >= deadline:
+            return killed
+        time.sleep(0.005)
 
 def handle_bootstrap(msg: dict) -> dict:
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -232,7 +303,6 @@ def handle_exec(msg: dict) -> dict:
         return {"ok": False, "error": "execd process closed"}
     actor = msg["actor"]
     uid, ns_pid = NS_PIDS[actor]
-    ACTOR_TURNS[actor] = msg["turn"]
     actor_lock = ACTOR_LOCKS[actor]
     timeout_s = float(msg.get("timeout", 30.0))
     max_b, kill_b = int(msg.get("max_output_bytes", 65536)), int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
@@ -257,6 +327,7 @@ def handle_exec(msg: dict) -> dict:
         ]
         t0 = time.monotonic()
         with actor_lock:
+            ACTOR_TURNS[actor] = msg["turn"]
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
             with PROCS_LOCK:
                 ACTIVE_PROCS.add(proc)
@@ -330,7 +401,8 @@ def handle_exec(msg: dict) -> dict:
                 else:
                     ACTIVE_BY_ACTOR[actor] = rem_actor
             if rem_actor <= 0:
-                _kill_uids({uid})
+                _kill_uids({uid}, wait=True)
+                OPENS.drain()
         for s in (proc.stdout, proc.stderr):
             try:
                 if s: s.close()
@@ -348,7 +420,7 @@ def stop_commands(pool, kill_pool=None) -> None:
     pool.shutdown(wait=True)
     if kill_pool is not None:
         kill_pool.shutdown(wait=True)
-    _kill_uids({u for u, _ in NS_PIDS.values()})
+    _kill_uids({u for u, _ in NS_PIDS.values()}, wait=True)
     OPENS.stop()
 
 def handle_capture_final() -> dict:

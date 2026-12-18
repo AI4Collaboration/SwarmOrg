@@ -77,3 +77,34 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
         path.unlink()
         with self.assertRaisesRegex(ValueError, "Missing evidence"):
             require_complete_source(out, summary)
+
+    async def test_detached_background_project_opens_drain_before_tool_end_without_crashing_monitor(self):
+        cfg = load_config()
+        cfg["models"] = {"fixture": {"model_id": "fixture"}}
+        cfg["api_base"] = "https://gateway.invalid/v1"
+        out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "detached"
+        command = (
+            "nohup sh -c 'i=0; while [ $i -lt 500 ]; do "
+            "echo x > /var/tmp/exports/project/bg_${$}_$i.txt; i=$((i+1)); done' "
+            "</dev/null >/dev/null 2>&1 & sleep 0.05"
+        )
+
+        async def respond(req):
+            turn = sum(m["role"] == "assistant" for m in req["messages"])
+            if turn < 5:
+                message = {"role": "assistant", "tool_calls": [{"id": f"c{turn}", "function": {
+                    "name": "bash", "arguments": json.dumps({"command": command})}}]}
+                reason = "tool_calls"
+            else:
+                message, reason = {"role": "assistant", "content": "done"}, "stop"
+            return {"model": "fixture", "usage": {"total_tokens": 10},
+                    "choices": [{"message": message, "finish_reason": reason}]}
+
+        async with asyncio.timeout(30):
+            summary = await run_cohort(task_id="open-circle-packing", population=8, cfg=cfg, api_key="fixture",
+                                       model_cfg=select_models(cfg)[0], out_dir=out, client=Mock(chat_completion=respond))
+        self.assertTrue(summary["complete"], summary.get("errors"))
+        self.assertIsNone(summary["final"].get("project_open_error"))
+        self.assertGreater(summary["final"]["project_open_count"], 0)
+        report = analyze_cohort(out, include_scores=True, audit_turns=True)
+        self.assertEqual(report["timeline"]["project_opens"], summary["final"]["project_open_count"])
