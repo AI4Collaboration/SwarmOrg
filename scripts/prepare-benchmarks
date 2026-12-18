@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Fetch and split public dev vs. private held-out assets for ADRS and ALE-Bench.
+
+Public dev assets are written to `.benchmarks/public` for `docker build` (read-only
+inside `swarmorg-sci:latest`). Private held-out tests and standings stay outside
+the repository and are never copied into the collection sandbox image.
+"""
+import argparse
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+
+
+REPO = Path(__file__).resolve().parents[1]
+ADRS_REPO = "https://github.com/lynnliu030/ADRS.git"
+ADRS_COMMIT = "2139fd86c0be3fb41c75768033fa8af5e4872c1a"
+ALE_BASE_URL = "https://huggingface.co/datasets/SakanaAI/ALE-Bench/resolve/main"
+ALE_TASKS = ("ahc002", "ahc004", "ahc006", "ahc009")
+ALE_DEV_COUNT = 20
+RUST_BUILDER_IMAGE = "rust:1-slim-bookworm"
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _manifest(root: Path, extra: dict | None = None) -> dict:
+    files = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and p.name != "manifest.json":
+            files[p.relative_to(root).as_posix()] = _sha256(p)
+    data = {"schema": "swarmorg-benchmarks-v1", "files": files}
+    if extra:
+        data.update(extra)
+    (root / "manifest.json").write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return data
+
+
+def _copy_csv_head(src: Path, dst: Path, rows: int = 2000) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with src.open("r", encoding="utf-8", newline="") as fin, dst.open("w", encoding="utf-8", newline="") as fout:
+        reader = csv.reader(fin)
+        writer = csv.writer(fout)
+        header = next(reader)
+        writer.writerow(header)
+        for i, row in enumerate(reader):
+            if i >= rows:
+                break
+            writer.writerow(row)
+
+
+def _prepare_adrs(tmp: Path, pub: Path, priv: Path) -> None:
+    adrs_git = tmp / "adrs"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse", ADRS_REPO, str(adrs_git)],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(adrs_git), "sparse-checkout", "set",
+         "openevolve/examples/ADRS/cant-be-late/simulator",
+         "openevolve/examples/ADRS/cloudcast",
+         "openevolve/examples/ADRS/llm_sql",
+         "openevolve/examples/ADRS/txn_scheduling"],
+        check=True,
+    )
+    head = subprocess.check_output(["git", "-C", str(adrs_git), "rev-parse", "HEAD"], text=True).strip()
+    if head != ADRS_COMMIT:
+        print(f"Note: ADRS upstream HEAD is {head} (expected pinned {ADRS_COMMIT})", file=sys.stderr)
+    base = adrs_git / "openevolve/examples/ADRS"
+
+    # 1. cant-be-late: 20 dev traces (us-west-2a) vs 20 held-out traces (us-west-2b)
+    cbl_extract = tmp / "cbl_traces"
+    cbl_extract.mkdir()
+    with tarfile.open(base / "cant-be-late/simulator/real_traces.tar.gz", "r:gz") as tf:
+        tf.extractall(cbl_extract, filter="data")
+    trace_base = cbl_extract / "real/ddl=search+task=48+overhead=0.02/real"
+    for split, root_dir, zone in (("dev", pub / "adrs/cant-be-late/dev", "us-west-2a"),
+                                  ("test", priv / "adrs/cant-be-late/test", "us-west-2b")):
+        root_dir.mkdir(parents=True, exist_ok=True)
+        idx = 0
+        for gpu in ("k80_1", "v100_1"):
+            files = sorted((trace_base / f"{zone}_{gpu}/traces/random_start").glob("*.json"))[:10]
+            if len(files) != 10:
+                raise RuntimeError(f"Expected 10 cant-be-late {split} traces for {zone}_{gpu}, got {len(files)}")
+            for f in files:
+                shutil.copy2(f, root_dir / f"{idx:02d}_{gpu}_{f.name}")
+                idx += 1
+
+    # 2. cloudcast: simulator/profiles + intra_* dev vs inter_* held-out
+    # Omit upstream evaluate.py so reference baseline solvers and removed networkx.Edmonds stay out of the sandbox.
+    cc_src = base / "cloudcast"
+    cc_pub = pub / "adrs/cloudcast"
+    cc_priv = priv / "adrs/cloudcast"
+    for name in ("broadcast.py", "utils.py", "simulator.py"):
+        dst = cc_pub / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        text = (cc_src / name).read_text(encoding="utf-8")
+        if name == "simulator.py":
+            text = text.replace("from evaluate import *\n", "")
+        dst.write_text(text, encoding="utf-8")
+    for prof in ("cost.csv", "throughput.csv"):
+        dst = cc_pub / "profiles" / prof
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cc_src / "profiles" / prof, dst)
+    for cn in ("intra_aws.json", "intra_azure.json", "intra_gcp.json"):
+        dst = cc_pub / "dev" / cn
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cc_src / "examples/config" / cn, dst)
+    for cn in ("inter_agz.json", "inter_gaz2.json"):
+        dst = cc_priv / "test" / cn
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cc_src / "examples/config" / cn, dst)
+
+    # 3. llm_sql: 2,000-row dev CSVs vs held-out CSVs
+    sql_src = base / "llm_sql/datasets"
+    for fn in ("movies.csv", "beer.csv"):
+        _copy_csv_head(sql_src / fn, pub / "adrs/llm_sql/dev" / fn, rows=2000)
+    for fn in ("products.csv", "PDMX.csv"):
+        _copy_csv_head(sql_src / fn, priv / "adrs/llm_sql/test" / fn, rows=2000)
+
+    # 4. txn_scheduling: simulator + WORKLOAD_1/2 dev vs WORKLOAD_3 held-out
+    txn_src = base / "txn_scheduling"
+    txn_pub = pub / "adrs/txn_scheduling"
+    txn_priv = priv / "adrs/txn_scheduling"
+    txn_pub.mkdir(parents=True, exist_ok=True)
+    txn_priv.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(txn_src / "txn_simulator.py", txn_pub / "txn_simulator.py")
+    ns: dict[str, object] = {}
+    exec((txn_src / "workloads.py").read_text(encoding="utf-8"), ns)
+    (txn_pub / "dev_workloads.py").write_text(
+        f"WORKLOAD_1 = {ns['WORKLOAD_1']!r}\nWORKLOAD_2 = {ns['WORKLOAD_2']!r}\n",
+        encoding="utf-8",
+    )
+    (txn_priv / "test_workloads.py").write_text(
+        f"WORKLOAD_3 = {ns['WORKLOAD_3']!r}\n",
+        encoding="utf-8",
+    )
+
+
+def _build_ale_tools(work_dir: Path, pids: tuple[str, ...]) -> None:
+    """Compile ALE-Bench gen and tester binaries inside rust:1-slim-bookworm for broad glibc ABI compatibility."""
+    script = " && ".join(f"(cd /work/{pid}/tools && cargo build --release)" for pid in pids)
+    uid, gid = os.getuid(), os.getgid()
+    subprocess.run(
+        ["docker", "run", "--rm", "-u", f"{uid}:{gid}",
+         "-e", "CARGO_HOME=/tmp/cargo", "-v", f"{work_dir}:/work",
+         RUST_BUILDER_IMAGE, "sh", "-c", script],
+        check=True,
+    )
+
+
+def _gen_ale_cases(gen_bin: Path, seeds: list[int], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as td:
+        wd = Path(td)
+        sf = wd / "seeds.txt"
+        sf.write_text("\n".join(map(str, seeds)) + "\n", encoding="utf-8")
+        subprocess.run([str(gen_bin.resolve()), str(sf)], cwd=wd, check=True, capture_output=True, text=True, timeout=180)
+        generated = sorted((wd / "in").glob("*.txt"))
+        if len(generated) != len(seeds):
+            raise RuntimeError(f"Expected {len(seeds)} generated cases, got {len(generated)}")
+        for i, src in enumerate(generated):
+            shutil.move(str(src), str(out_dir / f"{i:04d}.txt"))
+
+
+def _prepare_ale(tmp: Path, pub: Path, priv: Path) -> None:
+    ale_work = tmp / "ale"
+    ale_work.mkdir()
+    for pid in ALE_TASKS:
+        zp = ale_work / f"{pid}.zip"
+        urllib.request.urlretrieve(f"{ALE_BASE_URL}/{pid}.zip", zp)
+        with zipfile.ZipFile(zp) as zf:
+            zf.extractall(ale_work)
+        zp.unlink()
+    _build_ale_tools(ale_work, ALE_TASKS)
+    for pid in ALE_TASKS:
+        pdir = ale_work / pid
+        data = json.loads((pdir / "data.json").read_text(encoding="utf-8"))
+        gen = pdir / "tools/target/release/gen"
+        tester = pdir / "tools/target/release/tester"
+        p_pub = pub / "ale" / pid
+        p_priv = priv / "ale" / pid
+        p_pub.mkdir(parents=True, exist_ok=True)
+        p_priv.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pdir / "statement_en.md", p_pub / "statement_en.md")
+        for opt in ("example_input.txt", "example_output.txt"):
+            if (pdir / opt).is_file():
+                shutil.copy2(pdir / opt, p_pub / opt)
+        tester_dst = p_pub / "tester"
+        shutil.copy2(tester, tester_dst)
+        os.chmod(tester_dst, stat.S_IRUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+        meta = {
+            "problem_id": pid,
+            "title": data["metadata"].get("title", pid),
+            "problem_type": data["metadata"]["problem_type"],
+            "score_type": data["metadata"]["score_type"],
+            "time_limit": float(data["constraints"]["time_limit"]),
+            "memory_limit": int(data["constraints"]["memory_limit"]),
+            "dev_cases": ALE_DEV_COUNT,
+        }
+        (p_pub / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        _gen_ale_cases(gen, data["seeds"]["public"][:ALE_DEV_COUNT], p_pub / "dev")
+
+        # Private held-out cases and human standings stay strictly outside the image.
+        priv_seeds = data["seeds"]["private_lite"]
+        _gen_ale_cases(gen, priv_seeds, p_priv / "private")
+        shutil.copy2(pdir / "standings_scores_lite.csv", p_priv / "standings_scores_lite.csv")
+        shutil.copy2(pdir / "performance.csv", p_priv / "performance.csv")
+        (p_priv / "meta.json").write_text(
+            json.dumps({**meta, "private_cases": len(priv_seeds)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+
+def _write_dev_helpers(pub: Path) -> None:
+    """Place a single read-only dev evaluator inside `/opt/swarmorg/benchmarks` for participants."""
+    src = REPO / "swarmorg" / "eval_worker.py"
+    if src.is_file():
+        dst = pub / "eval_worker.py"
+        shutil.copy2(src, dst)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Prepare public dev and private held-out benchmarks for SwarmOrg.")
+    ap.add_argument("--public-out", type=Path, default=REPO / ".benchmarks/public",
+                    help="Public dev assets copied into swarmorg-sci:latest (gitignored)")
+    ap.add_argument("--private-out", type=Path, default=REPO.parent / "swarmorg-benchmarks-private",
+                    help="Private held-out tests kept outside the repository and sandbox image")
+    ap.add_argument("--force", action="store_true", help="Rebuild existing benchmark directories")
+    args = ap.parse_args()
+
+    pub = args.public_out.expanduser().resolve()
+    priv = args.private_out.expanduser().resolve()
+    if priv.is_relative_to(REPO):
+        ap.error("--private-out must be outside the repository so private tests never enter Git or Docker")
+    if (pub.exists() or priv.exists()) and not args.force:
+        if (pub / "manifest.json").is_file() and (priv / "manifest.json").is_file():
+            print(f"Benchmarks already prepared:\n  public:  {pub}\n  private: {priv}\nPass --force to rebuild.")
+            return 0
+
+    with tempfile.TemporaryDirectory(prefix="swarmorg-bench-") as td:
+        tmp = Path(td)
+        pub_stage = tmp / "public"
+        priv_stage = tmp / "private"
+        pub_stage.mkdir()
+        priv_stage.mkdir()
+        print("Preparing ADRS-4 benchmarks (dev vs. held-out)...", flush=True)
+        _prepare_adrs(tmp, pub_stage, priv_stage)
+        print("Preparing ALE-Bench 4 batch tasks (building Rust judges + generating cases)...", flush=True)
+        _prepare_ale(tmp, pub_stage, priv_stage)
+        _write_dev_helpers(pub_stage)
+        pub_man = _manifest(pub_stage)
+        pub_sha = _sha256(pub_stage / "manifest.json")
+        priv_man = _manifest(priv_stage, extra={"public_manifest_sha256": pub_sha})
+        for target, staged in ((pub, pub_stage), (priv, priv_stage)):
+            if target.exists():
+                shutil.rmtree(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(staged, target)
+    print(f"Prepared public dev benchmarks ({len(pub_man['files'])} files, manifest {pub_sha[:12]}): {pub}")
+    print(f"Prepared private held-out benchmarks ({len(priv_man['files'])} files): {priv}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

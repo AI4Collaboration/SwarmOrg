@@ -45,7 +45,8 @@ def _matrix_digest(cfg):
     study_settings = {k: cfg[k] for k in (
         "default_suite", "focused", "repeats", "comms", "prompt_cache",
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
-        "max_tool_output_chars", "command_timeout_seconds", "max_identical_tool_turns", "sandbox",
+        "cohort_idle_seconds", "max_tool_output_chars", "command_timeout_seconds",
+        "max_identical_tool_turns", "sandbox",
     )}
     if cfg.get("pilot_stage"):
         # Both pilot stages reuse the first checks, never formal-study cells.
@@ -151,6 +152,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "max_attempts": cfg["max_attempts"],
         "comms": cfg["comms"],
         "thinking_level": cfg["thinking_level"], "cohort_seconds": cfg["cohort_seconds"],
+        "cohort_idle_seconds": cfg["cohort_idle_seconds"],
         "max_turns_per_agent": cfg["max_turns_per_agent"], "max_output_tokens": cfg["max_output_tokens"],
         "max_identical_tool_turns": cfg["max_identical_tool_turns"], "max_tool_output_chars": cfg["max_tool_output_chars"],
         "sandbox": sb_info, "opening_sha256": inputs["opening_sha256"],
@@ -161,7 +163,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
                      api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1,
                      sandbox_budget: int | None = None) -> dict[str, Any]:
-    if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0:
+    if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0 or cfg["cohort_idle_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     inputs = build_cohort_inputs(
         task_id, population,
@@ -233,8 +235,8 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
 def _analyze_archives(root: Path):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
-    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "identity.py", "telemetry.py",
-                  "evidence.py", "turns.py", "timeline.py")
+    components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "benchmarks.py", "eval_worker.py",
+                  "identity.py", "telemetry.py", "evidence.py", "turns.py", "timeline.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
@@ -612,6 +614,7 @@ def main() -> int:
     ap.add_argument("--repeats", type=int, help="Select the first K repetitions (default: all configured repetitions)")
     ap.add_argument("--max-turns", dest="max_turns_per_agent", type=int, metavar="MAX_TURNS")
     ap.add_argument("--cohort-seconds", type=int, default=None)
+    ap.add_argument("--cohort-idle-seconds", type=int, default=None)
     ap.add_argument("--thinking-level", choices=("none", "low", "medium", "high"), default=None)
     ap.add_argument("--max-run-cost-usd", type=float, default=None)
     ap.add_argument("--max-run-tokens", type=int, help="Stop new requests after this many reported tokens across all models")
@@ -639,7 +642,8 @@ def main() -> int:
         ap.error(str(exc))
     # Filters (including --repeats) narrow the plan without changing its identity.
     for key in ("api_base", "prompt_cache", "default_suite", "max_turns_per_agent", "cohort_seconds",
-                "thinking_level", "max_run_cost_usd", "max_run_tokens", "max_retries", "max_attempts"):
+                "cohort_idle_seconds", "thinking_level", "max_run_cost_usd", "max_run_tokens",
+                "max_retries", "max_attempts"):
         if (value := getattr(args, key)) is not None:
             cfg[key] = value
     for key in cfg["gateway_limits"]:
@@ -656,8 +660,9 @@ def main() -> int:
             ap.error("--pilot includes all models and fixes the tasks, populations, repeats and analysis")
         defaults = load_config()
         if (not cfg["archiving"]["enabled"] or any(cfg[k] != defaults[k] for k in (
-                "thinking_level", "cohort_seconds", "max_turns_per_agent", "max_identical_tool_turns",
-                "command_timeout_seconds", "max_output_tokens", "max_tool_output_chars"))):
+                "thinking_level", "cohort_seconds", "cohort_idle_seconds", "max_turns_per_agent",
+                "max_identical_tool_turns", "command_timeout_seconds", "max_output_tokens",
+                "max_tool_output_chars"))):
             ap.error("--pilot requires archiving and the registered study budgets")
         cfg["pilot_stage"] = args.pilot
         args.populations = cfg["pilot"]["populations"]
@@ -697,6 +702,7 @@ def main() -> int:
             "pending_cohorts": len(pending),
             "pending_by_population": Counter(r["population"] for r in pending),
             "max_turns_per_agent": cfg["max_turns_per_agent"], "cohort_seconds": cfg["cohort_seconds"],
+            "cohort_idle_seconds": cfg["cohort_idle_seconds"],
             "max_identical_tool_turns": cfg["max_identical_tool_turns"], "clock": CLOCK,
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],

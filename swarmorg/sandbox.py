@@ -791,13 +791,14 @@ class SwarmOrgSandbox:
             with self._plock:
                 self._pending.pop(rid, None)
 
-    async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0, turn: int = 0) -> dict[str, Any]:
+    async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0, turn: int = 0,
+                           candidate_path: str = CANDIDATE_PATH) -> dict[str, Any]:
         if "\x00" in command:
             return {"ok": True, "exit_code": 2, "stdout": "", "stderr": "NUL byte in command", "output_truncated": False}
         sb = self.cfg["sandbox"]
         return await self._call({
             "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
-            "candidate_path": CANDIDATE_PATH, "candidate_bytes": MAX_CANDIDATE_BYTES,
+            "candidate_path": candidate_path, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
         }, timeout + max(60.0, timeout))

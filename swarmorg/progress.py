@@ -1,14 +1,12 @@
-"""Host-side response/candidate history and offline, evidence-bound adjudication."""
+"""Host-side response/candidate history and offline, evidence-bound scoring."""
 from collections import Counter
 from hashlib import sha256
 import json
-from pathlib import Path
-import re
 import time
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.scoring import Candidate, parse_candidate, unique_fields
+from swarmorg.scoring import parse_candidate
 
 
 PROTOCOL = "swarmorg-v5"
@@ -55,68 +53,14 @@ class ProgressLog:
         self.stream.flush()
 
 
-_PARTICIPANT = re.compile(r"(?<![a-z0-9])Research([0-9]{1,3})(?![a-z0-9])", re.IGNORECASE)
+def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
+    """Replay in host observation order, not filesystem timestamp.
 
-
-def _review_text(proof: str) -> str:
-    """Hide participant numbers in the review copy, preserving repeated references."""
-    aliases = {}
-
-    def replace(match):
-        number = int(match[1])
-        return aliases.setdefault(number, f"[contributor {len(aliases) + 1}]")
-
-    return _PARTICIPANT.sub(replace, proof)
-
-
-class ReviewPackets:
-    """Trusted operator files, never read from a participant workspace or project."""
-
-    def __init__(self, directory: Path, *, export: bool = False):
-        self.directory = directory
-        self.export = export
-        if export:
-            directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        elif not directory.is_dir():
-            raise ValueError(f"Missing review directory: {directory}")
-
-    def decision(self, archive: str, task: str, digest: str, candidate: Candidate) -> dict:
-        if not re.fullmatch("[0-9a-f]{64}", archive) or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError("Review requires a sealed archive and a candidate digest")
-        if candidate.proof is None:
-            raise ValueError("Review requires a proof")
-        path = self.directory / f"{archive}-{digest}.json"
-        if not self.export and not path.exists():
-            return {"status": "pending"}
-        evidence = {
-            "archive_sha256": archive, "candidate_sha256": digest, "task": task,
-            "statement": OBJECTIVES[task].task, "bound": str(candidate.key),
-            "proof_format": "contributor-aliases-v1", "proof": _review_text(candidate.proof),
-        }
-        if self.export:
-            packet = {**evidence, "decision": "pending", "reviewer": "", "reason": ""}
-            with path.open("x", encoding="utf-8") as f:
-                json.dump(packet, f, ensure_ascii=False, indent=2)
-                f.write("\n")
-            return {"status": "pending"}
-        raw = path.read_bytes()
-        packet = json.loads(raw, object_pairs_hook=unique_fields)
-        if (not isinstance(packet, dict) or packet.keys() != evidence.keys() | {"decision", "reviewer", "reason"}
-                or any(packet[k] != v for k, v in evidence.items())):
-            raise ValueError(f"Review evidence mismatch: {path}")
-        decision = packet["decision"]
-        if decision == "pending":
-            return {"status": "pending"}
-        if decision not in ("accepted", "rejected") or not all(
-            isinstance(packet[k], str) and packet[k].strip() for k in ("reviewer", "reason")
-        ):
-            raise ValueError(f"Incomplete or invalid review: {path}")
-        return {"status": decision, "reviewer": packet["reviewer"], "reason": packet["reason"],
-                "review_sha256": sha256(raw).hexdigest()}
-
-
-def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, archive: str = "") -> dict:
-    """Replay in host observation order, not filesystem timestamp or review order."""
+    For `exact_math` tasks, every candidate is scored exactly in Python.
+    For `docker_eval` tasks (ADRS / ALE-Bench), dev scores establish the
+    monotonic selection curve (`best_so_far`) and held-out private evaluation
+    runs on every dev-record setter so every token checkpoint is unbiased.
+    """
     header = json.loads(stream.readline())
     task = header.get("task")
     spec = OBJECTIVES.get(task)
@@ -169,19 +113,38 @@ def score_progress(stream: BinaryIO, *, reviews: ReviewPackets | None = None, ar
             event.update(status="invalid", reason=str(exc))
             counts["invalid"] += 1
             continue
-        if candidate.proof is not None:
-            event.update(status="pending", claimed_bound=str(candidate.key))
-            if reviews is not None:
-                event.update(reviews.decision(archive, task, digest, candidate))
-        else:
-            event.update(status="computed")
-        counts[event["status"]] += 1
-        if event["status"] not in ("computed", "accepted"):
+
+        if spec.verification == "exact_math":
+            event.update(status="computed", **candidate.score())
+            counts["computed"] += 1
+            if best_key is None or (candidate.key > best_key if spec.direction == "maximize" else candidate.key < best_key):
+                best_key = candidate.key
+                curve.append(event)
             continue
-        event.update(candidate.score())
-        if best_key is None or (candidate.key > best_key if spec.direction == "maximize" else candidate.key < best_key):
-            best_key = candidate.key
+
+        # docker_eval task (ADRS or ALE-Bench)
+        if evaluator is None:
+            event["status"] = "pending_eval"
+            counts["pending_eval"] += 1
+            continue
+        dev = evaluator.evaluate(task, "dev", candidate.code, digest=digest)
+        if not dev.get("valid") or dev.get("score") is None:
+            event.update(status="invalid", reason=dev.get("error") or "Invalid dev evaluation")
+            counts["invalid"] += 1
+            continue
+        dev_score = float(dev["score"])
+        event.update(status="evaluated", dev_score=dev_score, dev_details=dev.get("details"))
+        counts["evaluated"] += 1
+        improved = best_key is None or (dev_score > best_key if spec.direction == "maximize" else dev_score < best_key)
+        if improved:
+            best_key = dev_score
+            priv = evaluator.evaluate(task, "private", candidate.code, digest=digest)
+            if priv.get("valid") and priv.get("score") is not None:
+                event.update(value=float(priv["score"]), held_out_valid=True, held_out_details=priv.get("details"))
+            else:
+                event.update(value=None, held_out_valid=False, held_out_error=priv.get("error") or "Held-out evaluation failed")
             curve.append(event)
+
     return {
         "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
         "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
@@ -201,10 +164,10 @@ def at_tokens(progress: dict, budget: int) -> dict:
             return {**checkpoint, "status": "unknown_usage"}
     elif total < budget:
         return {**checkpoint, "status": "not_reached"}
-    pending = any(c["tokens"] is not None and c["tokens"] <= budget and c["status"] == "pending"
+    pending = any(c["tokens"] is not None and c["tokens"] <= budget and c["status"] == "pending_eval"
                   for c in progress["candidates"])
     best = next((c for c in reversed(progress["best_so_far"])
                  if c["tokens"] is not None and c["tokens"] <= budget), None)
     if pending:
-        return {**checkpoint, "status": "pending_review", **({"accepted_best": best} if best else {})}
+        return {**checkpoint, "status": "pending_eval"}
     return {**checkpoint, "best": best, "status": "scored" if best else "no_result"}

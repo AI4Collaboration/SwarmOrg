@@ -1,23 +1,26 @@
-"""Exact comparisons of fixed-instance data. A proof claim is never a verified score here."""
+"""Exact code-free math verifiers and static checks for code candidates.
+
+Untrusted model code is never executed on the host; ADRS and ALE-Bench code
+candidates are evaluated offline inside isolated Docker containers.
+"""
+import ast
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from itertools import combinations
 import json
-from math import lcm, sqrt
+from math import lcm
 
 from swarmorg.objectives import MAX_CANDIDATE_BYTES, OBJECTIVES
 
 
 @dataclass(frozen=True)
 class Candidate:
-    key: Fraction  # For the distance ratio, compare the exact squared ratios.
-    square_root: bool = False
-    proof: str | None = None
+    key: Fraction | None
+    code: str | None = None
 
     def score(self) -> dict:
-        if self.square_root:
-            return {"value": sqrt(self.key), "exact": f"sqrt({self.key})"}
+        assert self.key is not None
         return {"value": float(self.key), "exact": str(self.key)}
 
 
@@ -37,8 +40,6 @@ def _number(token: str) -> Decimal:
     x = Decimal(token)
     if not x.is_finite():
         raise ValueError(_PRECISION_ERROR)
-    # A short fixed-point literal cannot exceed either limit. For scientific
-    # notation count digits exactly: Context.normalize can underflow to zero.
     if len(token) <= 50 and "e" not in token and "E" not in token:
         return x
     if x.is_zero():
@@ -53,7 +54,7 @@ def _number(token: str) -> Decimal:
 
 
 def _scaled(values: list) -> tuple[list[int], int]:
-    """Clear powers of ten once, before any arithmetic (including feasibility tests)."""
+    """Clear powers of ten once, before any arithmetic."""
     if not all(isinstance(x, Decimal) and x >= 0 for x in values):
         raise ValueError("Expected nonnegative JSON numbers")
     ratios = [x.as_integer_ratio() for x in values]
@@ -75,75 +76,128 @@ def _peak(left: list[int], right: list[int]) -> int:
     return int.from_bytes(max(product[i:i + width] for i in range(0, len(product), width)))
 
 
-def _step_function(field: str, data: list) -> Candidate:
-    w, _ = _scaled(data)
-    m, total = len(w), sum(w)
-    if not total:
-        raise ValueError("Zero mass")
-    if field == "weights":
-        return Candidate(Fraction(2 * m * _peak(w, w), total ** 2))
-    # h = m*w/(2*total). Reverse the complement for correlation, not convolution.
-    complement = [2 * total - m * x for x in w]
-    if min(complement) < 0:
-        raise ValueError("Normalized height exceeds one")
-    return Candidate(Fraction(_peak(w, complement[::-1]), 2 * total ** 2))
-
-
-def _geometry(metric: str, data: list) -> Candidate:
-    dim = 2 if metric == "minimum_area" else 3
-    if not all(isinstance(row, list) and len(row) == dim for row in data):
-        raise ValueError(f"Expected {dim} coordinates per row")
+def _heilbronn(data: list, size: int) -> Candidate:
+    if not isinstance(data, list) or len(data) != size:
+        raise ValueError(f"Expected exactly {size} points")
+    if not all(isinstance(row, list) and len(row) == 2 for row in data):
+        raise ValueError("Expected 2 coordinates per point")
     vals, scale = _scaled([x for row in data for x in row])
     if max(vals) > scale:
         raise ValueError("Coordinate outside [0,1]")
-    pts = [tuple(vals[i:i + dim]) for i in range(0, len(vals), dim)]
-    if metric == "sum_radii":
-        for x, y, r in pts:
-            if not 0 < r <= min(x, y, scale - x, scale - y):
-                raise ValueError("Nonpositive radius or disk outside the square")
-        for (x, y, r), (u, v, s) in combinations(pts, 2):
-            if (x - u) ** 2 + (y - v) ** 2 < (r + s) ** 2:
-                raise ValueError("Overlapping disks")
-        return Candidate(Fraction(sum(r for _, _, r in pts), scale))
+    pts = [tuple(vals[i:i + 2]) for i in range(0, len(vals), 2)]
     if len(set(pts)) != len(pts):
         raise ValueError("Repeated point")
-    if metric == "minimum_area":
-        twice = min(abs((u - x) * (b - y) - (a - x) * (v - y))
-                    for (x, y), (u, v), (a, b) in combinations(pts, 3))
-        return Candidate(Fraction(twice, 2 * scale ** 2))
-    if metric == "distance_ratio":
-        d2 = [sum((x - y) ** 2 for x, y in zip(p, q)) for p, q in combinations(pts, 2)]
-        return Candidate(Fraction(min(d2), max(d2)), square_root=True)
-    raise ValueError("Unknown geometry objective")
+    twice = min(abs((u - x) * (b - y) - (a - x) * (v - y))
+                for (x, y), (u, v), (a, b) in combinations(pts, 3))
+    return Candidate(Fraction(twice, 2 * scale ** 2))
+
+
+def _autocorrelation(data: list, size: int) -> Candidate:
+    if not isinstance(data, list) or len(data) != size:
+        raise ValueError(f"Expected exactly {size} entries")
+    w, _ = _scaled(data)
+    total = sum(w)
+    if not total:
+        raise ValueError("Zero mass")
+    return Candidate(Fraction(2 * size * _peak(w, w), total ** 2))
+
+
+def _cap_set(data: list, dim: int) -> Candidate:
+    """Verify a 3-AP-free subset of F_3^dim in exact integer arithmetic."""
+    if not isinstance(data, list) or not data or len(data) > 3 ** dim:
+        raise ValueError(f"Expected 1..{3 ** dim} vectors")
+    vecs: list[tuple[int, ...]] = []
+    for item in data:
+        if isinstance(item, str):
+            if len(item) != dim or any(ch not in "012" for ch in item):
+                raise ValueError(f"Expected length-{dim} ternary string")
+            vec = tuple(ord(ch) - 48 for ch in item)
+        elif isinstance(item, list) and len(item) == dim:
+            coords = []
+            for v in item:
+                if not isinstance(v, Decimal) or v != int(v) or not 0 <= int(v) <= 2:
+                    raise ValueError("Expected ternary integers in {0, 1, 2}")
+                coords.append(int(v))
+            vec = tuple(coords)
+        else:
+            raise ValueError(f"Expected length-{dim} ternary vector")
+        vecs.append(vec)
+    seen = set(vecs)
+    if len(seen) != len(vecs):
+        raise ValueError("Duplicate vector in cap set")
+    # Every 3-AP {a, b, c} in F_3^dim satisfies c = (-a - b) mod 3 and a != b != c.
+    for i, a in enumerate(vecs):
+        for b in vecs[i + 1:]:
+            third = tuple((-(x + y)) % 3 for x, y in zip(a, b))
+            if third in seen:
+                raise ValueError("Contains a 3-term arithmetic progression")
+    return Candidate(Fraction(len(vecs)))
+
+
+def _girth5(data: list, n: int) -> Candidate:
+    """Verify a simple graph on 0..n-1 with zero C_3 triangles and zero C_4 4-cycles."""
+    if not isinstance(data, list):
+        raise ValueError("Expected a list of [u, v] edges")
+    masks = [0] * n
+    seen = set()
+    for item in data:
+        if not isinstance(item, list) or len(item) != 2:
+            raise ValueError("Expected [u, v] integer edge pairs")
+        u_d, v_d = item
+        if not (isinstance(u_d, Decimal) and isinstance(v_d, Decimal) and u_d == int(u_d) and v_d == int(v_d)):
+            raise ValueError("Expected integer vertex IDs")
+        u, v = int(u_d), int(v_d)
+        if not (0 <= u < v < n):
+            raise ValueError(f"Expected 0 <= u < v < {n}")
+        if (u, v) in seen:
+            raise ValueError("Duplicate edge")
+        seen.add((u, v))
+        if masks[u] & masks[v]:
+            raise ValueError("Graph contains a 3-cycle (C_3)")
+        masks[u] |= 1 << v
+        masks[v] |= 1 << u
+    for u in range(n):
+        mu = masks[u]
+        if not mu:
+            continue
+        for v in range(u + 1, n):
+            if (mu & masks[v]).bit_count() >= 2:
+                raise ValueError("Graph contains a 4-cycle (C_4)")
+    return Candidate(Fraction(len(seen)))
 
 
 def parse_candidate(task: str, text: str) -> Candidate:
-    """Validate the evidence shape and compute constructions, without running participant code."""
+    """Validate candidate shape and score exact math constructions without running model code."""
     spec = OBJECTIVES[task]
-    if len(text.encode()) > MAX_CANDIDATE_BYTES:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Empty candidate")
+    if len(text.encode("utf-8")) > MAX_CANDIDATE_BYTES:
         raise ValueError("Oversized candidate")
+    if spec.field == "code":
+        if spec.candidate_path.endswith(".py"):
+            try:
+                ast.parse(text)
+            except SyntaxError as exc:
+                raise ValueError(f"Python syntax error: {exc.msg}") from exc
+        elif spec.candidate_path.endswith(".cpp"):
+            if "main" not in text:
+                raise ValueError("Expected a C++ program containing main")
+        return Candidate(key=None, code=text)
+
     try:
         obj = json.loads(text, parse_int=_number, parse_float=_number, parse_constant=_number,
                          object_pairs_hook=unique_fields)
     except (ArithmeticError, RecursionError, json.JSONDecodeError) as exc:
         raise ValueError("Invalid JSON or decimal") from exc
-    keys = {"bound", "proof"} if spec.field == "proof" else {spec.field}
-    if not isinstance(obj, dict) or obj.keys() != keys:
-        raise ValueError(f"Expected fields: {', '.join(sorted(keys))}")
+    if not isinstance(obj, dict) or obj.keys() != {spec.field}:
+        raise ValueError(f"Expected field: {spec.field}")
     data = obj[spec.field]
-    if spec.field == "proof":
-        value = obj["bound"]
-        if not isinstance(data, str) or not data.strip().encode("utf-8"):
-            raise ValueError("Missing proof")
-        if not isinstance(value, Decimal) or value <= 0:
-            raise ValueError("Expected a positive bound")
-        if spec.metric in ("counting_exponent", "residue_coverage") and value > 1:
-            raise ValueError("Bound exceeds one")
-        if spec.metric == "competitive_factor" and value < 1:
-            raise ValueError("Competitive factor below one")
-        return Candidate(Fraction(value), proof=data)
-    if not isinstance(data, list) or len(data) != spec.size:
-        raise ValueError(f"Expected exactly {spec.size} entries")
-    if spec.field in ("weights", "heights"):
-        return _step_function(spec.field, data)
-    return _geometry(spec.metric, data)
+    if spec.metric == "minimum_area":
+        return _heilbronn(data, spec.size)
+    if spec.metric == "autoconvolution_peak":
+        return _autocorrelation(data, spec.size)
+    if spec.metric == "cap_set_size":
+        return _cap_set(data, spec.size)
+    if spec.metric == "girth5_edges":
+        return _girth5(data, spec.size)
+    raise ValueError(f"Unknown objective metric: {spec.metric}")

@@ -2,7 +2,7 @@
 from hashlib import sha256
 import json
 
-from swarmorg.objectives import CANDIDATE_PATH, OBJECTIVES
+from swarmorg.objectives import OBJECTIVES
 
 
 PROJECT = "/var/tmp/exports/project"
@@ -22,9 +22,14 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
 
     turn_line = f"Turn budget: up to {int(max_turns)} turns per participant.\n" if max_turns else ""
     timeout_line = f"Each bash command times out after {command_timeout:g} seconds.\n" if command_timeout else ""
+    bench_line = (
+        f"Read-only public dev data and local dev evaluator: {spec.benchmark_dir}\n"
+        if spec.benchmark_dir else ""
+    )
     env_txt = (
-        "Working directory: /workspace. Python 3 and standard system tools are available.\n"
+        "Working directory: /workspace. Python 3, g++ (C++20), and standard system tools are available.\n"
         f"The project directory is {PROJECT}; save durable findings, scripts, and notes there.\n"
+        f"{bench_line}"
         "Internet and package installation are unavailable.\n"
         f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
         f"{turn_line}{timeout_line}"
@@ -46,7 +51,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     # Keep the instructions identical up to the participant-specific suffix.
     common = (
         "Read the open research problem in /workspace/task.md and "
-        f"record results in {CANDIDATE_PATH} as specified there. "
+        f"record your solution in {spec.candidate_path} as specified there. "
         "Work autonomously using the available tools. Do not ask the user for clarification or approval. "
         f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
         f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
@@ -56,6 +61,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "task_id": task_id,
         "domain": spec.domain,
         "objective": spec.metadata(),
+        "candidate_path": spec.candidate_path,
         "comms_mode": "native",
         "population": population,
         "actors": actors,

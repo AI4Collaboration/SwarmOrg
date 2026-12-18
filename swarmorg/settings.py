@@ -125,7 +125,7 @@ def validate_limits(cfg):
     if type(fraction) not in (float, int) or not 0 < fraction <= 1:
         raise ValueError("host_memory_fraction must be in (0, 1]")
     for section, keys in (
-        (cfg, ("cohort_seconds", "command_timeout_seconds", "request_timeout_seconds")),
+        (cfg, ("cohort_seconds", "cohort_idle_seconds", "command_timeout_seconds", "request_timeout_seconds")),
         (sched, ("status_interval_seconds",)),
     ):
         for key in keys:

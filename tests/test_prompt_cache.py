@@ -19,7 +19,7 @@ GENERIC = "https://gateway.invalid/v1"
 
 class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
     def test_shared_opening_ends_with_distinct_actor_identity(self):
-        inputs = build_cohort_inputs("open-collatz", 128)
+        inputs = build_cohort_inputs("open-cap-set", 128)
         common = set()
         for actor, (text,) in inputs["prompts"].items():
             prefix, identity = text.rsplit("You are ", 1)

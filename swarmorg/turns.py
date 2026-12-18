@@ -26,6 +26,7 @@ def turn_budget(registration: dict, summary: dict) -> dict:
         agents[actor]["unused_turns"] = cap - detail["turn"]
     return {
         "max_turns_per_agent": cap, "cohort_seconds": registration.get("cohort_seconds"),
+        "cohort_idle_seconds": registration.get("cohort_idle_seconds"),
         "max_identical_tool_turns": registration.get("max_identical_tool_turns"),
         "min_turns": min(turns), "median_turns": median(turns), "max_turns": max(turns),
         "reached_cap": turns.count(cap),

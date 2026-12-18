@@ -14,6 +14,7 @@ from swarmorg.client import (
 from swarmorg.comms import MessageBus
 from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
+from swarmorg.objectives import CANDIDATE_PATH
 from swarmorg.progress import ProgressLog, checked_outcome
 from swarmorg.telemetry import actor_counts, response_metrics, timing_counts, usage_counts
 from swarmorg.timeline import Timeline
@@ -56,6 +57,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
 
     horizon = float(registration["cohort_seconds"])
+    idle_limit = float(registration.get("cohort_idle_seconds") or horizon)
+    candidate_path = registration.get("objective", {}).get("candidate_path", CANDIDATE_PATH)
+    last_activity = time.monotonic()
+    idle_triggered = False
     progress = ProgressLog(journal, inputs["task_id"], t0)
     max_turns = registration["max_turns_per_agent"]
     cmd_to = float(registration["command_timeout_seconds"])
@@ -77,7 +82,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             cmd = args.get("command")
             if not isinstance(cmd, str):
                 return {"exit_code": 2, "stderr": "Expected bash `command` string"}
-            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to, turn=usage[actor]["responses"])
+            res = await sandbox.exec_command(actor, cmd, timeout=cmd_to, turn=usage[actor]["responses"],
+                                             candidate_path=candidate_path)
             if not res.get("ok", True):
                 raise RuntimeError(res.get("error", "Sandbox execution failed"))
             # A program can itself exit 124. Count the daemon's actual timeout
@@ -117,6 +123,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
     async def _one(actor, tc, turn_label: str):
+        nonlocal last_activity
         usage[actor]["tools"] += 1
         fn = tc["function"]
         turn = usage[actor]["responses"]
@@ -128,13 +135,14 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
                   else {"ok": False, "error": "Expected a JSON object"})
         end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"])
+        last_activity = time.monotonic()
         output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
         return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
     saves = {}
 
     async def _run_actor(actor: str) -> None:
-        nonlocal retry_after
+        nonlocal retry_after, last_activity
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         # Only the private evidence copy carries timestamps. Never feed clock
         # metadata back into a model's messages or into the repeat detector.
@@ -155,6 +163,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 counts["responses"] += 1
                 finish = choice.get("finish_reason")
                 stamp = timeline.record("response", actor, counts["responses"], finish_reason=finish)
+                last_activity = time.monotonic()
                 transcript.append({**msg, "_clock": stamp})
                 delta = usage_counts(data.get("usage") or {})
                 timing = data.get("_timing")
@@ -232,16 +241,36 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 
-    try:
-        # One wall clock for the entire group, including provider queues and backoff.
-        async with asyncio.timeout(horizon), asyncio.TaskGroup() as group:
+    async def _run_all() -> None:
+        async with asyncio.TaskGroup() as group:
             for actor in inputs["actors"]:
                 group.create_task(_run_actor(actor))
+
+    async def _watchdog(target: asyncio.Task) -> None:
+        nonlocal idle_triggered
+        while not target.done():
+            remaining = idle_limit - (time.monotonic() - last_activity)
+            if remaining <= 0:
+                idle_triggered = True
+                target.cancel()
+                return
+            await asyncio.sleep(min(remaining, 1.0))
+
+    last_activity = time.monotonic()
+    actors_task = asyncio.create_task(_run_all())
+    watchdog_task = asyncio.create_task(_watchdog(actors_task))
+    try:
+        # Adaptive progress watchdog plus a hard outer ceiling across the group.
+        async with asyncio.timeout(horizon):
+            await actors_task
     except TimeoutError:
         reason = "time_limit"
     except asyncio.CancelledError:
-        # Record the partial attempt before propagating the operator's cancellation.
-        reason = "cancelled"
+        if idle_triggered:
+            reason = "idle_timeout"
+        else:
+            # Record the partial attempt before propagating the operator's cancellation.
+            reason = "cancelled"
     except ExceptionGroup as exc:
         # A peer can observe the shared stop while the first actor is still
         # awaiting sandbox cleanup. TaskGroup then cancels that actor, masking
@@ -261,6 +290,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         if not errors:
             errors["runner"] = repr(exc)
     finally:
+        watchdog_task.cancel()
+        if not actors_task.done():
+            actors_task.cancel()
+        await asyncio.gather(watchdog_task, actors_task, return_exceptions=True)
         saves["progress"] = asyncio.to_thread(journal.flush)
         saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
         final_meta, *saved = await finish_io(asyncio.gather(

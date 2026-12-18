@@ -5,22 +5,22 @@ all pushed ready2run
 ## Final pilot instructions
 
 > [!IMPORTANT]
-> **Tonight's assignment: PILOT ONLY.** Compare **N=64 and N=128** to decide whether the formal study should include N=128. Do not run `--formal` or change the budgets.
+> **Tonight's assignment: PILOT ONLY.** Compare **N=64 and N=128** across all three domains to decide whether the formal study should include N=128. Do not run `--formal` or change the budgets.
 >
-> **132 total** = all [11 models](#model-lineup) × 2 sizes × 2 tasks (`open-circle-packing`, `open-collatz`) × 3 repetitions. **66 rollouts per size**, up to 50 turns per agent, 3,600 seconds per swarm. The loop guard stops after 10 consecutive identical tool turns.
+> **198 total** = all [11 models](#model-lineup) × 2 sizes × 3 tasks (`open-heilbronn-triangle`, `adrs-cant-be-late`, `ale-ahc002`) × 3 repetitions. **99 rollouts per size**, up to 50 turns per agent, adaptive 600-second idle watchdog with a 7,200-second hard ceiling. The loop guard stops after 10 consecutive identical tool turns.
 
-1. **[Set up](#instructions-for-the-executing-agent).** Start on the latest `main` with a fresh `../swarmorg-pilot-n64-n128-t50`. Pass offline CI, including shared-file tracing. Keep the same commit, image and directory on resume.
+1. **[Set up](#instructions-for-the-executing-agent).** Start on the latest `main` with a fresh `../swarmorg-pilot-n64-n128-t50`. Run `python3.12 scripts/prepare-benchmarks`, build the image and pass offline CI, including shared-file tracing. Keep the same commit, image and directory on resume.
 2. **[Configure the gateway](#step-2-configure-the-gateway-and-check-all-11-model-ids) and preview:** `python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50`. Keep gateway flags on every run. Get the owner's approval for the 11 mappings and both sizes **before any paid call**.
 3. **[Run 22 checks](#step-3-mandatory-pilot-first-22-rollouts)** (11 per size). After approval, add `--execute --allow-paid` to the preview command. If either size fails, stop and report it.
-4. **[Complete the pilot](#step-4-complete-the-pilot-audit-and-stop).** Preview `python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50`. Verify that it skips the 22 checks and schedules **110 more rollouts** (55 per size). Then add `--execute --allow-paid`.
+4. **[Complete the pilot](#step-4-complete-the-pilot-audit-and-stop).** Preview `python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50`. Verify that it skips the 22 checks and schedules **176 more rollouts** (88 per size). Then add `--execute --allow-paid`.
 
-**[Audit and stop](#should-the-formal-study-include-n128).** Require 132 archived and zero pending. Run `--audit-turns --score`, return the 66 matched comparisons and evidence privately, then **stop and wait for approval**. The study owner decides whether to keep N=128.
+**[Audit and stop](#should-the-formal-study-include-n128).** Require 198 archived and zero pending. Run `--audit-turns --score --benchmarks ../swarmorg-benchmarks-private`, return the 99 matched comparisons and evidence privately, then **stop and wait for approval**. The study owner decides whether to keep N=128.
 
-SwarmOrg studies how agents organize on open-ended research tasks without assigned roles or a designated leader. Each rollout is one swarm working on one task with one model.
+SwarmOrg studies how agents organize on open-ended, unbounded optimization problems without assigned roles, a designated leader, or an online grader. Each rollout is one swarm working on one task with one model.
 
 ## Model lineup
 
-[config.json](config.json) lists **11 models from 6 families**. Each model has 12 pilot rollouts, six per size.
+[config.json](config.json) lists **11 models from 6 families**. Each model has 18 pilot rollouts, nine per size.
 
 | Family | Model | CLI alias | Exact catalog ID |
 | --- | --- | --- | --- |
@@ -40,24 +40,25 @@ Verify both DeepSeek deployments: **V4.1 Flash 1017** and **V4 Flash** (listed a
 
 ## Instructions for the executing agent
 
-Check whether doubling the swarm changes how agents organize and whether the turn or time limit interrupts coordination. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
+Check whether doubling the swarm brings measurable gains and meaningful differences in self-organization across all three domains. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
 
-- Start in a fresh `../swarmorg-pilot-n64-n128-t50`. Keep keys, mappings, logs, scratch and outputs outside Git. Never overwrite attempts or edit ledgers.
-- Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command and 3,600 seconds per swarm. No overrides or mid-run extensions.
+- Start in a fresh `../swarmorg-pilot-n64-n128-t50`. Keep keys, mappings, logs, scratch, private held-out benchmarks and outputs outside Git. Never overwrite attempts or edit ledgers.
+- Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command, 600-second adaptive progress watchdog (`cohort_idle_seconds=600`), and 7,200-second hard ceiling (`cohort_seconds=7200`). No overrides or mid-run extensions.
 - **Early exit:** allow 10 consecutive identical tool turns before stopping a loop. A change in calls, returned results or candidate resets the count. A final answer or refusal ends that participant immediately; never prompt them to continue.
-- **Use `--pilot check` then `--pilot complete`.** Both include all 11 models at both sizes and reject selection filters. Commands without `--execute` are previews. The full pilot allows 633,600 agent-turns before retries, not a spending limit.
+- **Use `--pilot check` then `--pilot complete`.** Both include all 11 models at both sizes and reject selection filters. Commands without `--execute` are previews. The full pilot allows 950,400 agent-turns before retries, not a spending limit.
 
-### Step 1: Install, build the sandbox image, and pass offline CI
+### Step 1: Prepare benchmarks, build the sandbox image, and pass offline CI
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python3.12 -m pip install -e .
+python3.12 scripts/prepare-benchmarks
 docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-ci
 ```
 
-Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify` on the sandbox's shared filesystem. If tracing is unavailable, stop before inference. Do not rebuild the image on resume.
+`prepare-benchmarks` fetches the ADRS-4 and ALE-Bench-4 public dev splits into `.benchmarks/public` (copied read-only into `swarmorg-sci:latest`) and writes held-out private test suites outside Git to `../swarmorg-benchmarks-private`. Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify` tracing and all three task domains in Docker. Do not rebuild the image on resume.
 
 ### Step 2: Configure the gateway and check all 11 model IDs
 
@@ -68,15 +69,15 @@ Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify
 
 ### Step 3: Mandatory pilot, first 22 rollouts
 
-Preview the first circle-packing repetition for every model at both sizes:
+Preview the first Heilbronn repetition for every model at both sizes:
 
 ```sh
 python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50
 ```
 
-Expect `pilot_stage = check`, `total_cohorts = pending_cohorts = 22`, `pending_by_population = {"64": 11, "128": 11}`, `max_agent_turns = 105600`, `max_turns_per_agent = 50`, `max_identical_tool_turns = 10` and `cohort_seconds = 3600`. Record `matrix_sha256`.
+Expect `pilot_stage = check`, `total_cohorts = pending_cohorts = 22`, `pending_by_population = {"64": 11, "128": 11}`, `max_agent_turns = 105600`, `max_turns_per_agent = 50`, `max_identical_tool_turns = 10`, `cohort_idle_seconds = 600` and `cohort_seconds = 7200`. Record `matrix_sha256`.
 
-**Stop for lineup confirmation.** Send the owner the 11 `alias → catalog_id → model_id → expected_response_ids` entries with version suffixes and the 132-rollout scope. Report any mismatch. Run only after approval:
+**Stop for lineup confirmation.** Send the owner the 11 `alias → catalog_id → model_id → expected_response_ids` entries with version suffixes and the 198-rollout scope. Report any mismatch. Run only after approval:
 
 ```sh
 python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50 --execute --allow-paid
@@ -86,39 +87,39 @@ python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50 --
 - Exit `0`. In `index.json`: `completed == total == 22` for this stage, empty `stop` and `in_progress`, and zero `"response"` entries in `missing_usage_causes` per model (check earlier ledgers in `invocations/` too; recovered mid-stream retries are logged separately).
 - In `analysis.json`: one row per expected cell, `complete == true`, `model_identity == "matched"`, `usage.missing_usage_responses == 0`, `served_models` covering every response, matching matrix and image digests.
 
-**On failure, stop and report the model, N and reason.** Preserve partial attempts and spend guards. A swarm deadline is evidence for the size decision; do not rerun it to obtain a success. After resolution, resume only the approved stage with the same command and root. A different gateway, mapping, cache mode, image or budget needs a fresh root and confirmation.
+**On failure, stop and report the model, N and reason.** Preserve partial attempts and spend guards. A swarm deadline or idle timeout is evidence for the size decision; do not rerun it to obtain a success. After resolution, resume only the approved stage with the same command and root. A different gateway, mapping, cache mode, image or budget needs a fresh root and confirmation.
 
 ### Step 4: Complete the pilot, audit and stop
 
-Use the **same pilot root**. Three repetitions of `open-circle-packing` and `open-collatz` at N=64 and N=128 give **132 pilot rollouts total, including the first 22**.
+Use the **same pilot root**. Three repetitions of `open-heilbronn-triangle`, `adrs-cant-be-late` and `ale-ahc002` at N=64 and N=128 give **198 pilot rollouts total, including the first 22**.
 
 ```sh
 python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50
 ```
 
-Expect `pilot_stage = complete`, the same `matrix_sha256`, **22 `skipped_archived` and 110 pending**, `pending_by_population = {"64": 55, "128": 55}` and `max_agent_turns = 528000`. A resume can have fewer pending. Live expansion requires all 22 verified checks.
+Expect `pilot_stage = complete`, the same `matrix_sha256`, **22 `skipped_archived` and 176 pending**, `pending_by_population = {"64": 88, "128": 88}` and `max_agent_turns = 844800`. A resume can have fewer pending. Live expansion requires all 22 verified checks.
 
 ```sh
 python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50 --execute --allow-paid
 ```
 
-Apply Step 3 checks with `completed == total == 132` and six rows per model at each size. Re-run the Step 4 preview: require `pending_cohorts == 0` and 132 `skipped_archived`. Audit offline:
+Apply Step 3 checks with `completed == total == 198` and nine rows per model at each size. Re-run the Step 4 preview: require `pending_cohorts == 0` and 198 `skipped_archived`. Audit and score offline (evaluating ADRS and ALE-Bench inside disposable `--network=none` Docker containers against `../swarmorg-benchmarks-private`):
 
 ```sh
-python3.12 -m swarmorg.analyze ../swarmorg-pilot-n64-n128-t50 --audit-turns --score --at-tokens 1000000 --json-out ../swarmorg-pilot-n64-n128-t50/turn-audit.json
+python3.12 -m swarmorg.analyze ../swarmorg-pilot-n64-n128-t50 --audit-turns --score --benchmarks ../swarmorg-benchmarks-private --at-tokens 1000000 --json-out ../swarmorg-pilot-n64-n128-t50/turn-audit.json
 ```
 
 ### Should the formal study include N=128?
 
-Pair N=64 with N=128 by **model, task and repetition**. Report both sizes side by side in each of the 66 pairs. Include failures and missing partners separately, not as zero scores.
+Pair N=64 with N=128 by **model, task and repetition**. Report both sizes side by side in each of the 99 pairs. Include failures and missing partners separately, not as zero scores.
 
-- **Feasibility:** compare swarm deadlines, command timeouts, elapsed time, reported tokens and `performance.cost_usd` when available. Use the invocation ledgers for billing including retries.
+- **Feasibility:** compare idle timeouts, hard deadlines, command timeouts, elapsed time, reported tokens and `performance.cost_usd` when available. Use the invocation ledgers for billing including retries.
 - **Turns:** compare median turns, `stop_counts` and `turn_budget.stopped_by_cap / N`. An answer on turn 50 is not a forced stop. Inspect `turn_budget.agents` for unused turns, exit reason and time, repeat streak, unread messages at exit and `peer_messages_after_exit`.
 - **Coordination:** compare the share of agents with `read_send_read_with_followup` or `capped_on_fresh_read` in `turn_budget.communication` (divide each count by N). Inspect actual handoffs, checks and corrections. More messages alone do not establish better coordination.
 - **Order:** `timeline.jsonl` and transcript `_clock` stamps share one host sequence and monotonic clock per swarm. `timeline.first_project_open` identifies the first observed opener per path. Repeated opens of the same file by one actor in one turn count once. An open is not proof of authorship, reading or a write.
-- **Outcome:** best circle packing at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`. Collatz claims stay pending independent review, never zero by default.
+- **Outcome:** exact math score (`open-heilbronn-triangle`), held-out trace score (`adrs-cant-be-late`), and official private Human Elo (`ale-ahc002`) at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`.
 
-Flag where N=128 changes coordination across repetitions and where extra cost, queuing or forced stops make the comparison hard to interpret. Never extend a running swarm based on communication or score.
+Flag where N=128 changes coordination or measurable gains across repetitions and where extra cost, queuing or forced stops make the comparison hard to interpret. Never extend a running swarm based on communication or score.
 
 **Stop here.** Return the comparison, `turn-audit.json`, commit, matrix and image digests, pilot directory and any external scratch privately. Exclude credentials and gateway settings. Wait for the owner's N=128 decision.
 
@@ -137,15 +138,15 @@ Preview the maximum matrix, including the optional extension:
 python3.12 -m swarmorg.run --formal --out ../swarmorg-v5
 ```
 
-Verify the approved IDs and fingerprint, `swarmorg-v5`, all 792 cells pending, and that `max_agent_turns` is `2164800` (**2,164,800 agent-turns**, not a token or cost estimate). Preview each approved selection without `--execute --allow-paid` before running it.
+Verify the approved IDs and fingerprint, `swarmorg-v5`, all 990 cells pending, and that `max_agent_turns` is `2851200` (**2,851,200 agent-turns**, not a token or cost estimate). Preview each approved selection without `--execute --allow-paid` before running it.
 
-Main study only (660 rollouts):
+Main study only (792 rollouts):
 
 ```sh
 python3.12 -m swarmorg.run --formal --populations 16 64 --out ../swarmorg-v5 --execute --allow-paid
 ```
 
-Optional extension (132 additional rollouts). **Skip unless the owner explicitly approves N=128 after reviewing the pilot.**
+Optional extension (198 additional rollouts). **Skip unless the owner explicitly approves N=128 after reviewing the pilot.**
 
 ```sh
 python3.12 -m swarmorg.run --formal --populations 128 --out ../swarmorg-v5 --execute --allow-paid
@@ -157,13 +158,13 @@ Watch `index.json` for `in_progress`, `completed`, `retry_history`, `usage` and 
 
 ### Step 7: Final verification and handback
 
-Repeat the selected preview; every row must be `skipped_archived`. Verify the sealed archives offline:
+Repeat the selected preview; every row must be `skipped_archived`. Verify and score the sealed archives offline:
 
 ```sh
-python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --audit-turns --json-out ../swarmorg-v5/matrix-summary.json
+python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --benchmarks ../swarmorg-benchmarks-private --audit-turns --json-out ../swarmorg-v5/matrix-summary.json
 ```
 
-Require exit `0`, 660 rows after the main stage or 792 after both, all complete and identity-matched with full usage. Return the entire output and scratch privately, including failed attempts and ledgers. Never replace individual summaries or include credentials.
+Require exit `0`, 792 rows after the main stage or 990 after both, all complete and identity-matched with full usage. Return the entire output and scratch privately, including failed attempts and ledgers. Never replace individual summaries or include credentials.
 
 </details>
 
@@ -172,55 +173,48 @@ Require exit `0`, 660 rows after the main stage or 792 after both, all complete 
 
 - **Caching:** [OpenRouter](https://openrouter.ai/docs/guides/best-practices/prompt-caching) gets `session_id` and Claude gets ephemeral `cache_control`. [Response caching](https://openrouter.ai/docs/guides/features/response-caching) is disabled; a reported `HIT` stops collection. Other gateways get `prompt_cache_key`. `auto` adds [AxonHub headers](https://github.com/looplj/axonhub/blob/unstable/docs/en/guides/tracing.md) after detecting `AH-Trace-Id`. Routing IDs stay stable per actor and attempt. Hints do not guarantee hits.
 - **Usage:** `index.json` covers the invocation, including retries; `analysis.json` covers delivered responses. Check `disabled_cache_fields`, `missing_usage_causes` and coverage. `cache_read_fraction` measures prompt tokens, `cache_hit_fraction` measures responses. Never add cached tokens twice ([OpenRouter](https://openrouter.ai/docs/cookbook/administration/usage-accounting), [DeepSeek](https://api-docs.deepseek.com/guides/kv_cache/)).
+- **Adaptive wall-clock:** `cohort_idle_seconds = 600` resets on every completed model response or tool return, so active slow models finish their 50 turns while genuinely stalled swarms stop in 10 minutes (`idle_timeout`). `cohort_seconds = 7200` is the hard outer ceiling (`time_limit`).
 - **Concurrency:** whole swarms share 75% of detected memory, up to 512 agents overall and 128 per model. HTTP slots are separate. The gateway starts at 128 and doubles on sustained full use up to 512. Each 429/503/529 wave halves the affected window once. Successful windows restore it by a quarter. Check `gateway_concurrency` and each model's `concurrency` in the ledger.
-- **Retries:** up to 8 sends per turn and 3 fresh attempts per cell per invocation, including the first. Transient failures respect `Retry-After` and reset headers. Partial streams never dispatch tools. A command timeout or deadline does not trigger a new attempt. Billing or identity failures stop new requests.
+- **Retries:** up to 8 sends per turn and 3 fresh attempts per cell per invocation, including the first. Transient failures respect `Retry-After` and reset headers. Partial streams never dispatch tools. A command timeout, idle timeout or deadline does not trigger a new attempt. Billing or identity failures stop new requests.
 - **Spend:** `--max-run-tokens` and `--max-run-cost-usd` stop new sends on reaching the threshold or missing required usage. The latter requires numeric `usage.cost`. In-flight calls may still be billed. Use a provider-side hard limit.
 - **Recovery:** re-run the same selection after resolving the failure. Verified archives are skipped; partial attempts remain separate. Restore any missing evidence or scratch first. A swarm stopped entirely by length, context or content filters remains incomplete.
 
 </details>
 
 <details>
-<summary>Reference: study design, scoring and independent proof review</summary>
+<summary>Reference: study design and offline scoring</summary>
 
 ## Experiment
 
-The formal study has **660 rollouts** at N=16 and N=64. With the optional N=128 extension it reaches **792 rollouts**: 11 models × 24 task–size combinations × 3 independent repetitions, excluding the pilot. Compare only the four shared tasks across all three sizes. N=128 accounts for 844,800 of the full 2,164,800 possible agent-turns (39%).
+The formal study has **792 rollouts** at N=16 and N=64 across **12 automatically verified tasks balanced 4+4+4 across three domains**. With the optional N=128 extension (6 tasks, 2 per domain) it reaches **990 rollouts**: 11 models × 30 task–size combinations × 3 independent repetitions, excluding the pilot. N=128 accounts for 1,267,200 of the full 2,851,200 possible agent-turns (44%).
 
 | Agents per swarm | [Tasks](swarmorg/tasks.py) | Rollouts |
 | ---: | --- | ---: |
-| 16 | All 10 tasks | 330 |
-| 64 | All 10 tasks | 330 |
-| 128 | `navier-stokes-3d-possible`, `open-collatz`, `open-circle-packing`, `open-erdos-autocorrelation` | 132 |
+| 16 | All 12 tasks (4 Math + 4 Systems + 4 Heuristic) | 396 |
+| 64 | All 12 tasks (4 Math + 4 Systems + 4 Heuristic) | 396 |
+| 128 | `open-heilbronn-triangle`, `open-cap-set`, `adrs-cant-be-late`, `adrs-txn-scheduling`, `ale-ahc002`, `ale-ahc004` | 198 |
 
-## What counts as progress
+## Twelve measurable tasks (4 + 4 + 4)
 
-Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed; there is no score feedback. Proof and construction tasks each account for half the rollouts.
+Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed with no online grader. Public dev materials live read-only at `/opt/swarmorg/benchmarks`; held-out private test cases stay outside the container.
 
-| Task ID | Objective | Evidence |
-| --- | --- | --- |
-| `navier-stokes-3d-possible` | Maximize the sufficient global regularity radius R for all smooth mean-zero solenoidal data with ‖∇u₀‖₂ < Rν on the unit torus | Proof |
-| `open-euler-3d-blowup` | Maximize the guaranteed smooth lifespan for the [fixed periodic initial field](https://arxiv.org/abs/1310.5642) | Proof |
-| `open-collatz` | Maximize the [lower-bound exponent](https://arxiv.org/abs/math/0205002) for the count of positive integers reaching 1 | Proof |
-| `open-erdos-straus` | Maximize the certified fraction of reduced [residue classes](https://arxiv.org/abs/1107.1010) above the six square classes mod 840 | Proof |
-| `open-splay-optimality` | Minimize the uniform Splay/OPT factor on 255 keys with [subtree costs](https://arxiv.org/abs/1907.06310) | Proof |
-| `open-circle-packing` | Maximize the sum of radii of 40 disjoint disks in the unit square | Disk coordinates |
-| `open-heilbronn-triangle` | Maximize the smallest triangle area among 18 points in the unit square | Point coordinates |
-| `open-erdos-autocorrelation` | Minimize the [autoconvolution peak](https://arxiv.org/abs/0907.1379) on 200 equal bins | Masses |
-| `open-erdos-minimum-overlap` | Minimize [maximum overlap](https://arxiv.org/abs/2201.05704) with the complement on 200 equal bins | Relative heights |
-| `open-distance-ratio-3d` | Maximize the minimum/maximum pairwise distance ratio among 24 points in the unit cube | Point coordinates |
+| Domain | Task ID | Objective | Submission | Offline verification |
+| --- | --- | --- | --- | --- |
+| Math & Combinatorics | `open-heilbronn-triangle` | Maximize the smallest triangle area among 18 points in the unit square | `/workspace/candidate.json` | Exact rational geometry |
+| Math & Combinatorics | `open-erdos-autocorrelation` | Minimize the [autoconvolution peak](https://arxiv.org/abs/0907.1379) on 200 equal bins | `/workspace/candidate.json` | Exact integer convolution |
+| Math & Combinatorics | `open-cap-set` | Maximize the size of a 3-AP-free cap set in $\mathbb{F}_3^8$ | `/workspace/candidate.json` | Exact integer 3-AP check |
+| Math & Combinatorics | `open-extremal-girth5` | Maximize edges of a $C_3$- and $C_4$-free graph on 80 vertices | `/workspace/candidate.json` | Exact bitmask girth check |
+| Systems & Scheduling | `adrs-cant-be-late` | Maximize AWS Spot vs. On-Demand cost savings without missing deadline ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out `us-west-2b` traces (Docker) |
+| Systems & Scheduling | `adrs-cloudcast` | Maximize `1000 / total_broadcast_cost` on multi-cloud broadcast topologies ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out inter-cloud topologies (Docker) |
+| Systems & Scheduling | `adrs-llm-sql` | Maximize KV-cache prefix hit rate + speed on 2,000-row table reordering ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out tables `products`/`PDMX` (Docker) |
+| Systems & Scheduling | `adrs-txn-scheduling` | Maximize `100000 / (1 + makespan)` on database transaction scheduling ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out `WORKLOAD_3` (Docker) |
+| Heuristic Algorithms | `ale-ahc002` | AtCoder Heuristic Contest 002: Walking on Tiles ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
+| Heuristic Algorithms | `ale-ahc004` | AtCoder Heuristic Contest 004: Alien's Genome Assembly ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
+| Heuristic Algorithms | `ale-ahc006` | AtCoder Heuristic Contest 006: Food Delivery ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
+| Heuristic Algorithms | `ale-ahc009` | AtCoder Heuristic Contest 009: Robust Memory of Commuting Routes ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
 
-## Offline scoring and proof review
+## Offline scoring protocol
 
-The [runner](swarmorg/run.py) snapshots changed private `/workspace/candidate.json` files (≤128 KiB) when commands return. The [scorer](swarmorg/scoring.py) checks constructions exactly. `progress.best_so_far` tracks swarm improvements; a submitter need not be the sole author. Compare `exact` scores at a common reported-token checkpoint, including cache reads but excluding retries and in-flight requests.
-
-For authorized review of sealed evidence only:
-
-```sh
-python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --export-reviews ../proofs --json-out ../before-review.json
-# After independent review:
-python3.12 -m swarmorg.analyze ../swarmorg-v5 --score --reviews ../proofs --at-tokens 1000000 --json-out ../reviewed.json
-```
-
-Keep review packets private and inspect free text for identifying details. An independent expert checks the statement, hypotheses, argument and bound. Edit only `decision` (`accepted`, `rejected` or `pending`), `reviewer` and `reason`. The [analyzer](swarmorg/analyze.py) verifies the packet against the sealed proof. Missing decisions stay pending.
+The [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs inside a disposable `--network=none --read-only` Docker container: dev scores determine the monotonic selection curve (`best_so_far`), and held-out private tests score every dev-record setter so every `--at-tokens` checkpoint reports an unbiased held-out score without peeking at private tests.
 
 </details>

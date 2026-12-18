@@ -71,7 +71,7 @@ class TurnAuditTests(unittest.TestCase):
             exits[a] = {**clock.record("exit", a, turns[a], **detail), **detail}
         (self.src / TIMELINE).write_bytes(stream.getvalue())
         self.registration = {"schema": PROTOCOL, "model_alias": "fixture", "catalog_id": "fixture", "model": "fixture",
-                             "population": len(actors), "task": "open-circle-packing", "clock": CLOCK,
+                             "population": len(actors), "task": "open-heilbronn-triangle", "clock": CLOCK,
                              "max_turns_per_agent": 4, "cohort_seconds": 60}
         self.summary = {"complete": True, "reason": "all_finished", "served_models": {"fixture": sum(turns.values())},
                         "finished": finished, "timeline_events": clock.seq, "exit_details": exits,

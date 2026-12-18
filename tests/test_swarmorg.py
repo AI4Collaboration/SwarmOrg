@@ -8,9 +8,10 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from swarmorg.analyze import analyze_cohort
+from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
@@ -22,7 +23,7 @@ from tests.test_objectives import constructions
 class SwarmOrgUnitTests(unittest.TestCase):
     def test_config_tasks_and_suite_plan(self):
         cfg = load_config()
-        self.assertEqual(len(TASKS), 10)
+        self.assertEqual(len(TASKS), 12)
         self.assertIs(cfg["oss_only"], True)
         models = select_models(cfg)
         self.assertEqual({m["model_id"] for m in models}, {
@@ -42,7 +43,9 @@ class SwarmOrgUnitTests(unittest.TestCase):
             [m["model_id"] for m in models], TASKS, (16, 64), (1, 2, 3)
         )) | set(itertools.product(
             [m["model_id"] for m in models],
-            ("navier-stokes-3d-possible", "open-collatz", "open-circle-packing", "open-erdos-autocorrelation"),
+            ("open-heilbronn-triangle", "open-cap-set",
+             "adrs-cant-be-late", "adrs-txn-scheduling",
+             "ale-ahc002", "ale-ahc004"),
             (128,), (1, 2, 3)
         ))
         self.assertEqual(actual, expected)
@@ -113,7 +116,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
 class SwarmOrgDockerIntegrationTests(unittest.TestCase):
     def test_n128_isolation_coauthoring_and_fault_containment(self):
         cfg = load_config()
-        inputs = build_cohort_inputs("navier-stokes-3d-possible", 128)
+        inputs = build_cohort_inputs("open-cap-set", 128)
         sb = SwarmOrgSandbox(inputs, cfg)
         try:
             opens = []
@@ -176,7 +179,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
         calls = {"n": 0}
         sent_clocks = []
         lock = threading.Lock()
-        packed = json.dumps(constructions()["open-circle-packing"])
+        packed = json.dumps(constructions()["open-cap-set"])
         command = f"echo hi > /var/tmp/exports/project/note_$(id -u).md; echo '{packed}' > candidate.json"
 
         class MockAPI(BaseHTTPRequestHandler):
@@ -214,7 +217,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
             cfg["model_map"] = {"fixture": "test-deployment"}
             with tempfile.TemporaryDirectory() as td:
                 run_dir, arc_dir = Path(td) / "run", Path(td) / "arc"
-                summ = asyncio.run(run_cohort(task_id="open-circle-packing", population=16, model_cfg=select_models(cfg)[0],
+                summ = asyncio.run(run_cohort(task_id="open-cap-set", population=16, model_cfg=select_models(cfg)[0],
                                               cfg=cfg, api_key="k", out_dir=run_dir))
                 self.assertTrue(summ["complete"])
                 self.assertEqual(summ["messages"], 16)
@@ -250,7 +253,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                 self.assertEqual(rep["stop_counts"], {"final_answer": 16})
                 self.assertEqual(rep["progress"]["tokens"], 1600)
                 self.assertEqual(rep["progress"]["counts"], {"computed": 1, "duplicate": 15})
-                self.assertEqual(rep["progress"]["best"]["value"], 2)
+                self.assertEqual(rep["progress"]["best"]["value"], 4)
                 self.assertIn("progress.jsonl", man["files"])
                 with patch("swarmorg.run.analyze_cohort", wraps=analyze_cohort) as score:
                     _analyze_archives(arc_dir)
@@ -262,6 +265,62 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                         _analyze_archives(arc_dir)
         finally:
             srv.shutdown(); srv.server_close()
+
+    def test_e2e_adrs_and_ale_capture_and_isolated_docker_scoring(self):
+        private_root = (Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private")
+        self.assertTrue((private_root / "manifest.json").is_file(),
+                        "Run `python3.12 scripts/prepare-benchmarks` before Docker CI")
+        adrs_cmd = (
+            "test ! -e /opt/swarmorg/private && "
+            "cat <<'EOF' > /workspace/solution.py\n"
+            "class SpotPolicy:\n"
+            "    def reset(self): pass\n"
+            "    def step(self, hs, lc, el, wd, th, dh, oh, gap, hist):\n"
+            "        if dh - el <= (th - wd) + oh + 2 * gap: return 'ON_DEMAND'\n"
+            "        return 'SPOT' if hs else 'NONE'\n"
+            "EOF\n"
+            "python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cant-be-late --solution /workspace/solution.py --split dev"
+        )
+        ale_cmd = (
+            "test ! -e /opt/swarmorg/private && "
+            "cat <<'EOF' > /workspace/solution.cpp\n"
+            "#include <iostream>\n"
+            "int main() { std::cout << \"\\n\"; return 0; }\n"
+            "EOF\n"
+            "python3 /opt/swarmorg/benchmarks/eval_worker.py --task ale-ahc002 --solution /workspace/solution.cpp --split dev"
+        )
+        cfg = load_config()
+        cfg.update(api_base="https://gateway.invalid/v1", max_turns_per_agent=2, cohort_seconds=120)
+        cfg["models"] = {"fixture": {"model_id": "fixture"}}
+        model = select_models(cfg)[0]
+        with tempfile.TemporaryDirectory() as td, BenchmarkEvaluator(private_root) as evaluator:
+            for task_id, cmd in (("adrs-cant-be-late", adrs_cmd), ("ale-ahc002", ale_cmd)):
+                with self.subTest(task=task_id):
+                    async def respond(req, command=cmd):
+                        turn = sum(m["role"] == "assistant" for m in req["messages"])
+                        if turn == 0:
+                            msg = {"role": "assistant", "tool_calls": [{"id": "c1", "function": {
+                                "name": "bash", "arguments": json.dumps({"command": command})}}]}
+                            fr = "tool_calls"
+                        else:
+                            msg, fr = {"role": "assistant", "content": "done"}, "stop"
+                        return {"model": "fixture", "usage": {"total_tokens": 10},
+                                "choices": [{"message": msg, "finish_reason": fr}]}
+
+                    run_dir = Path(td) / task_id
+                    arc_dir = Path(td) / f"{task_id}-arc"
+                    summ = asyncio.run(run_cohort(task_id=task_id, population=2, model_cfg=model, cfg=cfg,
+                                                  api_key="k", out_dir=run_dir,
+                                                  client=Mock(chat_completion=respond)))
+                    self.assertTrue(summ["complete"], summ.get("errors"))
+                    man = archive_cohort(run_dir, arc_dir)
+                    rep = analyze_cohort(arc_dir / man["archive"], include_scores=True, audit_turns=True,
+                                         evaluator=evaluator)
+                    self.assertEqual(rep["progress"]["counts"], {"evaluated": 1, "duplicate": 1})
+                    best = rep["progress"]["best"]
+                    self.assertTrue(best["held_out_valid"])
+                    self.assertIsNotNone(best["dev_score"])
+                    self.assertIsNotNone(best["value"])
 
 
 if __name__ == "__main__":

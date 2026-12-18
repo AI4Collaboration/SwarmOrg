@@ -21,7 +21,7 @@ from swarmorg.tasks import build_cohort_inputs
 class SandboxTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sandbox, "resolve_docker_image", return_value="fixture"):
-            self.sb = sandbox.SwarmOrgSandbox(build_cohort_inputs("open-collatz", 2), load_config())
+            self.sb = sandbox.SwarmOrgSandbox(build_cohort_inputs("open-cap-set", 2), load_config())
 
     def test_concurrent_startup_shares_docker_lookups(self):
         start = threading.Barrier(8, timeout=3)
@@ -178,7 +178,7 @@ class SandboxTests(unittest.TestCase):
 
 class SandboxDockerTests(unittest.TestCase):
     def test_private_startup_redirected_deadline_and_final_capture(self):
-        inputs = build_cohort_inputs("open-collatz", 3)
+        inputs = build_cohort_inputs("open-cap-set", 3)
         first, second, third = inputs["actors"]
         inputs["startup"][third] = {"/workspace/task.md": "custom"}
         sb = sandbox.SwarmOrgSandbox(inputs, load_config())

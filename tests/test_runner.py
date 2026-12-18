@@ -61,8 +61,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def plan(self, populations=(16,), tasks=None, repeats=1):
         return build_suite_plan(models=[self.model], tasks=tasks, populations=populations, cfg=self.cfg, repeats=repeats)
 
-    async def run_one(self, chat, population=2):
-        return await run_cohort(task_id="open-circle-packing", population=population, model_cfg=self.model,
+    async def run_one(self, chat, population=2, task_id="open-cap-set"):
+        return await run_cohort(task_id=task_id, population=population, model_cfg=self.model,
                                 cfg=self.cfg, api_key="mock", out_dir=self.root / "test",
                                 client=Mock(chat_completion=chat))
 
@@ -73,16 +73,18 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     def test_focused_and_filtered_plans(self):
         focused = self.plan(None)
-        self.assertEqual(len(focused), 24)
+        self.assertEqual(len(focused), 30)
         self.assertEqual({r["population"] for r in focused}, {16, 64, 128})
         self.assertEqual({r["task"] for r in focused if r["population"] == 128},
-                         {"navier-stokes-3d-possible", "open-collatz", "open-circle-packing", "open-erdos-autocorrelation"})
-        self.assertEqual(self.plan([16, 16]), focused[:10])
+                         {"open-heilbronn-triangle", "open-cap-set",
+                          "adrs-cant-be-late", "adrs-txn-scheduling",
+                          "ale-ahc002", "ale-ahc004"})
+        self.assertEqual(self.plan([16, 16]), focused[:12])
         for sizes in ([1], [16, 32], [0]):
             with self.subTest(sizes=sizes), self.assertRaises(ValueError):
                 self.plan(sizes)
         with self.assertRaisesRegex(ValueError, "No matching"):
-            self.plan([128], tasks=["open-splay-optimality"])
+            self.plan([128], tasks=["adrs-cloudcast"])
         with self.assertRaisesRegex(ValueError, "Unknown task"):
             self.plan([16], tasks=["unknown-task"])
         self.cfg["scheduler"]["max_agents_per_model"] = 32
@@ -103,8 +105,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight(rows, self.cfg, self.root))
 
     def test_unverified_inputs_cannot_mix_with_the_same_protocol(self):
-        row = self.plan(tasks=["open-erdos-straus"])[0]
-        src = self.root / "other/n64/open-collatz-n64-123456789abc"
+        row = self.plan(tasks=["open-extremal-girth5"])[0]
+        src = self.root / "other/n64/open-cap-set-n64-123456789abc"
         src.mkdir(parents=True)
         (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL}))
         for kind in ("raw", "old manifest"):
@@ -172,18 +174,21 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 792))
-        self.assertEqual(plan["max_agent_turns"], 2_164_800)
-        self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
-        self.assertEqual(plan["pending_cohorts"], 792)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 990))
+        self.assertEqual(plan["max_agent_turns"], 2_851_200)
+        self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
+                         (50, 7200, 600))
+        self.assertEqual(plan["pending_cohorts"], 990)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 792)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 330, 64: 330, 128: 132})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 264, 2: 264, 3: 264})
-        self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 72 for name in load_config()["models"]})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 990)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 396, 64: 396, 128: 198})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 330, 2: 330, 3: 330})
+        self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 90 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"independent_review": 396, "construction": 396})
+                         {"exact_math": 330, "docker_eval": 660})
+        self.assertEqual(Counter(plan["objectives"][r["task"]]["domain"] for r in plan["rows"]),
+                         {"Math & Combinatorics": 330, "Systems & Scheduling": 330, "Heuristic Algorithms": 330})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_an_explicit_scope_and_separate_output_roots(self):
@@ -200,7 +205,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def test_pilot_rejects_partial_rosters_and_budget_overrides_before_spend(self):
         override = self.root / "options.json"
         override.write_text('{"max_identical_tool_turns": 2}')
-        for extra in (["--models", "haiku"], ["--tasks", "open-collatz"], ["--populations", "128"],
+        for extra in (["--models", "haiku"], ["--tasks", "open-cap-set"], ["--populations", "128"],
                       ["--repeats", "1"], ["--max-turns", "12"], ["--cohort-seconds", "300"],
                       ["--config", str(override)], ["--no-analyze"]):
             args = ["swarmorg-run", "--pilot", "check", "--base-url", "http://localhost/v1",
@@ -271,15 +276,15 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(counts.values()), {sum(sizes)})
         self.assertEqual(launch("complete"), 0)
         self.assertEqual(launch("complete"), 0)
-        self.assertEqual(set(counts.values()), {6 * sum(sizes)})
+        self.assertEqual(set(counts.values()), {9 * sum(sizes)})
         report = json.loads((out / "analysis.json").read_bytes())
-        self.assertEqual(Counter(r["pilot_stage"] for r in report), {"check": 22, "complete": 110})
+        self.assertEqual(Counter(r["pilot_stage"] for r in report), {"check": 22, "complete": 176})
         self.assertEqual(Counter((r["model"], r["N"]) for r in report),
-                         {(alias, n): 6 for alias in cfg["models"] for n in sizes})
+                         {(alias, n): 9 for alias in cfg["models"] for n in sizes})
         self.assertTrue(all(len(r["turn_budget"]["agents"]) == r["N"] for r in report))
 
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
-        args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-collatz",
+        args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-cap-set",
                 "--populations", "128", "--repeats", "1", "--out", str(self.root)]
 
         def preview(*flags):
@@ -308,7 +313,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["gateway_limits"]["max_inflight"] = 5
         self.cfg["models"] = {k: {"model_id": k, "max_inflight": 3, "free_oss": True} for k in ("a", "b")}
         self.cfg["archiving"]["enabled"] = False
-        rows = build_suite_plan(cfg=self.cfg, models=select_models(self.cfg), tasks=["open-collatz"],
+        rows = build_suite_plan(cfg=self.cfg, models=select_models(self.cfg), tasks=["open-cap-set"],
                                 populations=[16], repeats=1)
         active = 0
         full = asyncio.Event()
@@ -409,7 +414,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg = load_config()
         cfg.update(api_base=self.cfg["api_base"], model_map={"neon": "gateway/deployment-42"})
         model, = select_models(cfg, ["neon"])
-        rows = build_suite_plan(cfg=cfg, models=[model], populations=[16], tasks=["open-collatz"], repeats=1)
+        rows = build_suite_plan(cfg=cfg, models=[model], populations=[16], tasks=["open-cap-set"], repeats=1)
         for i, reported in enumerate(("google/gemini-4-neon", "gemini-4-neon")):
             args = dict(rows=rows, cfg=cfg, api_key="fixture", allow_paid=True, out_root=self.root / str(i))
             with self.subTest(reported=reported), patch.object(
@@ -429,7 +434,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["model_map"] = {"mock": "gateway/opaque"}
         self.cfg["scheduler"]["cohort_concurrency"] = 1
         self.model = select_models(self.cfg)[0]
-        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        rows = self.plan(tasks=["open-cap-set", "open-heilbronn-triangle"])
         call = answer(command="untrusted")["choices"][0]["message"]["tool_calls"]
         for i, reported in enumerate((None, "", "other", "gateway/opaque", "mock-extra", ["other", "mock"])):
             if isinstance(reported, list):
@@ -461,7 +466,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         self.sandbox.kill_actor.side_effect = cleanup
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         response = httpx.Response(200, json=answer(model="unexpected"))
         with patch.object(httpx.AsyncClient, "send", return_value=response) as send:
             result = await asyncio.wait_for(execute_matrix(rows=rows, cfg=self.cfg, api_key="fixture",
@@ -471,7 +476,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["runs"][0]["summary"]["reason"], "model_identity_error")
 
     async def test_resume_checks_model_evidence_before_reuse(self):
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         self.cfg["archiving"]["enabled"] = False
         with patch.object(ChatClient, "chat_completion", return_value=answer()):
             index = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -519,7 +524,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
                          {"default_models": ["haiku"]}, {"focused": {"populations": [1]}},
-                         {"pilot": {"populations": [128], "tasks": ["open-circle-packing", "open-collatz"]}}):
+                         {"pilot": {"populations": [128], "tasks": ["open-heilbronn-triangle", "open-cap-set"]}}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 path.write_text(json.dumps(override))
                 load_config(path)
@@ -562,7 +567,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_interruption_records_partial_attempt_and_queued_work(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
-        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
+        rows = self.plan(tasks=["open-heilbronn-triangle"], repeats=2)
         waiting = asyncio.Event()
 
         async def stalled(*args, **kwargs):
@@ -584,7 +589,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((src / "transcripts/Research01.json.gz").is_file())
 
     async def test_automatic_startup_retry_keeps_partial_but_does_not_retry_unknown_errors(self):
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         self.sandbox.start.side_effect = [TimeoutError("transient startup failure"), {}]
         with patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
                 patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
@@ -600,7 +605,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.start.side_effect = None
         with patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
                 patch.object(ChatClient, "chat_completion", side_effect=RuntimeError("transport exhausted")):
-            result = await execute_matrix(rows=self.plan(tasks=["open-collatz"]), cfg=self.cfg,
+            result = await execute_matrix(rows=self.plan(tasks=["open-cap-set"]), cfg=self.cfg,
                                           api_key="mock", out_root=self.root)
         self.assertEqual(result["runs"][0]["status"], "incomplete")
         wait.assert_not_called()
@@ -608,7 +613,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_transient_gateway_exhaustion_schedules_fresh_attempt_then_reuses_seal(self):
         self.cfg.update(max_retries=2, max_attempts=2)
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         failures = 0
 
@@ -643,7 +648,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rpc_timeout_retries_are_bounded_and_leave_all_attempts(self):
         self.sandbox.exec_command.side_effect = TimeoutError()
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         with patch.object(ChatClient, "chat_completion", return_value=answer(command="work")), \
              patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait:
             result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -667,7 +672,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                 self.cfg.update(max_retries=1, max_run_tokens=100)
                 if expected == "export_error":
                     self.sandbox.export_final.side_effect = OSError("storage full")
-                result = await execute_matrix(rows=self.plan(tasks=["open-collatz"]), cfg=self.cfg,
+                result = await execute_matrix(rows=self.plan(tasks=["open-cap-set"]), cfg=self.cfg,
                                               api_key="mock", out_root=self.root / str(i))
                 self.assertEqual(result["runs"][0]["summary"]["reason"], expected)
                 self.assertEqual(result["retry_history"], [])
@@ -678,7 +683,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["archiving"]["enabled"] = False
         self.cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b")}
         rows = [r for r in build_suite_plan(cfg=self.cfg, models=select_models(self.cfg), repeats=2,
-                                            tasks=["open-collatz"])
+                                            tasks=["open-cap-set"])
                 if (r["alias"], r["population"], r["repeat"]) in {("a", 128, 1), ("a", 128, 2), ("b", 16, 1)}]
         starts, cooling = [], []
 
@@ -703,7 +708,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
         self.cfg["models"]["mock"]["rpm_limit"] = 1
         self.cfg["gateway_limits"]["tpm_limit"] = 100
-        rows = self.plan(tasks=["open-collatz"], repeats=2)
+        rows = self.plan(tasks=["open-cap-set"], repeats=2)
         starts = []
 
         async def cohort(*, client, **kwargs):
@@ -725,7 +730,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["completed"], 2)
 
     async def test_sealing_recovery_without_inference_or_overwriting_attempts(self):
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             with patch("swarmorg.run.archive_cohort", side_effect=OSError("storage full")):
                 result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -754,7 +759,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg["scheduler"].update(max_agents_per_model=128, max_concurrent_agents=192, cohort_concurrency=2)
         cfg["archiving"]["enabled"] = False
         rows = build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=2,
-                                tasks=["open-collatz", "open-erdos-straus", "open-circle-packing"])
+                                tasks=["open-cap-set", "open-extremal-girth5", "open-heilbronn-triangle"])
         running = {"a": [], "b": []}
         seen = {"a": [], "b": []}
         peak = 0
@@ -785,7 +790,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b", "c")}
         cfg["scheduler"]["max_concurrent_agents"] = 192
         cfg["archiving"]["enabled"] = False
-        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-collatz"])
+        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-cap-set"])
                 if r["population"] == {"a": 16, "b": 64, "c": 128}[r["alias"]]]
         starts = []
 
@@ -805,7 +810,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg["archiving"]["enabled"] = False
         sizes = {"a": 128, "b": 128, "c": 64, "d": 16, "e": 16, "f": 16}
         cfg["models"] = {alias: {"model_id": alias, "free_oss": True} for alias in sizes}
-        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-collatz"])
+        rows = [r for r in build_suite_plan(cfg=cfg, models=select_models(cfg), repeats=1, tasks=["open-cap-set"])
                 if r["population"] == sizes[r["alias"]]]
         active = 0
         starts = []
@@ -831,14 +836,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_oversized_pending_cohort_fails_before_any_dispatch(self):
         self.memory.return_value = 6 * 1024
-        rows = self.plan([16, 128], tasks=["open-collatz"])
+        rows = self.plan([16, 128], tasks=["open-cap-set"])
         with self.assertRaisesRegex(ValueError, "N=128 needs 8192 MiB"):
             await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         self.sandbox.start.assert_not_called()
         self.assertFalse((self.root / "index.json").exists())
 
     async def test_live_index_updates_during_long_running_cohort(self):
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         self.cfg["scheduler"]["status_interval_seconds"] = 0.02
         published = asyncio.Event()
         write = run._write_json
@@ -866,7 +871,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_archive_work_does_not_hold_the_only_swarm_slot(self):
         self.cfg["scheduler"]["max_concurrent_agents"] = 16
         self.cfg["archiving"]["concurrency"] = 1
-        rows = self.plan(tasks=["open-collatz"], repeats=2)
+        rows = self.plan(tasks=["open-cap-set"], repeats=2)
         first_started, second_started = threading.Event(), threading.Event()
         events = []
 
@@ -911,7 +916,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.exec_command.assert_not_awaited()  # Truncated tool calls are never executed.
 
     async def test_whole_n128_rejected_is_not_sealed_and_only_explicit_resume_retries(self):
-        rows = self.plan([128], tasks=["open-collatz"])
+        rows = self.plan([128], tasks=["open-cap-set"])
         args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         reject = httpx.Response(400, json={"error": {"code": "context_length_exceeded"}})
         with patch.object(httpx.AsyncClient, "send", return_value=reject) as send:
@@ -963,7 +968,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(names[:5], ["registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL])
 
     def test_all_limited_false_completion_never_reused_or_silently_replayed(self):
-        row = self.plan(tasks=["open-collatz"])[0]
+        row = self.plan(tasks=["open-cap-set"])[0]
         src = self.root / "mock/n16" / row["cohort_id"]
         src.mkdir(parents=True)
         (src / "registration.json").write_text(json.dumps({"schema": PROTOCOL, "matrix_sha256": _matrix_digest(self.cfg)}))
@@ -980,7 +985,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight([row], self.cfg, self.root))
 
     async def test_unpaired_archive_recovery_and_manifest_link_rollback(self):
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         src = self.root / "direct_src"
         src.mkdir()
         (src / "summary.json").write_text('{"complete": true}')
@@ -1021,7 +1026,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_scratch_dir_change_recovers_completed_runs_and_blocks_missing_unarchived_scratch(self):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg["archiving"]["scratch_dir"] = str(scratch)
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             with patch("swarmorg.run.archive_cohort", side_effect=OSError("disk full")):
                 failed = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -1036,7 +1041,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         out2 = Path(self.enterContext(tempfile.TemporaryDirectory()))
         missing_scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cfg2 = {**self.cfg, "archiving": {**self.cfg["archiving"], "scratch_dir": str(missing_scratch)}}
-        rows2 = build_suite_plan(models=[self.model], tasks=["open-collatz"], populations=[16], cfg=cfg2, repeats=1)
+        rows2 = build_suite_plan(models=[self.model], tasks=["open-cap-set"], populations=[16], cfg=cfg2, repeats=1)
         with patch.object(ChatClient, "chat_completion", return_value=answer()):
             with patch("swarmorg.run.archive_cohort", side_effect=OSError("disk full")):
                 await execute_matrix(rows=rows2, cfg=cfg2, api_key="mock", out_root=out2)
@@ -1052,7 +1057,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         post.assert_not_awaited()
 
     async def test_lost_archive_or_manifest_never_dispatches_even_with_fresh_rows_first(self):
-        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        rows = self.plan(tasks=["open-cap-set", "open-heilbronn-triangle"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             index = await execute_matrix(rows=rows[1:], cfg=self.cfg, api_key="mock", out_root=self.root)
         self.assertEqual(post.await_count, 16)
@@ -1077,7 +1082,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         post.assert_not_awaited()
 
     async def test_historical_subset_receipt_blocks_replay_after_both_files_disappear(self):
-        rows = self.plan(tasks=["open-collatz", "open-circle-packing"])
+        rows = self.plan(tasks=["open-cap-set", "open-heilbronn-triangle"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             first = await execute_matrix(rows=rows[:1], cfg=self.cfg, api_key="mock", out_root=self.root)
             await execute_matrix(rows=rows[1:], cfg=self.cfg, api_key="mock", out_root=self.root)
@@ -1091,7 +1096,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_crash_receipts_are_written_before_inference_and_before_sealing(self):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg["archiving"]["scratch_dir"] = str(scratch)
-        rows = self.plan(tasks=["open-collatz"])
+        rows = self.plan(tasks=["open-cap-set"])
         cid = rows[0]["cohort_id"]
         snapshots = {}
 
@@ -1130,7 +1135,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight(rows, self.cfg, self.root))
 
     async def test_reseal_requires_all_evidence_and_orphan_manifest_does_not_break_scoring(self):
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         self.cfg["archiving"]["remove_source"] = False
         args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
@@ -1159,7 +1164,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(json.loads(out.read_bytes())), 1)
 
     async def test_partial_resume_inventories_and_hashes_existing_seals_only_once(self):
-        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
+        rows = self.plan(tasks=["open-heilbronn-triangle"], repeats=2)
         self.sandbox.start.return_value = {"image_id": "sha256:fixture"}
         args = dict(cfg=self.cfg, api_key="mock", out_root=self.root)
         with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:fixture") as resolve, \
@@ -1180,7 +1185,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_seals_block_resume_and_both_analysis_paths(self):
         self.cfg["archiving"]["remove_source"] = False
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
             result = await execute_matrix(**args)
@@ -1196,7 +1201,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             run.evidence.archive_targets(self.root)
 
     async def test_sandbox_image_digest_change_blocks_resume(self):
-        rows = self.plan(tasks=["open-circle-packing"], repeats=2)
+        rows = self.plan(tasks=["open-heilbronn-triangle"], repeats=2)
         with patch("swarmorg.run.SwarmOrgSandbox.resolve_image", return_value="sha256:image-v1"):
             self.sandbox.start.return_value = {"image_id": "sha256:image-v1"}
             with patch.object(ChatClient, "chat_completion", return_value=answer()):
@@ -1211,7 +1216,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg["models"] = {name: {"model_id": name, "free_oss": True} for name in ("a", "b")}
         cfg["scheduler"].update(max_concurrent_agents=128, max_agents_per_model=128, cohort_concurrency=1)
         cfg["archiving"]["enabled"] = False
-        rows = build_suite_plan(cfg=cfg, models=select_models(cfg), tasks=["open-collatz"], populations=[128], repeats=1)
+        rows = build_suite_plan(cfg=cfg, models=select_models(cfg), tasks=["open-cap-set"], populations=[128], repeats=1)
         backoff_entered, b_ran = asyncio.Event(), asyncio.Event()
         attempts_a = 0
 
@@ -1242,7 +1247,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg2["models"] = {f"m{i}": {"model_id": f"m{i}", "free_oss": True} for i in range(6)}
         cfg2["scheduler"].update(max_concurrent_agents=96, max_agents_per_model=96, cohort_concurrency=2)
         cfg2["archiving"].update(enabled=True, concurrency=2)
-        rows2 = build_suite_plan(cfg=cfg2, models=select_models(cfg2), tasks=["open-collatz"], populations=[16], repeats=1)
+        rows2 = build_suite_plan(cfg=cfg2, models=select_models(cfg2), tasks=["open-cap-set"], populations=[16], repeats=1)
         release_seals = threading.Event()
         started_runs = []
 
@@ -1336,22 +1341,50 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         def reply(req):
             return answer(command="python search.py") if "Research01," in req["messages"][0]["content"] else answer()
 
+        vecs = ["00000000", "00000002", "00000020", "00000022"]
         self.sandbox.exec_command.side_effect = [
-            {"exit_code": 0, "candidate": json.dumps({
-                "disks": [[(i % 8 + 1)/10, (i // 8 + 1)/10, r] for i in range(40)]
-            })} for r in (.02, .03, .04, .05, .01)
+            {"exit_code": 0, "candidate": json.dumps({"vectors": vecs[:k]})}
+            for k in (1, 2, 3, 4, 1)
         ]
-        summary = await self.run_one(AsyncMock(side_effect=reply))
+        summary = await self.run_one(AsyncMock(side_effect=reply), task_id="open-cap-set")
         self.assertEqual(summary["finished"]["Research01"], "turn_limit")
         with (self.root / "test" / JOURNAL).open("rb") as f:
             p = score_progress(f)
-        self.assertEqual([c["value"] for c in p["best_so_far"]], [.8, 1.2, 1.6, 2])
+        self.assertEqual([c["value"] for c in p["best_so_far"]], [1, 2, 3, 4])
         self.assertEqual(p["best"]["turn"], 4)
         self.assertEqual(p["tokens"], 6 * 15)
         transcript = json.loads(gzip.decompress((self.root / "test/transcripts/Research01.json.gz").read_bytes()))
         for m in transcript:
             if m["role"] == "tool":
                 self.assertEqual(json.loads(m["content"]).keys(), {"exit_code", "turn"})
+
+    async def test_adaptive_idle_watchdog_allows_progress_and_stops_stalled_swarms(self):
+        self.cfg.update(cohort_seconds=5.0, cohort_idle_seconds=0.09, max_turns_per_agent=4)
+        self.sandbox.exec_command.return_value = {"exit_code": 0, "stdout": "ok"}
+
+        async def slow_progress(req):
+            await asyncio.sleep(0.04)
+            turn = sum(m["role"] == "assistant" for m in req["messages"])
+            return answer(command=f"echo {turn}") if turn < 3 else answer()
+
+        ok = await asyncio.wait_for(self.run_one(slow_progress, 2), timeout=3)
+        self.assertTrue(ok["complete"])
+        self.assertEqual(ok["reason"], "all_finished")
+
+        async def stalled(req):
+            if "Research01," in req["messages"][0]["content"]:
+                await asyncio.Event().wait()
+            return answer()
+
+        stalled_summary = await asyncio.wait_for(
+            run_cohort(task_id="open-cap-set", population=2, model_cfg=self.model, cfg=self.cfg,
+                       api_key="mock", out_dir=self.root / "idle_test", client=Mock(chat_completion=stalled)),
+            timeout=2,
+        )
+        self.assertEqual(stalled_summary["reason"], "idle_timeout")
+        self.assertFalse(stalled_summary["complete"])
+        self.assertEqual(stalled_summary["finished"], {"Research01": "cancelled", "Research02": "final_answer"})
+        self.assertEqual(len(list((self.root / "idle_test/transcripts").glob("*.json.gz"))), 2)
 
     async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
         self.cfg["cohort_seconds"] = 0.06
@@ -1412,7 +1445,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auth_rejection_stops_queue(self):
         self.cfg["scheduler"]["cohort_concurrency"] = 1
-        rows = self.plan(tasks=["open-collatz", "open-erdos-straus"])
+        rows = self.plan(tasks=["open-cap-set", "open-extremal-girth5"])
         with patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(403)) as send:
             result = await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
         send.assert_awaited_once()
@@ -1420,7 +1453,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.start.assert_called_once()
 
     async def test_completed_retry_skips_and_partial_attempts_survive(self):
-        rows = self.plan(tasks=["open-circle-packing"])
+        rows = self.plan(tasks=["open-heilbronn-triangle"])
         dest = self.root / "mock/n16"
         first = dest / rows[0]["cohort_id"]
         first.mkdir(parents=True)
@@ -1439,14 +1472,14 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_default_reasoning_and_repeats_reuse_first_attempt(self):
         self.assertEqual(self.cfg["thinking_level"], "none")
-        one = self.plan(tasks=["open-circle-packing"], repeats=1)
-        three = self.plan(tasks=["open-circle-packing"], repeats=3)
+        one = self.plan(tasks=["open-heilbronn-triangle"], repeats=1)
+        three = self.plan(tasks=["open-heilbronn-triangle"], repeats=3)
         self.assertEqual([r["repeat"] for r in three], [1, 2, 3])
         self.assertEqual(three[0]["cohort_id"], one[0]["cohort_id"])
         self.assertEqual(three[1]["cohort_id"], f"{one[0]['cohort_id']}-r2")
         self.assertEqual(three[2]["cohort_id"], f"{one[0]['cohort_id']}-r3")
         with self.assertRaises(ValueError):
-            self.plan(tasks=["open-circle-packing"], repeats=0)
+            self.plan(tasks=["open-heilbronn-triangle"], repeats=0)
 
         seen_reqs = []
 
@@ -1457,7 +1490,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ChatClient, "chat_completion", side_effect=record_chat):
             first = await execute_matrix(rows=one, cfg=self.cfg, api_key="mock", out_root=self.root)
             self.assertEqual([r["status"] for r in first["runs"]], ["archived"])
-            two = self.plan(tasks=["open-circle-packing"], repeats=2)
+            two = self.plan(tasks=["open-heilbronn-triangle"], repeats=2)
             second = await execute_matrix(rows=two, cfg=self.cfg, api_key="mock", out_root=self.root)
             self.assertEqual([r["status"] for r in second["runs"]], ["skipped_archived", "archived"])
         self.assertEqual(len(seen_reqs), 32)
@@ -1482,7 +1515,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(httpx.AsyncClient, "send", side_effect=send), \
              patch.object(RunBudget, "_wait", new_callable=AsyncMock):
             for attempt in ("one", "two"):
-                result = await run_cohort(task_id="open-circle-packing", population=2, model_cfg=self.model,
+                result = await run_cohort(task_id="open-heilbronn-triangle", population=2, model_cfg=self.model,
                                           cfg=self.cfg, api_key="fixture", out_dir=self.root / attempt)
                 self.assertTrue(result["complete"])
                 usage = result["usage"]["Research01"]

@@ -5,7 +5,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \
-        numpy scipy sympy networkx mpmath matplotlib pulp z3-solver python-sat
+        numpy scipy sympy networkx mpmath matplotlib pulp z3-solver python-sat \
+        pandas graphviz colorama
+
+COPY .benchmarks/public /opt/swarmorg/benchmarks
+RUN chmod -R a-w /opt/swarmorg/benchmarks
 
 ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \

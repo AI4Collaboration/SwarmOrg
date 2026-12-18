@@ -1,4 +1,4 @@
-"""Evidence replay and adjudication fixtures, not claims about mathematical results."""
+"""Evidence replay, exact math scoring, and unbiased dev-to-private evaluation fixtures."""
 import gzip
 import io
 import json
@@ -12,10 +12,20 @@ from unittest.mock import patch
 from swarmorg.analyze import analyze_cohort, main
 from swarmorg.evidence import validate_report, write_json
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, ReviewPackets, at_tokens, score_progress
+from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog, at_tokens, score_progress
 from swarmorg.run import archive_cohort
 from swarmorg.tasks import TASKS, build_cohort_inputs
-from tests.test_objectives import constructions
+from tests.test_objectives import code_samples, constructions
+
+
+class FakeEvaluator:
+    def __init__(self, scores: dict[tuple[str, str], dict]):
+        self.scores = scores
+        self.calls: list[tuple[str, str]] = []
+
+    def evaluate(self, task: str, split: str, code: str, *, digest: str | None = None) -> dict:
+        self.calls.append((split, code))
+        return dict(self.scores[(split, code)])
 
 
 class ProgressTests(unittest.TestCase):
@@ -31,7 +41,8 @@ class ProgressTests(unittest.TestCase):
             log = ProgressLog(f, task, time.monotonic())
             for turn, obj in enumerate(results, 1):
                 log.response("A", turn, 10)
-                log.observe("A", turn, {"candidate": json.dumps(obj)})
+                text = obj if isinstance(obj, str) else json.dumps(obj)
+                log.observe("A", turn, {"candidate": text})
             log.response("B", 1, 15)
         usage = {"A": {"responses": len(results), "tokens": 10 * len(results)}, "B": {"responses": 1, "tokens": 15}}
         (src / "registration.json").write_text(json.dumps(reg))
@@ -45,10 +56,10 @@ class ProgressTests(unittest.TestCase):
         dest = self.root / "sealed"
         return dest / archive_cohort(src, dest)["archive"]
 
-    def test_matrix_report_does_not_mask_archives_or_block_proof_export(self):
-        proof = self.seal(self.cohort("open-collatz", [{"bound": .5, "proof": "fixture"}]))
-        self.seal(self.cohort("open-circle-packing", [constructions()["open-circle-packing"]]))
-        root = proof.parent
+    def test_matrix_report_and_cli_scoring(self):
+        self.seal(self.cohort("open-heilbronn-triangle", [constructions()["open-heilbronn-triangle"]]))
+        cap = self.seal(self.cohort("open-cap-set", [constructions()["open-cap-set"]]))
+        root = cap.parent
 
         def score(output, *extra):
             args = ["swarmorg-analyze", str(root), "--score", "--json-out", str(output), *map(str, extra)]
@@ -62,74 +73,27 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(len(json.loads(original)), 2)
         self.assertEqual(score(alt_report), original)
         self.assertEqual(score(report), original)
-        self.assertEqual(score(report), original)
-        packets = self.root / "proofs"
-        self.assertEqual(score(report, "--export-reviews", packets), original)
-        packet, = packets.iterdir()
-        review = json.loads(packet.read_bytes())
-        review.update(decision="accepted", reviewer="ref", reason="test only")
-        packet.write_text(json.dumps(review))
-        rows = json.loads(score(report, "--reviews", packets))
-        self.assertEqual(next(r for r in rows if r["task"] == "open-collatz")["progress"]["best"]["value"], .5)
+        rows = json.loads(report.read_bytes())
+        self.assertEqual(next(r for r in rows if r["task"] == "open-cap-set")["progress"]["best"]["value"], 4.0)
         self.assertEqual(alt_report.read_bytes(), original)
 
     def test_raw_attempt_summary_remains_evidence(self):
-        src = self.cohort("open-collatz", [])
+        src = self.cohort("open-cap-set", [])
         summary = src / "summary.json"
         original = summary.read_bytes()
         report = self.root / "report.json"
         args = ["swarmorg-analyze", str(src), "--score"]
         with patch("sys.argv", [*args, "--json-out", str(report)]), patch("sys.stdout", new_callable=io.StringIO):
             main()
-        self.assertEqual(json.loads(report.read_bytes())[0]["task"], "open-collatz")
-        packets = self.root / "packets"
-        for flag, path in (("--export-reviews", packets), ("--json-out", summary)):
-            with self.subTest(flag=flag), patch("sys.argv", [*args, flag, str(path)]), \
-                    patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
-                main()
-        self.assertFalse(packets.exists())
+        self.assertEqual(json.loads(report.read_bytes())[0]["task"], "open-cap-set")
+        with patch("sys.argv", [*args, "--json-out", str(summary)]), \
+                patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            main()
         self.assertEqual(summary.read_bytes(), original)
 
-    def test_review_aliases_are_packet_local_and_require_proof_format(self):
-        proof = "Research114 used R128 = 128. Research02 cited research114."
-        archive = self.seal(self.cohort("open-collatz", [{"bound": 0.25, "proof": proof}]))
-        original = archive.read_bytes()
-        reviews = self.root / "reviews"
-        analyze_cohort(archive, include_scores=True, reviews=ReviewPackets(reviews, export=True))
-        path, = reviews.iterdir()
-        packet = json.loads(path.read_bytes())
-        self.assertEqual(packet["proof"], "[contributor 1] used R128 = 128. [contributor 2] cited [contributor 1].")
-        packet.update(decision="accepted", reviewer="fixture", reason="fixture")
-
-        def replay(data):
-            path.write_text(json.dumps(data))
-            return analyze_cohort(archive, include_scores=True, reviews=ReviewPackets(reviews))["progress"]
-
-        self.assertEqual(replay(packet)["best"]["value"], 0.25)
-        for change in ({"proof": proof}, {"proof_format": "unknown"}, {"proof": "different"}):
-            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
-                replay({**packet, **change})
-        del packet["proof_format"]
-        for variant in (packet, {**packet, "proof": proof}):
-            with self.assertRaisesRegex(ValueError, "evidence mismatch"):
-                replay(variant)
-        self.assertEqual(archive.read_bytes(), original)
-
-    def test_cli_never_publishes_partial_proof_packets_on_late_archive_failure(self):
-        first = self.seal(self.cohort("open-collatz", [{"bound": 0.25, "proof": "fixture"}]))
-        last = self.seal(self.cohort("open-erdos-straus", [{"bound": 0.5, "proof": "fixture"}]))
-        with last.open("ab") as f:
-            f.write(b"corrupt")
-        directory = self.root / "reviews"
-        argv = ["swarmorg-analyze", str(first.parent), "--score", "--export-reviews", str(directory)]
-        with patch("sys.argv", argv), patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
-            main()
-        self.assertFalse(directory.exists())
-        self.assertFalse(list(self.root.glob(".reviews-*")))
-
     def test_reports_cannot_replace_ledger_seals_or_nested_attempts(self):
-        archive = self.seal(self.cohort("open-collatz", []))
-        raw = self.cohort("open-circle-packing", [])
+        archive = self.seal(self.cohort("open-cap-set", []))
+        raw = self.cohort("open-heilbronn-triangle", [])
         receipt = self.root / "invocations" / "saved.json"
         receipt.parent.mkdir()
         receipt.write_text("{}")
@@ -137,7 +101,7 @@ class ProgressTests(unittest.TestCase):
         index.write_text("{}")
         alias = self.root / "alias.json"
         alias.symlink_to(index)
-        seal = archive.with_name("open-collatz.archive.json")
+        seal = archive.with_name("open-cap-set.archive.json")
         for target in (archive, seal, receipt, index, alias, raw / "registration.json", raw / "summary.json", raw / JOURNAL):
             original = target.read_bytes()
             argv = ["swarmorg-analyze", str(archive.parent), "--json-out", str(target)]
@@ -161,7 +125,7 @@ class ProgressTests(unittest.TestCase):
 
     def test_same_cell_or_mixed_conditions_cannot_hide_behind_different_filenames(self):
         row = {"protocol": PROTOCOL, "matrix_sha256": "abc", "sandbox_image_id": "img",
-               "complete": True, "model": "m", "task": "open-collatz", "N": 128, "repeat": 1}
+               "complete": True, "model": "m", "task": "open-cap-set", "N": 128, "repeat": 1}
         validate_report([row, {**row, "repeat": 2}])
         with self.assertRaisesRegex(ValueError, "Duplicate completed cell"):
             validate_report([row, {**row, "archive_sha256": "other"}])
@@ -169,45 +133,64 @@ class ProgressTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Mixed experiment"):
                 validate_report([row, {**row, "repeat": 2, **change}])
 
-    def test_same_problem_for_all_sizes_and_all_ten_have_an_evidence_path(self):
-        fixtures = constructions()
+    def test_all_twelve_tasks_have_an_evidence_path(self):
+        math_fixtures = constructions()
+        code_fixtures = code_samples()
         for task in TASKS:
             with self.subTest(task=task):
                 spec = OBJECTIVES[task]
                 for n in (16, 64, 128):
                     inputs = build_cohort_inputs(task, n)
                     self.assertEqual(inputs["objective"], spec.metadata())
+                    self.assertEqual(inputs["candidate_path"], spec.candidate_path)
                     self.assertEqual({x["/workspace/task.md"] for x in inputs["startup"].values()}, {spec.task})
-                item = fixtures.get(task, {"bound": 1, "proof": "review fixture"})
+                item = math_fixtures[task] if task in math_fixtures else code_fixtures[task]
                 arc = self.seal(self.cohort(task, [item]))
-                packets = self.root / "reviews" / task
-                p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets, export=True))["progress"]
-                self.assertEqual(p["tokens"], 25)
-                if task in fixtures:
+                if task in math_fixtures:
+                    p = analyze_cohort(arc, include_scores=True)["progress"]
                     self.assertEqual(p["counts"], {"computed": 1})
-                    self.assertFalse(list(packets.iterdir()))
+                    self.assertEqual(p["best"]["actor"], "A")
                 else:
-                    self.assertIsNone(p["best"])
-                    self.assertEqual(p["counts"], {"pending": 1})
-                    self.assertNotIn("value", p["candidates"][0])
-                    packet, = packets.iterdir()
-                    review = json.loads(packet.read_bytes())
-                    for field in ("actor", "model", "population", "repeat"):
-                        self.assertNotIn(field, review)
-                    review.update(decision="accepted", reviewer="fixture", reason="test only")
-                    packet.write_text(json.dumps(review))
-                    p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))["progress"]
-                    self.assertEqual(p["counts"], {"accepted": 1})
-                self.assertEqual(len(p["best_so_far"]), 1)
-                self.assertEqual(p["best"]["tokens"], 10)
-                self.assertEqual(p["best"]["actor"], "A")
+                    # Without evaluator, valid code candidates stay pending_eval cleanly.
+                    p_pending = analyze_cohort(arc, include_scores=True)["progress"]
+                    self.assertEqual(p_pending["counts"], {"pending_eval": 1})
+                    self.assertIsNone(p_pending["best"])
+                    self.assertEqual(at_tokens(p_pending, 20)["status"], "pending_eval")
+                    # With evaluator, dev selection picks candidate and private gives held-out score.
+                    ev = FakeEvaluator({
+                        ("dev", item): {"valid": True, "score": 42.5, "details": {"n": 20}},
+                        ("private", item): {"valid": True, "score": 2150.0, "details": {"elo": 2150}},
+                    })
+                    p_scored = analyze_cohort(arc, include_scores=True, evaluator=ev)["progress"]
+                    self.assertEqual(p_scored["counts"], {"evaluated": 1})
+                    self.assertEqual(p_scored["best"]["dev_score"], 42.5)
+                    self.assertEqual(p_scored["best"]["value"], 2150.0)
+                    self.assertEqual(at_tokens(p_scored, 10)["best"]["value"], 2150.0)
+
+    def test_docker_eval_selects_by_dev_only_and_evaluates_private_on_dev_records(self):
+        c1 = "#include <iostream>\nint main(){return 0;}\n"
+        c2 = "#include <iostream>\nint main(){int x=1;return x-1;}\n"
+        c3 = "#include <iostream>\nint main(){int x=2;return x-2;}\n"
+        ev = FakeEvaluator({
+            ("dev", c1): {"valid": True, "score": 100.0},
+            ("private", c1): {"valid": True, "score": 1800.0},
+            ("dev", c2): {"valid": True, "score": 90.0},     # worse on dev -> private must NOT be called
+            ("dev", c3): {"valid": True, "score": 120.0},    # new dev record -> private evaluated
+            ("private", c3): {"valid": True, "score": 1750.0},  # even if private dips, dev chose c3
+        })
+        arc = self.seal(self.cohort("ale-ahc002", [c1, c2, c3]))
+        p = analyze_cohort(arc, include_scores=True, evaluator=ev)["progress"]
+        self.assertEqual(ev.calls, [("dev", c1), ("private", c1), ("dev", c2), ("dev", c3), ("private", c3)])
+        self.assertEqual([(e["dev_score"], e["value"]) for e in p["best_so_far"]], [(100.0, 1800.0), (120.0, 1750.0)])
+        self.assertEqual(at_tokens(p, 20)["best"]["value"], 1800.0)
+        self.assertEqual(at_tokens(p, 35)["best"]["value"], 1750.0)
 
     def test_interleaved_collective_curve_includes_spend_by_non_submitters(self):
         s = io.BytesIO()
         with patch("swarmorg.progress.time.monotonic", side_effect=range(100, 120)):
             log = ProgressLog(s, "open-erdos-autocorrelation", 100)
-            first = {"candidate": json.dumps({"weights": [1]*100 + [0]*100})}
-            better = {"candidate": json.dumps({"weights": [1]*200})}
+            first = {"candidate": json.dumps({"weights": [1] * 100 + [0] * 100})}
+            better = {"candidate": json.dumps({"weights": [1] * 200})}
             log.response("A", 1, 50)
             log.response("B", 1, 100)
             log.observe("A", 1, first)
@@ -217,7 +200,7 @@ class ProgressTests(unittest.TestCase):
             log.response("B", 2, 30)
             log.observe("B", 2, {"candidate": "not json"})
             log.response("A", 3, 10)
-            log.observe("A", 3, {"candidate": json.dumps({"weights": [1]*160+[0]*40})})
+            log.observe("A", 3, {"candidate": json.dumps({"weights": [1] * 160 + [0] * 40})})
         s.seek(0)
         p = score_progress(s)
         self.assertEqual(p["counts"], {"computed": 3, "duplicate": 1, "invalid": 1})
@@ -231,11 +214,11 @@ class ProgressTests(unittest.TestCase):
 
     def test_missing_usage_never_imputed_as_free_progress(self):
         s = io.BytesIO()
-        log = ProgressLog(s, "open-circle-packing", time.monotonic())
+        log = ProgressLog(s, "open-heilbronn-triangle", time.monotonic())
         log.response("A", 1, 0)
         log.observe("A", 1, {"candidate_error": "Oversized candidate"})
         log.response("B", 1, 22)
-        log.observe("B", 1, {"candidate": json.dumps(constructions()["open-circle-packing"])})
+        log.observe("B", 1, {"candidate": json.dumps(constructions()["open-heilbronn-triangle"])})
         s.seek(0)
         p = score_progress(s)
         self.assertEqual(p["counts"], {"invalid": 1, "computed": 1})
@@ -258,66 +241,13 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(at_tokens(p, 110)["best"]["value"], 2.0)
         self.assertEqual(at_tokens(p, 120)["status"], "scored")
         self.assertEqual(at_tokens(p, 121)["status"], "unknown_usage")
-        # If a candidate arrives after the gap, budget == known_tokens is also unknown_usage.
         log.observe("B", 2, {"candidate": json.dumps({"weights": [1] * 100 + [0] * 100})})
         p2 = score_progress(io.BytesIO(s.getvalue()))
         self.assertEqual(at_tokens(p2, 119)["status"], "scored")
         self.assertEqual(at_tokens(p2, 120)["status"], "unknown_usage")
 
-    def test_pending_review_checkpoint_never_exposes_provisional_best(self):
-        task = "open-splay-optimality"
-        src = self.cohort(task, [{"bound": 9, "proof": "first"}, {"bound": 4, "proof": "second"}])
-        arc = self.seal(src)
-        packets = self.root / "partial_reviews"
-        analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets, export=True))
-        for path in sorted(packets.iterdir()):
-            pkt = json.loads(path.read_bytes())
-            if pkt["bound"] == "9":
-                path.write_text(json.dumps({**pkt, "decision": "accepted", "reviewer": "ref", "reason": "ok"}))
-        p = analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))["progress"]
-        cp10 = at_tokens(p, 10)
-        self.assertEqual(cp10["status"], "scored")
-        self.assertEqual(cp10["best"]["value"], 9.0)
-        cp25 = at_tokens(p, 25)
-        self.assertEqual(cp25["status"], "pending_review")
-        self.assertIsNone(cp25["best"])
-        self.assertEqual(cp25["accepted_best"]["value"], 9.0)
-
-    def test_review_binds_proof_task_value_and_archive_and_replays_in_submission_order(self):
-        task = "open-splay-optimality"
-        src = self.cohort(task, [{"bound": x, "proof": "fixture"} for x in (9, 4, 7, 2)])
-        packets = self.root / "packets"
-        with self.assertRaisesRegex(ValueError, "sealed"):
-            analyze_cohort(src, include_scores=True, reviews=ReviewPackets(self.root))
-        arc = self.seal(src)
-
-        def cli(*extra):
-            args = ["swarmorg-analyze", str(arc), "--score", "--at-tokens", "25", *map(str, extra)]
-            with patch("sys.argv", args), patch("sys.stdout", new_callable=io.StringIO):
-                main()
-
-        cli("--export-reviews", packets)
-        with self.assertRaises(FileExistsError):
-            ReviewPackets(packets, export=True)
-        for path in sorted(packets.iterdir(), reverse=True):
-            original = json.loads(path.read_bytes())
-            verdict = "rejected" if original["bound"] == "2" else "accepted"
-            path.write_text(json.dumps({**original, "decision": verdict, "reviewer": "ref", "reason": "test"}))
-        report = self.root / "summary.json"
-        cli("--reviews", packets, "--json-out", report)
-        progress = json.loads(report.read_bytes())[0]["progress"]
-        self.assertEqual([c["value"] for c in progress["best_so_far"]], [9, 4])
-        self.assertEqual(progress["at_tokens"]["best"]["value"], 4)
-        self.assertEqual(progress["counts"], {"accepted": 3, "rejected": 1})
-        self.assertIsNone(analyze_cohort(arc, include_scores=True)["progress"]["best"])
-        good = json.loads(path.read_bytes())
-        for field in ("task", "statement", "bound", "proof", "candidate_sha256", "archive_sha256", "reviewer", "reason"):
-            path.write_text(json.dumps({**good, field: ""}))
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                analyze_cohort(arc, include_scores=True, reviews=ReviewPackets(packets))
-
     def test_analyzer_corrects_all_limited_flag_without_mutating_evidence(self):
-        src = self.cohort("open-collatz", [])
+        src = self.cohort("open-cap-set", [])
         path = src / "summary.json"
         summary = json.loads(path.read_bytes())
         summary.update(reason="all_finished", finished={"A": "context_limit", "B": "length"})
@@ -330,7 +260,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(archive.read_bytes(), original)
 
     def test_shared_project_never_substitutes_for_registered_candidates(self):
-        task = "open-circle-packing"
+        task = "open-heilbronn-triangle"
         src = self.cohort(task, [])
         data = json.dumps(constructions()[task]).encode()
         with tarfile.open(src / "project.tar.gz", "w:gz") as project:
@@ -344,7 +274,6 @@ class ProgressTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "progress evidence"):
             analyze_cohort(src, include_scores=True)
 
-        # An archive with a different protocol remains inspectable but cannot be scored here.
         reg = src / "registration.json"
         reg.write_text(json.dumps({"schema": "other", "task": task, "population": 2, "model_alias": "fixture"}))
         archive = self.seal(src)

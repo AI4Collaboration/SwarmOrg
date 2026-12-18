@@ -39,8 +39,9 @@ class HandoffTests(unittest.TestCase):
         for preview, live in zip(pilot_commands[::2], pilot_commands[1::2], strict=True):
             self.assertEqual(live, preview + " --execute --allow-paid")
         self.assertIn("lineup confirmation", pilot.split(pilot_commands[1])[0])
+        self.assertIn("python3.12 scripts/prepare-benchmarks", pilot)
         pilot_root = "../swarmorg-pilot-n64-n128-t50"
-        self.assertIn(f"swarmorg.analyze {pilot_root} --audit-turns --score", pilot)
+        self.assertIn(f"swarmorg.analyze {pilot_root} --audit-turns --score --benchmarks ../swarmorg-benchmarks-private", pilot)
         self.assertIn(f"--json-out {pilot_root}/turn-audit.json", pilot)
         commands = pilot_commands[::2] + command_pattern.findall(formal)
         suite = config["focused"]
@@ -48,7 +49,7 @@ class HandoffTests(unittest.TestCase):
         total = cells * len(roster) * config["repeats"]
         extension = len(suite["stress_tasks"]) * len(roster) * config["repeats"]
         sizes = [64, 128]
-        pilot_tasks = ["open-circle-packing", "open-collatz"]
+        pilot_tasks = ["open-heilbronn-triangle", "adrs-cant-be-late", "ale-ahc002"]
         self.assertEqual(config["pilot"], {"populations": sizes, "tasks": pilot_tasks})
         checks = len(roster) * len(sizes)
         pairs = len(roster) * len(pilot_tasks) * config["repeats"]
@@ -64,7 +65,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual({int(n) for n in re.findall(r"N=(\d+)", pilot)}, set(sizes))
         self.assertIn("N=64 and N=128", top)
         self.assertIn(f"up to {config['max_turns_per_agent']} turns", top)
-        self.assertIn(f"{config['cohort_seconds']:,} seconds per swarm", top)
+        self.assertIn(f"{config['cohort_idle_seconds']}-second idle watchdog", top)
+        self.assertIn(f"{config['cohort_seconds']:,}-second hard ceiling", top)
         self.assertIn(f"{config['max_identical_tool_turns']} consecutive identical tool turns", top)
         self.assertIn("Do not run `--formal`", top)
         self.assertIn(f"Run {checks} checks", top)
@@ -119,7 +121,8 @@ class HandoffTests(unittest.TestCase):
                 self.assertTrue(plan["requires_allow_paid"])
                 self.assertEqual(plan["max_identical_tool_turns"], 10)
                 self.assertEqual(plan["clock"], "swarmorg-monotonic-v1")
-                self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"]), (50, 3600))
+                self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
+                                 (50, 7200, 600))
                 if is_pilot:
                     self.assertEqual(plan["pilot_stage"], "check" if count == checks else "complete")
                     tasks = pilot_tasks[:1] if count == checks else pilot_tasks

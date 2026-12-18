@@ -49,7 +49,7 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
                     "choices": [{"message": message, "finish_reason": "tool_calls" if "tool_calls" in message else "stop"}]}
 
         async with asyncio.timeout(15):
-            summary = await run_cohort(task_id="open-circle-packing", population=2, cfg=cfg, api_key="fixture",
+            summary = await run_cohort(task_id="open-heilbronn-triangle", population=2, cfg=cfg, api_key="fixture",
                                        model_cfg=select_models(cfg)[0], out_dir=out, client=Mock(chat_completion=respond))
         self.assertTrue(summary["complete"], summary.get("errors"))
         path = out / TIMELINE
@@ -101,7 +101,7 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
                     "choices": [{"message": message, "finish_reason": reason}]}
 
         async with asyncio.timeout(30):
-            summary = await run_cohort(task_id="open-circle-packing", population=8, cfg=cfg, api_key="fixture",
+            summary = await run_cohort(task_id="open-heilbronn-triangle", population=8, cfg=cfg, api_key="fixture",
                                        model_cfg=select_models(cfg)[0], out_dir=out, client=Mock(chat_completion=respond))
         self.assertTrue(summary["complete"], summary.get("errors"))
         self.assertIsNone(summary["final"].get("project_open_error"))

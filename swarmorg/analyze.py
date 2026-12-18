@@ -1,21 +1,21 @@
-"""Analyze communications and replay candidate evidence without executing participant code."""
+"""Analyze communications and replay candidate evidence offline."""
 import argparse
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import nullcontext
 import gzip
 import json
 from pathlib import Path
 import re
 import tarfile
-import tempfile
 from typing import Any
 
+from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.evidence import (
     archive_targets as _archive_targets, report_path, validate_report, verified_archive_digest, write_json,
 )
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.progress import JOURNAL, PROTOCOL, ReviewPackets, at_tokens, checked_outcome, score_progress
+from swarmorg.progress import JOURNAL, PROTOCOL, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
 from swarmorg.timeline import TIMELINE, audit_timeline
 from swarmorg.turns import TurnAudit, turn_budget
@@ -38,19 +38,19 @@ def freeman_centralization(degs: list[int], n: int) -> float:
 
 
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
-                   reviews: ReviewPackets | None = None) -> dict[str, Any]:
+                   evaluator: Any = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
     timeline = None
     audit = TurnAudit() if audit_turns else None
-    if reviews is not None and (path.is_dir() or not include_scores):
-        raise ValueError("Proof reviews require --score and sealed archives")
+    if evaluator is not None and not include_scores:
+        raise ValueError("Benchmark evaluation requires --score")
     if path.is_dir():
         reg, summ = json.loads((path / "registration.json").read_text()), json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()))
         if (path / "comms.json.gz").is_file(): comms = json.loads(gzip.decompress((path / "comms.json.gz").read_bytes()))
         if include_scores and (path / JOURNAL).is_file():
             with (path / JOURNAL).open("rb") as log:
-                progress = score_progress(log)
+                progress = score_progress(log, evaluator=evaluator)
         if audit and summ.get("complete"):
             if (path / TIMELINE).is_file():
                 with (path / TIMELINE).open("rb") as stream:
@@ -58,7 +58,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
             for transcript in (path / "transcripts").glob("*.json.gz"):
                 audit.add(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
-        digest = verified_archive_digest(path, require_complete=reviews is not None)
+        digest = verified_archive_digest(path)
         with tarfile.open(path, "r|gz") as tf:
             for m in tf:
                 n = m.name.lstrip("./")
@@ -67,7 +67,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 elif n == "final_state.json.gz": final = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif include_scores and n == JOURNAL:
-                    progress = score_progress(tf.extractfile(m), reviews=reviews, archive=digest)
+                    progress = score_progress(tf.extractfile(m), evaluator=evaluator)
                 elif audit and n == TIMELINE and (not summ or summ.get("complete")):
                     timeline = audit_timeline(tf.extractfile(m))
                 elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
@@ -193,58 +193,34 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     }
 
 
-@contextmanager
-def _review_packets(directory: Path | None, *, export: bool):
-    """Do not publish a partial review set if a later seal or the collection fails validation."""
-    if directory is None:
-        yield None
-    elif not export:
-        yield ReviewPackets(directory)
-    else:
-        if directory.exists():
-            raise FileExistsError(f"Review directory already exists: {directory}")
-        directory.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".reviews-") as temp:
-            staged = Path(temp) / "packets"
-            yield ReviewPackets(staged, export=True)
-            if directory.exists():
-                raise FileExistsError(f"Review directory already exists: {directory}")
-            staged.rename(directory)
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="Analyze SwarmOrg archives and replay research progress offline.")
     ap.add_argument("root", type=Path)
     ap.add_argument("--json-out", type=Path, default=None)
-    ap.add_argument("--score", action="store_true", help="Compute constructions and apply independent proof reviews")
+    ap.add_argument("--score", action="store_true", help="Compute exact math scores and evaluate ADRS/ALE code")
+    ap.add_argument("--benchmarks", type=Path, default=None,
+                    help="Path to private held-out benchmarks (e.g. ../swarmorg-benchmarks-private) for ADRS/ALE scoring")
     ap.add_argument("--at-tokens", type=int, help="Also compare at a common reported response-token budget")
     ap.add_argument("--audit-turns", action="store_true",
                     help="Check v5 transcripts for peer reads and opportunities to respond before the turn cap")
-    review = ap.add_mutually_exclusive_group()
-    review.add_argument("--export-reviews", type=Path, help="Write proof packets to a new operator directory")
-    review.add_argument("--reviews", type=Path, help="Apply decisions from a trusted operator directory")
     args = ap.parse_args()
-    if not args.score and (args.reviews or args.export_reviews or args.at_tokens is not None):
-        ap.error("Review and checkpoint options require --score")
+    if not args.score and (args.benchmarks is not None or args.at_tokens is not None):
+        ap.error("--benchmarks and --at-tokens require --score")
     if args.at_tokens is not None and args.at_tokens <= 0:
         ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
-    # Only an individual attempt has its own registration.
     raw_attempt = root.is_dir() and (root / "registration.json").is_file()
     try:
         output = report_path(args.json_out) if args.json_out else None
-        directory = args.export_reviews or args.reviews
-        if directory:
-            if raw_attempt:
-                ap.error("Proof reviews require sealed archives")
-            directory = directory.expanduser().resolve()
-        if output and (output == root or (directory and output.is_relative_to(directory))):
-            ap.error("Choose a report path separate from the source and review packets")
+        bench_dir = args.benchmarks.expanduser().resolve() if args.benchmarks else None
+        if output and (output == root or (bench_dir and output.is_relative_to(bench_dir))):
+            ap.error("Choose a report path separate from the source and benchmark data")
         targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
-        with _review_packets(directory, export=bool(args.export_reviews)) as packets:
-            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns, reviews=packets)
+        ctx = BenchmarkEvaluator(bench_dir) if bench_dir else nullcontext()
+        with ctx as evaluator:
+            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns, evaluator=evaluator)
                     for path in targets]
             validate_report(rows)
         if args.at_tokens is not None:
@@ -252,7 +228,7 @@ def main() -> None:
                 row["progress"]["at_tokens"] = at_tokens(row["progress"], args.at_tokens)
         if output:
             write_json(output, rows)
-    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+    except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError) as exc:
         ap.error(str(exc))
     extra = " Complete | Best | Pending |" if args.score else ""
     if args.at_tokens is not None:
@@ -265,11 +241,13 @@ def main() -> None:
         values = ""
         if args.score:
             p = r["progress"]
-            value = p["best"]["value"] if p["best"] else "—"
-            values = f" {r['complete']} | {value} | {p['counts'].get('pending', 0)} |"
+            best_val = p["best"]["value"] if p["best"] else None
+            value = best_val if best_val is not None else "—"
+            values = f" {r['complete']} | {value} | {p['counts'].get('pending_eval', 0)} |"
             if args.at_tokens is not None:
                 cp = p["at_tokens"]
-                values += f" {cp['best']['value'] if cp['status'] == 'scored' else cp['status']} |"
+                cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
+                values += f" {cp_val if cp_val is not None else cp['status']} |"
         if args.audit_turns:
             b = r["turn_budget"]
             c = b["communication"] or {}

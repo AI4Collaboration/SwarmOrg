@@ -1,3 +1,5 @@
-# The science image only installs its toolchain. No checkout, venv, or data is copied.
+# The science image copies only the Dockerfile and read-only public dev benchmarks.
 **
 !Dockerfile
+!.benchmarks/public
+!.benchmarks/public/**

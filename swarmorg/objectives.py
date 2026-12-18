@@ -1,4 +1,4 @@
-"""One fixed mathematical objective per task, shared by the prompt and the scorer."""
+"""Twelve measurable, unbounded-optimization tasks balanced across three domains (4 + 4 + 4)."""
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Literal
@@ -15,141 +15,235 @@ class Objective:
     metric: str
     direction: Literal["maximize", "minimize"]
     statement: str
-    field: Literal["proof", "disks", "points", "weights", "heights"] = "proof"
+    field: Literal["points", "weights", "vectors", "edges", "code"]
     size: int | None = None
+    candidate_path: str = CANDIDATE_PATH
+    benchmark_dir: str | None = None
 
     @property
     def verification(self) -> str:
-        return "independent_review" if self.field == "proof" else "construction"
+        return "docker_eval" if self.field == "code" else "exact_math"
 
     @property
     def task(self) -> str:
-        text = self.statement.strip().replace("{size}", str(self.size))
-        if self.field == "proof":
-            evidence = (
-                'Use exactly two fields: "bound" (the numeric bound) and "proof" (a string\n'
-                "with the complete argument for that bound). Include all assumptions, constants,\n"
-                "justifications and any rigorous error bounds. Round claims conservatively.\n"
-                "A bare citation, a finite sample or a simulation is not a proof."
+        text = self.statement.strip()
+        if self.size is not None:
+            text = text.replace("{size}", str(self.size))
+        if self.field == "code":
+            dev_note = (
+                f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
+                if self.benchmark_dir else ""
             )
+            return f"""{self.title}
+
+{text}
+
+Write your complete self-contained solution to {self.candidate_path} (<= {MAX_CANDIDATE_BYTES} bytes).
+{dev_note}Changes to {self.candidate_path} are snapshotted when a bash command returns.
+Leave one complete working version there per command; later commands can replace it.
+Final scoring runs offline on unseen held-out test cases. Working notes can go in project storage.
+"""
+        if self.field in ("points", "weights"):
+            precision = "Use finite JSON numbers (up to 50 significant digits, decimal exponent -80 to 80).\n"
         else:
-            evidence = (
-                f'Use a single field "{self.field}" containing the array described above.\n'
-                "The objective is computed from these data, not a reported score."
-            )
+            precision = "Use exact JSON integers (or ternary digit strings where specified).\n"
         return f"""{self.title}
 
 {text}
 
-Record each result as one UTF-8 JSON object in {CANDIDATE_PATH}.
-{evidence}
-Use finite JSON numbers (up to 50 significant digits, decimal exponent -80 to 80).
-Each file must fit in {MAX_CANDIDATE_BYTES} bytes. Changes are collected when a
+Record each result as one UTF-8 JSON object in {self.candidate_path}.
+Use a single field "{self.field}" containing the array described above.
+The objective is computed exactly from these data, not a reported score.
+{precision}Each file must fit in {MAX_CANDIDATE_BYTES} bytes. Changes are collected when a
 bash command returns. Leave one complete version there per command; later commands
 can replace it. Only this file is scored. Working notes can go in project storage.
 """
 
     def metadata(self) -> dict:
         return {
-            "metric": self.metric, "direction": self.direction, "verification": self.verification,
-            "size": self.size, "task_sha256": sha256(self.task.encode()).hexdigest(),
+            "domain": self.domain,
+            "metric": self.metric,
+            "direction": self.direction,
+            "verification": self.verification,
+            "size": self.size,
+            "candidate_path": self.candidate_path,
+            "task_sha256": sha256(self.task.encode()).hexdigest(),
         }
 
 
-OBJECTIVES = {
-    "navier-stokes-3d-possible": Objective(
-        "Global regularity radius for 3D Navier–Stokes", "Fluid Mechanics",
-        "regularity_radius", "maximize", """
-On the unit torus (R/Z)^3 consider the unforced equations
-    d_t u + (u · grad)u = nu Delta u - grad p,  div u = 0,  u(0) = u0.
-Maximize R > 0 for which you can prove global smooth existence for EVERY
-viscosity nu > 0 and every smooth mean-zero divergence-free u0 satisfying
-    ||grad u0||_2 < R nu.
-Here the squared norm is the integral of the sum of squares of all first
-partial derivatives over [0,1]^3. A bound in a different norm or on a special
-family of flows must imply the stated result with the stated normalization.
-"""),
-    "open-euler-3d-blowup": Objective(
-        "Smooth lifespan for 3D incompressible Euler", "Fluid Mechanics",
-        "smooth_lifespan", "maximize", """
-On (R / 2pi Z)^3 consider d_t u + (u · grad)u = -grad p, div u = 0.
-Fix the initial velocity at x = (x1,x2,x3) to
-    2 [(1,-1,0) cos(x1+x2) + (1,0,-1) cos(x1+x3) + (0,1,-1) cos(x2+x3)].
-Maximize T > 0 for which you can prove that the exact solution stays smooth
-on [0,T). A run of a truncated dynamical system needs a rigorous bound on
-the error with respect to the full PDE. T is not a predicted blowup time.
-"""),
-    "open-collatz": Objective(
-        "Growth of the set reaching 1 under the Collatz map", "Number Theory",
-        "counting_exponent", "maximize", """
-Let T(n) = n/2 for even n and (3n+1)/2 for odd n. Write A(X) for the number
-of positive integers n <= X with T^k(n) = 1 for some integer k >= 0.
-Maximize the exponent b in (0,1] for which you can prove that there exist
-constants c > 0 and X0 such that A(X) >= c X^b for all X >= X0.
-Prove the bound for reaching 1, not just dropping below the starting value.
-"""),
-    "open-erdos-straus": Objective(
-        "Congruence coverage for the Erdős–Straus equation", "Number Theory",
-        "residue_coverage", "maximize", """
-Choose a finite positive multiple M of 840. Let U be the residues modulo M
-coprime to M whose reductions modulo 840 are in {1,121,169,289,361,529}.
-Maximize a lower bound q in (0,1] on |C|/|U| for an explicit subset C of U
-such that EVERY integer n >= 2 in those classes admits positive integers
-x,y,z with 4/n = 1/x + 1/y + 1/z. Prove coverage, integrality, positivity and
-the count of distinct covered classes. Combine progressions at a common M;
-passing to a multiple lifts numerator and denominator by the same factor.
-"""),
-    "open-splay-optimality": Objective(
-        "Uniform competitive bound for splay trees", "Algorithms",
-        "competitive_factor", "minimize", """
-Start both trees in the perfect binary search tree on keys 1,...,255.
-An access may rearrange a connected set of nodes containing the root and
-the requested key into any BST on those nodes, reattaching untouched trees
-in key order. Charge the size of that set once. OPT is the minimum total
-cost over offline executions. Splay touches exactly the search path and
-uses standard bottom-up zig, zig-zig and zig-zag rotations.
-Minimize C >= 1 for which you can prove Splay(X) <= C OPT(X) for every
-nonempty finite access sequence X, with no additive term or length cutoff.
-"""),
-    "open-circle-packing": Objective(
-        "Unequal disks in the unit square", "Discrete Geometry",
-        "sum_radii", "maximize", """
-Place exactly {size} open disks inside [0,1]^2 to maximize the sum of their
-radii. Give one [x,y,r] row per disk, r > 0. Each center must be at least
-r from each side and every pair of centers at least the sum of their radii
-apart. Tangencies are allowed. The decimal coordinates are checked exactly.
-""", "disks", 40),
+OBJECTIVES: dict[str, Objective] = {
+    # Domain 1: Mathematical & Combinatorial Optimization (4 tasks, exact code-free verification)
     "open-heilbronn-triangle": Objective(
-        "Heilbronn triangles in the unit square", "Discrete Geometry",
+        "Heilbronn triangles in the unit square", "Math & Combinatorics",
         "minimum_area", "maximize", """
 Place exactly {size} distinct points in [0,1]^2 to maximize the minimum
 Euclidean area over all triples. Give one [x,y] row per point. A collinear
 triple has area zero.
-""", "points", 18),
+""", "points", 18,
+    ),
     "open-erdos-autocorrelation": Objective(
-        "First autoconvolution inequality", "Extremal Analysis",
+        "First autoconvolution inequality", "Math & Combinatorics",
         "autoconvolution_peak", "minimize", """
 Divide [-1/4,1/4] into m = {size} equal bins and give an array of m
 nonnegative masses w with positive sum. Normalize h_i = w_i / sum(w).
 Minimize the step function's autoconvolution peak
     2m max_k sum_{i+j=k} h_i h_j.
 Indices run from 0 to m-1 and k from 0 to 2m-2. There is no wraparound.
-""", "weights", 200),
-    "open-erdos-minimum-overlap": Objective(
-        "Erdős minimum overlap", "Extremal Analysis",
-        "maximum_overlap", "minimize", """
-Divide [-1,1] into m = {size} equal bins. Give m nonnegative relative heights
-w with positive sum. Set h_i = m w_i / (2 sum(w)); every h_i must be <= 1.
-Minimize the maximum overlap with the complementary function:
-    (2/m) max_s sum_i h_i (1 - h_{i+s}).
-Use every integer shift -(m-1) through m-1. Include a term only if both
-indices are in 0,...,m-1. There is no wraparound.
-""", "heights", 200),
-    "open-distance-ratio-3d": Objective(
-        "Separation relative to diameter in three dimensions", "Discrete Geometry",
-        "distance_ratio", "maximize", """
-Place exactly {size} distinct points in [0,1]^3 to maximize the ratio of
-the smallest to the largest Euclidean distance over all unordered pairs.
-Give one [x,y,z] row per point. All three coordinates use the same scale.
-""", "points", 24),
+""", "weights", 200,
+    ),
+    "open-cap-set": Objective(
+        "Cap set in F_3^8", "Math & Combinatorics",
+        "cap_set_size", "maximize", """
+Maximize the cardinality |S| of a subset S of F_3^{size} = {0,1,2}^{size}
+containing no three distinct vectors a, b, c with a + b + c == 0 (mod 3)
+coordinatewise (no 3-term arithmetic progression).
+Give each distinct vector either as a length-{size} string of '0','1','2'
+(e.g. "01201201") or as a length-{size} list of integers in {0,1,2}.
+""", "vectors", 8,
+    ),
+    "open-extremal-girth5": Objective(
+        "Extremal girth-5 graph on 80 vertices", "Math & Combinatorics",
+        "girth5_edges", "maximize", """
+Maximize the number of edges |E| of a simple undirected graph on vertices
+0, 1, ..., 79 ({size} vertices) containing no 3-cycle (triangle C_3) and no
+4-cycle (C_4). Give a list of distinct undirected edges [u, v] with 0 <= u < v < {size}.
+""", "edges", 80,
+    ),
+
+    # Domain 2: Systems & Scheduling Research — ADRS-4 (4 tasks, held-out unseen traces)
+    "adrs-cant-be-late": Objective(
+        "Online Cloud Spot vs. On-Demand Job Scheduling (cant-be-late)", "Systems & Scheduling",
+        "cost_savings_pct", "maximize", """
+Design an online cloud scheduling policy (`class SpotPolicy`) for a batch job
+requiring `task_duration_h = 48.0` hours of useful compute before a hard
+`deadline_h` (54–84h). At each tick of `gap_h` hours you observe `has_spot`,
+`last_cluster` ("NONE"/"SPOT"/"ON_DEMAND"), `elapsed_h`, `work_done_h`,
+`task_h`, `deadline_h`, `overhead_h` (0.20h restart overhead on cluster switch),
+`gap_h`, and causal `spot_history: list[int]`.
+
+Implement in `/workspace/solution.py`:
+```python
+class SpotPolicy:
+    def reset(self): ...
+    def step(self, has_spot: bool, last_cluster: str, elapsed_h: float,
+             work_done_h: float, task_h: float, deadline_h: float,
+             overhead_h: float, gap_h: float, spot_history: list[int]) -> str:
+        # Return "SPOT" (only if has_spot), "ON_DEMAND", or "NONE"
+```
+Maximize `100 * (1 - total_cost / on_demand_baseline_cost)` ($1.0/hr Spot vs
+$3.06/hr On-Demand) across real AWS traces while never missing the hard deadline.
+Test locally on the 20 dev traces with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cant-be-late --solution /workspace/solution.py --split dev
+""", "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cant-be-late",
+    ),
+    "adrs-cloudcast": Objective(
+        "Multi-Cloud Data Broadcast Routing Topology (cloudcast)", "Systems & Scheduling",
+        "inverse_cost", "maximize", """
+Design a multi-cloud broadcast routing algorithm `search_algorithm` over a
+directed weighted graph `G` (`nx.DiGraph` with edge attributes `cost` and
+`throughput`), source `src`, destination list `dsts`, and `num_partitions`.
+
+Implement in `/workspace/solution.py`:
+```python
+import networkx as nx
+from broadcast import BroadCastTopology
+
+def search_algorithm(src: str, dsts: list[str], G: nx.DiGraph,
+                     num_partitions: int) -> BroadCastTopology:
+    topo = BroadCastTopology(src, dsts, num_partitions)
+    # Call topo.set_dst_partition_paths(dst, p, [[u0, v0, G[u0][v0]], ...])
+    return topo
+```
+Maximize `1000.0 / total_broadcast_cost` (`egress_cost + vm_instance_cost`)
+over the packet-flow simulator (`BCSimulator`) and generalize to inter-cloud
+topologies. Test locally on the dev topologies with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cloudcast --solution /workspace/solution.py --split dev
+""", "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cloudcast",
+    ),
+    "adrs-llm-sql": Objective(
+        "Tabular Row & Column Reordering for LLM KV-Cache Reuse (llm-sql)", "Systems & Scheduling",
+        "prefix_reuse_score", "maximize", """
+Design a fast tabular reordering algorithm `reorder_dataframe(df: pd.DataFrame) -> pd.DataFrame`
+that permutes rows and columns of a 2,000-row table to maximize prefix-tree
+KV-cache reuse across serialized rows, returning the exact same multiset of rows
+and the exact same set of columns in at most 3.0 seconds per table.
+
+Implement `def reorder_dataframe(df: pd.DataFrame) -> pd.DataFrame:` in `/workspace/solution.py`.
+Maximize `0.95 * exact_prefix_hit_rate_pct + 0.05 * (100.0 / (1.0 + runtime_s))`.
+Test locally on the dev tables (`movies.csv`, `beer.csv`) with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-llm-sql --solution /workspace/solution.py --split dev
+""", "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/llm_sql",
+    ),
+    "adrs-txn-scheduling": Objective(
+        "Offline Database Transaction Scheduling (txn-scheduling)", "Systems & Scheduling",
+        "inverse_makespan", "maximize", """
+Design an offline database transaction scheduler `schedule_transactions(workload) -> list[int]`
+given a `Workload` object exposing `workload.num_txns`, `workload.txns`, and the
+deterministic conflict-makespan evaluator `workload.get_opt_seq_cost(seq)`.
+
+Implement `def schedule_transactions(workload) -> list[int]:` in `/workspace/solution.py`
+returning a valid permutation of `range(workload.num_txns)` in at most 3.0 seconds
+per workload. Maximize `100000.0 / (1.0 + total_makespan)`.
+Test locally on the dev workloads (`WORKLOAD_1`, `WORKLOAD_2`) with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-txn-scheduling --solution /workspace/solution.py --split dev
+""", "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/txn_scheduling",
+    ),
+
+    # Domain 3: Complex Heuristic Algorithm Engineering — ALE-Bench (4 batch tasks, official Human Elo)
+    "ale-ahc002": Objective(
+        "AtCoder Heuristic Contest 002: Walking on Tiles", "Heuristic Algorithms",
+        "human_elo", "maximize", """
+Solve AtCoder Heuristic Contest 002 (`ahc002`, batch, 2.0s time limit, 1024 MB
+memory limit, maximize score). Read the full official problem statement at:
+    /opt/swarmorg/benchmarks/ale/ahc002/statement_en.md
+
+Write a self-contained C++20 solution (standard STL headers only, compiled with
+`g++ -O2 -std=gnu++20 -pipe`) to `/workspace/solution.cpp`. Respect the 2.0s
+per-case time limit strictly on unseen test cases.
+Test locally on the 20 public dev inputs with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task ale-ahc002 --solution /workspace/solution.cpp --split dev
+""", "code", candidate_path="/workspace/solution.cpp", benchmark_dir="/opt/swarmorg/benchmarks/ale/ahc002",
+    ),
+    "ale-ahc004": Objective(
+        "AtCoder Heuristic Contest 004: Alien's Genome Assembly", "Heuristic Algorithms",
+        "human_elo", "maximize", """
+Solve AtCoder Heuristic Contest 004 (`ahc004`, batch, 3.0s time limit, 1024 MB
+memory limit, maximize score). Read the full official problem statement at:
+    /opt/swarmorg/benchmarks/ale/ahc004/statement_en.md
+
+Write a self-contained C++20 solution (standard STL headers only, compiled with
+`g++ -O2 -std=gnu++20 -pipe`) to `/workspace/solution.cpp`. Respect the 3.0s
+per-case time limit strictly on unseen test cases.
+Test locally on the 20 public dev inputs with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task ale-ahc004 --solution /workspace/solution.cpp --split dev
+""", "code", candidate_path="/workspace/solution.cpp", benchmark_dir="/opt/swarmorg/benchmarks/ale/ahc004",
+    ),
+    "ale-ahc006": Objective(
+        "AtCoder Heuristic Contest 006: Food Delivery", "Heuristic Algorithms",
+        "human_elo", "maximize", """
+Solve AtCoder Heuristic Contest 006 (`ahc006`, batch, 2.0s time limit, 1024 MB
+memory limit, maximize score). Read the full official problem statement at:
+    /opt/swarmorg/benchmarks/ale/ahc006/statement_en.md
+
+Write a self-contained C++20 solution (standard STL headers only, compiled with
+`g++ -O2 -std=gnu++20 -pipe`) to `/workspace/solution.cpp`. Respect the 2.0s
+per-case time limit strictly on unseen test cases.
+Test locally on the 20 public dev inputs with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task ale-ahc006 --solution /workspace/solution.cpp --split dev
+""", "code", candidate_path="/workspace/solution.cpp", benchmark_dir="/opt/swarmorg/benchmarks/ale/ahc006",
+    ),
+    "ale-ahc009": Objective(
+        "AtCoder Heuristic Contest 009: Robust Memory of Commuting Routes", "Heuristic Algorithms",
+        "human_elo", "maximize", """
+Solve AtCoder Heuristic Contest 009 (`ahc009`, batch, 2.0s time limit, 1024 MB
+memory limit, maximize score). Read the full official problem statement at:
+    /opt/swarmorg/benchmarks/ale/ahc009/statement_en.md
+
+Write a self-contained C++20 solution (standard STL headers only, compiled with
+`g++ -O2 -std=gnu++20 -pipe`) to `/workspace/solution.cpp`. Respect the 2.0s
+per-case time limit strictly on unseen test cases.
+Test locally on the 20 public dev inputs with:
+    python3 /opt/swarmorg/benchmarks/eval_worker.py --task ale-ahc009 --solution /workspace/solution.cpp --split dev
+""", "code", candidate_path="/workspace/solution.cpp", benchmark_dir="/opt/swarmorg/benchmarks/ale/ahc009",
+    ),
 }
