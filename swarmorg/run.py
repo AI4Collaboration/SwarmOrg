@@ -277,11 +277,20 @@ def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
         if ledger.is_file():
             entry = json.loads(ledger.read_bytes())
             usage = entry.get("usage", {})
-            if any(u.get("missing_usage_responses") != 0 for u in usage.values()):
-                raise ValueError("Missing pilot usage; stop and report before expanding")
+            for u in usage.values():
+                missing = u.get("missing_usage_responses")
+                causes = u.get("missing_usage_causes")
+                records = u.get("usage_records")
+                if (type(missing) is not int or missing < 0
+                        or type(records) is not int or records < missing
+                        or (missing and (not isinstance(causes, dict)
+                                         or any(type(v) is not int or v < 0 for v in causes.values())
+                                         or sum(causes.values()) != missing
+                                         or causes.get("response", 0) != 0))):
+                    raise ValueError("Missing pilot usage; stop and report before expanding")
             if entry.get("pilot_stage") == "check" and entry.get("matrix_sha256") == plan.matrix_digest:
-                # Resumed checks can span ledgers; retries can add billable records.
-                metered.update({alias: u.get("usage_records", 0) for alias, u in usage.items()})
+                # Resumed checks can span ledgers; only metered records discharge delivered responses.
+                metered.update({alias: u["usage_records"] - u["missing_usage_responses"] for alias, u in usage.items()})
                 if (entry.get("completed") == entry.get("total") == len(checks)
                         and not entry.get("stop") and not entry.get("in_progress")):
                     passed = True

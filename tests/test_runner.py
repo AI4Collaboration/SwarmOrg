@@ -243,7 +243,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["completed"], 22)
         for invalid in ({"usage": {}}, {"stop": "interrupted"},
                         {"usage": {a: {**u, "usage_records": max(sizes)} for a, u in entry["usage"].items()}},
-                        {"usage": {"haiku": {"missing_usage_responses": 1}}}):
+                        {"usage": {"haiku": {**entry["usage"]["haiku"], "missing_usage_responses": 1}}},
+                        {"usage": {"haiku": {**entry["usage"]["haiku"], "usage_records": sum(sizes) + 1,
+                                             "missing_usage_responses": 1, "missing_usage_causes": {"response": 1}}}},
+                        {"usage": {"haiku": {**entry["usage"]["haiku"], "missing_usage_responses": 1,
+                                             "missing_usage_causes": {"TimeoutError": 1}}}}):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 ledger.write_text(json.dumps({**entry, **invalid}))
                 launch("complete")
@@ -258,6 +262,12 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         with patch("swarmorg.run.analyze_cohort", side_effect=lambda path, **kw: {
                 **analyze_cohort(path, **kw), "N": min(sizes)}), self.assertRaises(SystemExit):
             launch("complete")
+        # A single recovered mid-stream timeout with 100% metered delivered responses still passes.
+        recovered = {**entry, "usage": {**entry["usage"], "haiku": {
+            **entry["usage"]["haiku"], "usage_records": sum(sizes) + 1,
+            "missing_usage_responses": 1, "missing_usage_causes": {"TimeoutError": 1},
+        }}}
+        ledger.write_text(json.dumps(recovered))
         self.assertEqual(set(counts.values()), {sum(sizes)})
         self.assertEqual(launch("complete"), 0)
         self.assertEqual(launch("complete"), 0)

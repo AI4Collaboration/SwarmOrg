@@ -83,8 +83,8 @@ python3.12 -m swarmorg.run --pilot check --out ../swarmorg-pilot-n64-n128-t50 --
 ```
 
 **Pass criteria for both stages:**
-- Exit `0`. In `index.json`: `completed == total == 22` for this stage, empty `stop` and `in_progress`, and `missing_usage_responses == 0` per model. Include earlier ledgers in `invocations/` when checking usage.
-- In `analysis.json`: one row per expected cell, `complete == true`, `model_identity == "matched"`, `served_models` covering every response, matching matrix and image digests.
+- Exit `0`. In `index.json`: `completed == total == 22` for this stage, empty `stop` and `in_progress`, and zero `"response"` entries in `missing_usage_causes` per model (check earlier ledgers in `invocations/` too; recovered mid-stream retries are logged separately).
+- In `analysis.json`: one row per expected cell, `complete == true`, `model_identity == "matched"`, `usage.missing_usage_responses == 0`, `served_models` covering every response, matching matrix and image digests.
 
 **On failure, stop and report the model, N and reason.** Preserve partial attempts and spend guards. A swarm deadline is evidence for the size decision; do not rerun it to obtain a success. After resolution, resume only the approved stage with the same command and root. A different gateway, mapping, cache mode, image or budget needs a fresh root and confirmation.
 
