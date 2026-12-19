@@ -1,5 +1,6 @@
 """Operator-only host observation order for a single concurrent swarm."""
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -16,7 +17,7 @@ class Timeline:
         self.seq = 0
         self._lock = threading.Lock()
 
-    def record(self, event: str, actor: str, turn: int, **fields) -> dict:
+    def record(self, event: str, actor: str | None, turn: int | None, **fields) -> dict:
         # Sandbox observations arrive on the RPC reader thread. Timestamp and
         # append under the same lock so ties cannot reorder concurrent events.
         with self._lock:
@@ -27,13 +28,33 @@ class Timeline:
             return stamp
 
     def project_open(self, event: dict):
-        self.record("project_open", event["actor"], event["turn"], path=event["path"], inode=event["inode"])
+        self.record("project_open", event["actor"], event["turn"], **_file_fields(event))
+
+    def project_close_write(self, event: dict):
+        # This is an asynchronous observation. A writable descriptor may have
+        # been closed without modifying any bytes, or after another writer.
+        self.record("project_close_write", None, None, **_file_fields(event))
+
+
+def _file_fields(event: dict) -> dict:
+    fields = ("path", "inode", "pid", "bytes", "mtime_ns", "ctime_ns", "snapshot", "sha256")
+    return {k: event[k] for k in fields if k in event}
+
+
+def _valid_snapshot(row: dict) -> bool:
+    status = row.get("snapshot")
+    return (isinstance(row.get("path"), str)
+            and all(type(row.get(k)) is int for k in ("inode", "pid", "bytes", "mtime_ns", "ctime_ns"))
+            and row["bytes"] >= 0 and status in ("hashed", "unlinked", "too_large", "unavailable", "changed")
+            and (status == "hashed") == ("sha256" in row)
+            and ("sha256" not in row or (isinstance(row["sha256"], str)
+                                         and bool(re.fullmatch("[0-9a-f]{64}", row["sha256"])))))
 
 
 def audit_timeline(stream: BinaryIO) -> dict:
     """Read the journal once. Preserve observed order, not tool completion order."""
     messages, running, exits, first = {}, {}, {}, {}
-    turns, bash = Counter(), Counter()
+    turns, bash, snapshots = Counter(), Counter(), Counter()
     seq, last, opens = 0, -1, 0
     for line in stream:
         row = json.loads(line)
@@ -43,6 +64,11 @@ def audit_timeline(stream: BinaryIO) -> dict:
         if row["seq"] != seq or now < last or actor in exits:
             raise ValueError("Inconsistent timeline order")
         last = now
+        if event == "project_close_write":
+            if actor is not None or turn is not None or not _valid_snapshot(row):
+                raise ValueError("Invalid project writable-close observation")
+            snapshots[row["snapshot"]] += 1
+            continue
         if event == "response":
             turns[actor] += 1
         if turn != turns[actor]:
@@ -60,6 +86,9 @@ def audit_timeline(stream: BinaryIO) -> dict:
         elif event == "project_open":
             if not bash[actor, turn]:
                 raise ValueError("File open outside active command")
+            # Historical records have only a path and inode.
+            if ("snapshot" in row or "sha256" in row) and not _valid_snapshot(row):
+                raise ValueError("Invalid project open snapshot")
             opens += 1
             first.setdefault(row["path"], {k: row[k] for k in ("actor", "turn", "seq", "elapsed_ns", "inode")})
         elif event == "exit":
@@ -70,4 +99,5 @@ def audit_timeline(stream: BinaryIO) -> dict:
             messages[seq] = (actor, turn, now, row.get("call_id"))
     if running:
         raise ValueError("Unfinished tools on completed timeline")
-    return {"messages": messages, "exits": exits, "events": seq, "opens": opens, "first": first}
+    return {"messages": messages, "exits": exits, "events": seq, "opens": opens, "first": first,
+            "close_write_snapshots": dict(snapshots)}

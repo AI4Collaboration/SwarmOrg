@@ -53,6 +53,10 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "Read the open research problem in /workspace/task.md and "
         f"record your solution in {spec.candidate_path} as specified there. "
         "Work autonomously using the available tools. Do not ask the user for clarification or approval. "
+        f"{turn_line}{timeout_line}"
+        "Each command runs in a fresh shell. Background processes are cleaned up when commands finish. "
+        "Changed submission files are captured privately when bash returns. "
+        "A final answer ends your participation, including message access. "
         f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
         f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
     )

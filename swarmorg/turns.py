@@ -45,6 +45,8 @@ class TurnAudit:
         self.sent = {}
         self.first_read = {}
         self.deliveries = Counter()
+        self.empty_reads = Counter()
+        self.direct_exited = Counter()
         self.stamps = {}
 
     def add(self, actor: str, compressed: bytes) -> None:
@@ -69,6 +71,8 @@ class TurnAudit:
                 if not sep or current != str(turn):
                     raise ValueError(f"Inconsistent tool turn for {actor}")
                 self.caps.add(cap)
+                if name == "send_message":
+                    self.direct_exited.update((actor, peer) for peer in result.get("direct_exited", []))
                 if name not in ("read_messages", "send_message") or not result.get("ok"):
                     continue
                 if name == "send_message":
@@ -77,6 +81,8 @@ class TurnAudit:
                             raise ValueError("Duplicate message ID in turn evidence")
                         self.sent[mid] = (actor, turn)
                 else:
+                    if not result["messages"]:
+                        self.empty_reads[actor] += 1
                     for m in result["messages"]:
                         mid = m["id"]
                         self.deliveries[actor, mid, m["sender"]] += 1
@@ -85,15 +91,23 @@ class TurnAudit:
         self.responses[actor] = turn
 
     def check_timeline(self, registration: dict, summary: dict, timeline: dict | None) -> dict:
+        # Old archives have open events only. Missing close tracing is distinct
+        # from an instrumented run with zero writable-close observations.
+        close_count = summary.get("final", {}).get("project_close_write_count")
         if (registration.get("clock") != CLOCK or not timeline
                 or timeline["events"] != summary.get("timeline_events")
                 or timeline["exits"] != summary.get("exit_details")
                 or timeline["exits"].keys() != self.responses.keys()
                 or timeline["opens"] != summary.get("final", {}).get("project_open_count")
+                or sum(timeline["close_write_snapshots"].values()) != (0 if close_count is None else close_count)
                 or timeline["messages"] != self.stamps):
             raise ValueError("Missing or inconsistent cohort timeline")
-        return {"clock": CLOCK, "events": timeline["events"], "project_opens": timeline["opens"],
-                "first_project_open": timeline["first"]}
+        report = {"clock": CLOCK, "events": timeline["events"], "project_opens": timeline["opens"],
+                  "first_project_open": timeline["first"]}
+        if close_count is not None:
+            report["project_close_write_count"] = close_count
+            report["project_close_write_snapshots"] = timeline["close_write_snapshots"]
+        return report
 
     def annotate(self, budget: dict, comms: dict | None) -> None:
         """Enrich a checked budget in place. No raw messages enter the report."""
@@ -106,21 +120,29 @@ class TurnAudit:
         posted = Counter((r["actor"], r["id"]) for r in comms["receipts"] if r["op"] == "send")
         expected = Counter((r["actor"], m["id"], m["sender"]) for r in comms["receipts"]
                            if r["op"] == "read" for m in r["messages"])
+        empty = Counter(r["actor"] for r in comms["receipts"] if r["op"] == "read_empty")
+        exited = Counter((r["actor"], peer) for r in comms["receipts"]
+                         if r["op"] == "direct_exited" for peer in r["recipients"])
         if (len(messages) != len(comms["messages"]) or messages.keys() != self.sent.keys()
                 or posted != Counter((a, mid) for mid, (a, _) in self.sent.items())
-                or self.deliveries != expected
+                or self.deliveries != expected or empty != self.empty_reads or exited != self.direct_exited
                 or any(messages.get(mid, {}).get("sender") != sender for _, mid, sender in expected)):
             raise ValueError("Message receipts do not match turn evidence")
 
-        reads, sends = defaultdict(set), defaultdict(set)
-        for (actor, _), t in self.first_read.items():
-            reads[actor].add(t)
+        # Bus publication order distinguishes new traffic from an older
+        # message first retrieved after the participant sent something.
+        order = {mid: i for i, mid in enumerate(messages, 1)}
+        if any(m.get("seq", order[mid]) != order[mid] for mid, m in messages.items()):
+            raise ValueError("Inconsistent message publication order")
+        reads, sends = defaultdict(dict), defaultdict(dict)
+        for (actor, mid), t in self.first_read.items():
+            reads[actor][t] = max(reads[actor].get(t, 0), order[mid])
         for mid, (actor, t) in self.sent.items():
             msg = messages[mid]
             if actor != msg["sender"]:
                 raise ValueError("Message sender does not match turn evidence")
             if msg["scope"] != "direct" or any(peer != actor for peer in msg["recipients"]):
-                sends[actor].add(t)
+                sends[actor][t] = min(sends[actor].get(t, order[mid]), order[mid])
 
         remaining = []
         for actor, info in agents.items():
@@ -133,9 +155,10 @@ class TurnAudit:
             # send cannot be a reaction to a read in that response.
             send = min((t for t in s if first is not None and t > first), default=None)
             again = min((t for t in r if send is not None and t > send), default=None)
+            new_read = min((t for t in r if send is not None and t > send and r[t] > s[send]), default=None)
             info.update(peer_read_turns=len(r), send_turns=len(s), first_peer_read=first,
                         last_peer_read=max(r, default=None), turns_after_first_read=after,
-                        first_read_send_read=again)
+                        first_read_send_read=again, first_read_send_new_read=new_read)
             if "exit" in info:
                 # Delivery eligibility, not a claim that the stopped actor read anything.
                 pos = info["exit"]["messages_at_exit"]
@@ -151,6 +174,9 @@ class TurnAudit:
             "read_send_read": sum(v["first_read_send_read"] is not None for v in agents.values()),
             "read_send_read_with_followup": sum(v["first_read_send_read"] is not None
                                                 and v["first_read_send_read"] < v["turns"] for v in agents.values()),
+            "read_send_new_read_with_followup": sum(v["first_read_send_new_read"] is not None
+                                                    and v["first_read_send_new_read"] < v["turns"]
+                                                    for v in agents.values()),
             "capped_on_fresh_read": sum(v["stop"] == "turn_limit" and v["last_peer_read"] == cap
                                         for v in agents.values()),
         }

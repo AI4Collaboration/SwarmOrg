@@ -1,4 +1,5 @@
 """Additive operator metrics. No cache estimates or price tables enter study scores."""
+from dataclasses import dataclass
 import math
 from typing import Any
 
@@ -68,6 +69,40 @@ def usage_counts(usage: dict) -> dict:
         "cache_write_tokens": write or 0, "cache_write_reports": int(write is not None),
         "cost_usd": cost or 0.0, "cost_reports": int(cost is not None),
     }
+
+
+@dataclass
+class AttemptTiming:
+    """One HTTP send, including failed sends. Never retain stream contents."""
+
+    start: float
+    admission_ms: float
+    stage: str = "request"
+    first: float | None = None
+    last: float | None = None
+
+    def output(self, now: float):
+        if self.first is None:
+            self.first = now
+        self.last = now
+        if self.stage != "trailer":
+            self.stage = "stream"
+
+    def metrics(self, end: float) -> dict:
+        return {
+            "admission_ms": self.admission_ms,
+            "http_ms": round(1000 * (end - self.start), 3),
+            "ttft_ms": round(1000 * (self.first - self.start), 3) if self.first is not None else None,
+            "last_output_ms": round(1000 * (self.last - self.start), 3) if self.last is not None else None,
+        }
+
+    def record_interruption(self, stats: dict, kind: str, end: float, attempt: int):
+        stages = stats[f"{kind}_stages"]
+        stages[self.stage] = stages.get(self.stage, 0) + 1
+        stats[f"last_{kind}"] = {
+            "stage": self.stage, "attempt": attempt, **self.metrics(end),
+            "silent_ms": round(1000 * (end - self.last), 3) if self.last is not None else None,
+        }
 
 
 def timing_counts(timing: dict | None = None) -> dict:

@@ -52,6 +52,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     t0 = timeline.start_ns / 1e9
     bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"], start=t0)
     sandbox.on_project_open = timeline.project_open
+    sandbox.on_project_close_write = timeline.project_close_write
     repeat_limit = registration["max_identical_tool_turns"]
     cache_fields = registration["cache_hints"]
     (out_dir / "registration.json").write_text(json.dumps(registration, indent=2) + "\n")
@@ -77,6 +78,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     if str(effort).lower() in ("none", "off"):
         effort = None
 
+    def on_stream_output():
+        nonlocal last_activity
+        last_activity = time.monotonic()
+
     async def _dispatch(actor: str, name: str, args: dict[str, Any]) -> dict:
         if name == "bash":
             cmd = args.get("command")
@@ -98,6 +103,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             # The snapshot is private evidence, not part of the tool result or a shared board.
             progress.observe(actor, usage[actor]["responses"], res)
             pay = {"exit_code": res["exit_code"]}
+            for flag in ("timed_out", "output_flood"):
+                if res.get(flag):
+                    pay[flag] = True
             for field in ("stdout", "stderr"):
                 if text := res.get(field):
                     pay[field] = _bound(text, max_chars)
@@ -148,6 +156,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         # metadata back into a model's messages or into the repeat detector.
         transcript = list(msgs)
         req = ActorRequest(model=registration["model"], tools=tools, messages=msgs, stream=True,
+                           on_stream_output=on_stream_output,
                            stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
                            **prompt_cache.new_conversation(cache_fields))
         if effort:
@@ -233,6 +242,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             raise
         finally:
             # Save each transcript as soon as its actor stops, even on cancellation.
+            bus.mark_exited(actor)
             detail = {"reason": finished.get(actor, "error"), "last_finish_reason": finish,
                       "identical_tool_streak": streak, "unread_at_exit": bus.unread_counts(actor),
                       "messages_at_exit": bus.total_messages}

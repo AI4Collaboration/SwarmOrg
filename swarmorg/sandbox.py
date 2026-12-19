@@ -38,20 +38,23 @@ def emit(obj: dict) -> None:
         sys.stdout.write(line); sys.stdout.flush()
 
 class ProjectOpens:
-    """One ordered kernel queue for the shared tmpfs across all mount namespaces."""
+    """Ordered permission checks and writable-close notifications on the shared tmpfs."""
     META = struct.Struct("=IBBHQii")  # linux/fanotify.h: fanotify_event_metadata
     CONTENT, NONBLOCK, CLOEXEC = 0x04, 0x02, 0x01
     MARK_FILESYSTEM, MARK_ADD, AT_FDCWD = 0x100, 1, -100
-    OPEN_PERM, OVERFLOW, ALLOW = 0x10000, 0x4000, 1
+    OPEN_PERM, CLOSE_WRITE, OVERFLOW, ALLOW = 0x10000, 0x08, 0x4000, 1
+    HASH_LIMIT = 128 * 1024
 
     def start(self):
         self.actors = {uid: a for a, (uid, _) in NS_PIDS.items()}
-        self.seen, self.count, self.error = {}, 0, None
+        self.seen, self.count, self.close_count, self.error = {}, 0, 0, None
         libc = ctypes.CDLL(None, use_errno=True)
         # OPEN_PERM keeps even a short-lived process present for UID lookup.
         # Mark only the sandbox export tmpfs, never the host or private workspaces.
-        fd = libc.fanotify_init(self.CONTENT | self.NONBLOCK | self.CLOEXEC, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
-        if fd < 0 or libc.fanotify_mark(fd, self.MARK_FILESYSTEM | self.MARK_ADD, ctypes.c_uint64(self.OPEN_PERM),
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOATIME
+        fd = libc.fanotify_init(self.CONTENT | self.NONBLOCK | self.CLOEXEC, flags)
+        mask = ctypes.c_uint64(self.OPEN_PERM | self.CLOSE_WRITE)
+        if fd < 0 or libc.fanotify_mark(fd, self.MARK_FILESYSTEM | self.MARK_ADD, mask,
                                        self.AT_FDCWD, os.fsencode(PROJECT)) < 0:
             err = ctypes.get_errno()
             if fd >= 0: os.close(fd)
@@ -63,16 +66,43 @@ class ProjectOpens:
         self.worker = threading.Thread(target=self._watch, args=(fd,), daemon=True)
         self.worker.start()
 
+    def _snapshot(self, target, info):
+        # Only inspect the kernel-provided regular-file descriptor. Opening the
+        # path from this thread would deadlock on our own OPEN_PERM request.
+        if not info.st_nlink:
+            return {"snapshot": "unlinked"}
+        if info.st_size > self.HASH_LIMIT:
+            return {"snapshot": "too_large"}
+        try:
+            data = os.pread(target, info.st_size + 1, 0)
+            end = os.fstat(target)
+        except OSError:
+            return {"snapshot": "unavailable"}
+        if (len(data) != info.st_size or end.st_size != info.st_size or
+                end.st_ctime_ns != info.st_ctime_ns or end.st_mtime_ns != info.st_mtime_ns):
+            return {"snapshot": "changed"}
+        return {"snapshot": "hashed", "sha256": hashlib.sha256(data).hexdigest()}
+
     def _handle(self, fd, data):
         size, version, _, _, mask, target, pid = self.META.unpack(data)
         if mask & self.OVERFLOW or target < 0:
             raise RuntimeError("Lost project open events")
         try:
-            if version != 3 or size != self.META.size or not mask & self.OPEN_PERM:
+            if version != 3 or size != self.META.size or mask not in (self.OPEN_PERM, self.CLOSE_WRITE):
                 raise RuntimeError("Unexpected fanotify event")
             path = Path(os.readlink(f"/proc/self/fd/{target}"))
             info = os.fstat(target)
             if not path.is_relative_to(PROJECT) or not stat.S_ISREG(info.st_mode):
+                return
+            relative = str(path.relative_to(PROJECT))
+            if mask == self.CLOSE_WRITE:
+                # The process may already be gone. Never infer a writer from
+                # the file owner, a recycled PID, or the last observed opener.
+                emit({"id": 0, "op": "project_close_write", "path": relative,
+                      "inode": info.st_ino, "pid": pid, "bytes": info.st_size,
+                      "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
+                      **self._snapshot(target, info)})
+                self.close_count += 1
                 return
             try:
                 uid = os.stat(f"/proc/{pid}").st_uid
@@ -85,17 +115,20 @@ class ProjectOpens:
             turn = ACTOR_TURNS[actor]
             if actor not in self.seen or self.seen[actor][0] != turn:
                 self.seen[actor] = (turn, set())
-            key = (str(path.relative_to(PROJECT)), info.st_ino)
+            key = (relative, info.st_ino)
             seen = self.seen[actor][1]
             if key not in seen:
                 seen.add(key)
                 emit({"id": 0, "op": "project_open", "actor": actor, "turn": turn,
-                      "path": key[0], "inode": key[1]})
+                      "path": relative, "inode": info.st_ino, "pid": pid, "bytes": info.st_size,
+                      "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
+                      **self._snapshot(target, info)})
                 self.count += 1
         finally:
             # Never decide access based on file, actor or study outcome.
             try:
-                os.write(fd, struct.pack("=iI", target, self.ALLOW))
+                if mask & self.OPEN_PERM:
+                    os.write(fd, struct.pack("=iI", target, self.ALLOW))
             except OSError:
                 pass
             finally:
@@ -457,7 +490,8 @@ def handle_capture_final() -> dict:
     with gzip.open(fpath, "wt", compresslevel=1, encoding="utf-8") as gz:
         json.dump({"project": proj, "workspaces": ws_map}, gz, ensure_ascii=False, separators=(",", ":"))
     return {"ok": True, "final_path": str(fpath), "project_count": len(proj),
-            "project_open_count": OPENS.count, "project_open_error": OPENS.error}
+            "project_open_count": OPENS.count, "project_close_write_count": OPENS.close_count,
+            "project_open_error": OPENS.error}
 
 def main() -> None:
     pool = ThreadPoolExecutor(max_workers=256)
@@ -624,7 +658,9 @@ class SwarmOrgSandbox:
         self._pending: dict[int, tuple[asyncio.AbstractEventLoop | None, Any]] = {}
         self._disconnected = False
         self.on_project_open = None
+        self.on_project_close_write = None
         self._open_count = 0
+        self._close_write_count = 0
         self._seq, self._closed, self.startup_seconds = 0, False, 0.0
 
     def start(self) -> dict[str, Any]:
@@ -725,6 +761,11 @@ class SwarmOrgSandbox:
                         self.on_project_open(msg)
                     self._open_count += 1
                     continue
+                if msg["id"] == 0 and msg.get("op") == "project_close_write":
+                    if self.on_project_close_write is not None:
+                        self.on_project_close_write(msg)
+                    self._close_write_count += 1
+                    continue
                 with self._plock:
                     waiter = self._pending.pop(msg["id"], None)
                 if waiter:
@@ -818,6 +859,8 @@ class SwarmOrgSandbox:
             self._export_project(fh)
         if res.get("project_open_error") or res.get("project_open_count") != self._open_count:
             raise RuntimeError(f"Incomplete project open history: {res.get('project_open_error') or 'count mismatch'}")
+        if res.get("project_close_write_count") != self._close_write_count:
+            raise RuntimeError("Incomplete project writable-close history")
         return res
 
     def _export_project(self, fh) -> None:

@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from swarmorg.client import ChatClient, FatalProviderError, RequestRejected, RequestWindow, RunBudget, usage_counts
+from swarmorg.client import (
+    ActorRequest, ChatClient, FatalProviderError, RequestRejected, RequestWindow, RetryExhausted, RunBudget, usage_counts,
+)
 
 
 def answer(usage):
@@ -142,6 +144,108 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         first, retry = client._client.post.await_args_list
         self.assertIs(first.kwargs["content"], retry.kwargs["content"])
         self.assertEqual((client.stats["requests"], client.stats["retries"]), (2, 1))
+
+    async def test_502_wave_pauses_only_one_route_and_uses_one_real_probe(self):
+        gateway = RequestWindow(max_inflight=8)
+        budget = RunBudget(gateway=gateway)
+        client = self.client(max_inflight=8, max_retries=1, budget=budget)
+        healthy = self.client(answer({"total_tokens": 1}), budget=budget)
+        wave = asyncio.Barrier(8)
+
+        async def broken(*args, **kwargs):
+            await wave.wait()
+            return httpx.Response(502, headers={"retry-after": "30"})
+
+        client._client.post = broken
+        async with asyncio.timeout(3):
+            results = await asyncio.gather(*(client.chat_completion({}) for _ in range(8)), return_exceptions=True)
+            self.assertTrue(all(isinstance(r, RetryExhausted) for r in results))
+            route = client.pacing
+            self.assertEqual((route.stats["transport_failures"], route.stats["transport_pauses"]), (8, 1))
+            self.assertGreater(route.delay(1), 0)
+            self.assertEqual(gateway.delay(1), 0)
+            await healthy.chat_completion({})
+            await route.success(0)  # Late success from the pre-pause wave.
+            self.assertEqual(route.limit, 1)
+
+            route.cooldown = 0
+            client._client.post = AsyncMock(return_value=httpx.Response(502))
+            with self.assertRaises(RetryExhausted):
+                await client.chat_completion({})
+            self.assertEqual(route.stats["transport_pauses"], 2)
+            self.assertGreater(route.delay(1), 0)
+            route.cooldown = 0
+            probing, release = asyncio.Event(), asyncio.Event()
+
+            async def recovered(*args, **kwargs):
+                probing.set()
+                await release.wait()
+                return answer({"total_tokens": 3})
+
+            client._client.post = AsyncMock(side_effect=recovered)
+            async with asyncio.TaskGroup() as tasks:
+                for _ in range(4):
+                    tasks.create_task(client.chat_completion({}))
+                await probing.wait()
+                self.assertEqual(client._client.post.await_count, 1)
+                release.set()
+            self.assertGreater(route.limit, 1)
+            self.assertEqual((client.stats["requests"], client.stats["retries"], budget.tokens), (13, 0, 13))
+
+    async def test_transport_breaker_honors_global_scope_and_clears_on_success(self):
+        for failure in (httpx.Response(502, headers={"x-ratelimit-scope": "global"}), httpx.ConnectError("offline")):
+            gateway = RequestWindow(max_inflight=8)
+            client = self.client(failure, failure, answer({"total_tokens": 1}), failure, failure, failure,
+                                 budget=RunBudget(gateway=gateway), max_retries=1)
+            for i in range(6):
+                self.assertEqual(gateway.delay(1), 0)
+                if i == 2:
+                    await client.chat_completion({})
+                else:
+                    with self.assertRaises(RetryExhausted):
+                        await client.chat_completion({})
+            self.assertGreater(gateway.delay(1), 0)
+            self.assertEqual((gateway.limit, gateway.stats["transport_pauses"]), (1, 1))
+            self.assertEqual(client.pacing.stats["backoffs"], 0)
+
+    async def test_stream_timeout_stages_and_callback_isolation(self):
+        class TimeoutStream(httpx.AsyncByteStream):
+            def __init__(self, stage):
+                self.stage = stage
+
+            async def __aiter__(self):
+                yield b': ping\n\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+                if self.stage != "first_output":
+                    yield b'data: {"choices":[{"delta":{"content":"unfinished"}}]}\n\n'
+                    yield b'data: {"choices":[{"delta":{"content":""}}]}\n\n'
+                    yield b'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{"}}]}}]}\n\n'
+                if self.stage == "trailer":
+                    yield b'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n'
+                raise httpx.ReadTimeout("disconnected")
+
+        client = self.client(max_retries=1)
+        await client.close()
+        output = []
+        stages = ("first_output", "stream", "trailer")
+
+        def handler(request):
+            body = json.loads(request.content)
+            self.assertEqual(set(body), {"messages", "stream"})
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  stream=TimeoutStream(body["messages"][0]["content"]))
+
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        requests = [ActorRequest(messages=[{"content": stage}], stream=True,
+                                 on_stream_output=lambda s=stage: output.append(s)) for stage in stages]
+        results = await asyncio.gather(*(client.chat_completion(req) for req in requests), return_exceptions=True)
+        self.assertTrue(all(isinstance(r, RetryExhausted) for r in results))
+        self.assertCountEqual(output, ["stream", "stream", "trailer", "trailer"])
+        self.assertEqual(client.stats["timeout_stages"], dict.fromkeys(stages, 1))
+        self.assertEqual(client.stats["missing_usage_causes"], {"ReadTimeout": 3})
+        self.assertEqual(client.pacing.stats["transport_pauses"], 1)
+        self.assertEqual(client.gateway.stats["backoffs"], 0)
+        self.assertNotIn("unfinished", json.dumps(client.stats))
+        self.assertEqual(client.stats["timed_responses"], 0)
 
     async def test_sse_stream_reassembles_tool_calls_extra_content_and_usage(self):
         events = [
@@ -590,6 +694,9 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "TimeoutError"):
             await client.chat_completion({"stream": True})
         self.assertEqual((client.stats["requests"], client.stats["retries"], client.stats["missing_usage_responses"]), (2, 1, 2))
+        self.assertEqual(client.stats["timeout_stages"], {"stream": 2})
+        self.assertEqual(client.stats["last_timeout"]["attempt"], 2)
+        self.assertGreater(client.stats["last_timeout"]["silent_ms"], 0)
         self.assertGreater(client.pacing.window_tokens, 0)
         self.assertEqual(budget.stopped, "")
 
@@ -611,7 +718,11 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget.stopped, "")
         self.assertEqual(client.pacing.inflight_estimate, 0)
         self.assertEqual(client.stats["cancelled_requests"], 1)
+        self.assertEqual(client.stats["cancellation_stages"], {"stream": 1})
+        self.assertIsNotNone(client.stats["last_cancellation"]["last_output_ms"])
+        self.assertGreaterEqual(client.stats["last_cancellation"]["admission_ms"], 0)
         self.assertEqual(client.stats["usage_records"], 0)
+        self.assertEqual(client.stats["timeout_stages"], {})
 
     async def test_concurrency_recovery_immediately_wakes_queued_waiter(self):
         window = RequestWindow(max_inflight=4)

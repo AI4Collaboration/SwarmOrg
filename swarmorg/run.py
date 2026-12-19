@@ -35,7 +35,8 @@ from swarmorg.timeline import CLOCK, TIMELINE, Timeline
 REPO = Path(__file__).resolve().parents[1]
 BASH_TOOL = {
     "name": "bash",
-    "description": "Run a bash command inside your Linux workspace.",
+    "description": ("Run a bash command inside your Linux workspace. The time limit is {timeout:g} seconds. "
+                    "Save progress to files. Background jobs do not persist between turns."),
     "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
 }
 
@@ -45,7 +46,7 @@ def _matrix_digest(cfg):
     study_settings = {k: cfg[k] for k in (
         "default_suite", "focused", "repeats", "comms", "prompt_cache",
         "thinking_level", "max_turns_per_agent", "max_output_tokens", "cohort_seconds",
-        "cohort_idle_seconds", "max_tool_output_chars", "command_timeout_seconds",
+        "cohort_idle_seconds", "max_tool_output_chars", "command_timeout_seconds", "request_timeout_seconds",
         "max_identical_tool_turns", "sandbox",
     )}
     if cfg.get("pilot_stage"):
@@ -53,7 +54,7 @@ def _matrix_digest(cfg):
         study_settings["pilot"] = cfg["pilot"]
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
     inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
-        "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py",
+        "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
     )]
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL, comms_tools()]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -179,7 +180,8 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await finish_io(asyncio.to_thread(sandbox.start))
         with (out_dir / JOURNAL).open("xb") as journal, (out_dir / TIMELINE).open("xb") as events:
-            tools = [{"type": "function", "function": t} for t in [BASH_TOOL, *comms_tools()]]
+            bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
+            tools = [{"type": "function", "function": t} for t in [bash, *comms_tools()]]
             registration = _registration(inputs, cfg, model_cfg, sb_info, tools, repeat)
             return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, Timeline(events))
 
@@ -223,6 +225,9 @@ def _prepare(rows, cfg, out_root, *, image_id: str | None = None) -> _Plan:
                                       expected_model=expected, search_dirs=search_dirs)
         if state[0] == "pending":
             history.check_pending(cid, search_dirs)
+        elif ((state[0] in evidence.DEADLINES and cid in history.completed)
+              or (state[0] not in evidence.DEADLINES and cid in history.deadlines)):
+            raise ValueError(f"Conflicting timeout and completion for {cid}. Preserve both attempts for review")
         states.append(state)
     return _Plan(states, matrix_digest, recorded_image, history.scratch)
 
@@ -260,6 +265,9 @@ def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
     expected = {(alias, n) for alias in cfg["models"] for n in cfg["pilot"]["populations"]}
     checks = {(r["alias"], r["population"]): state for r, state in zip(rows, plan.states, strict=True)
               if r["task"] == task and r["repeat"] == 1}
+    blocked = [f"{alias} N={n} {state}" for (alias, n), (state, _) in checks.items() if state in evidence.DEADLINES]
+    if blocked:
+        raise ValueError("Pilot expansion blocked by recorded deadlines: " + ", ".join(blocked))
     if checks.keys() != expected or any(state != "skipped_archived" for state, _ in checks.values()):
         raise ValueError("Complete --pilot check for every model at both sizes before --pilot complete")
     responses = Counter()
@@ -320,6 +328,11 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         plan = await finish_io(asyncio.to_thread(_prepare, rows, cfg, out_root))
         if cfg.get("pilot_stage") == "complete":
             await finish_io(asyncio.to_thread(_require_pilot_checks, rows, plan, cfg, out_root))
+        elif cfg.get("pilot_stage") == "check":
+            for row, (status, path) in zip(rows, plan.states, strict=True):
+                if status in evidence.DEADLINES:
+                    raise ValueError(f"Pilot check stopped at {row['alias']} N={row['population']} "
+                                     f"with {status}. Review the evidence at {path}")
         image_id = plan.recorded_image
         if any(status == "pending" for status, _ in plan.states):
             resolved = await asyncio.to_thread(SwarmOrgSandbox.resolve_image, cfg)
@@ -385,7 +398,8 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
              "gateway_limits": cfg["gateway_limits"], "gateway_concurrency": budget.gateway.stats,
              "scheduler": sched, "sandbox_memory": memory, "peak_active_agents": 0, "in_progress": in_progress,
              "max_attempts": cfg["max_attempts"], "max_retries": cfg["max_retries"], "retry_history": [],
-             "total": len(rows), "completed": len(results), "runs": results, "usage": {}, "stop": ""}
+             "total": len(rows), "completed": sum(r["status"] in ("complete", "skipped_archived") for r in results),
+             "runs": results, "usage": {}, "stop": ""}
     if not queues and not to_seal:
         return index
     index_path = out_root / "index.json"
@@ -417,7 +431,8 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
         if (not budget.stopped and attempt < cfg["max_attempts"]
                 and (startup_failed or last["reason"] == "transient_error")):
             return {"cohort_id": cid, "status": "retry", "path": str(rdir), "attempt": attempt, "summary": last}
-        return {"cohort_id": cid, "status": "incomplete", "path": str(rdir), "summary": last}
+        status = last["reason"] if last["reason"] in evidence.DEADLINES else "incomplete"
+        return {"cohort_id": cid, "status": status, "path": str(rdir), "summary": last}
 
     async def _backoff(r, rdir, attempt, last, delay):
         cid = r["cohort_id"]
@@ -474,6 +489,9 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
         results.append(result)
         if result["status"] in ("archived", "complete", "skipped_archived"):
             index["completed"] += 1
+        elif cfg.get("pilot_stage") == "check" and result["status"] in evidence.DEADLINES:
+            # Stop admissions without cancelling other swarms already in flight.
+            index["stop"] = f"Pilot check stopped at {result['path']} with {result['status']}"
 
     try:
         while queues or active or retrying or to_seal or sealing:
@@ -481,7 +499,7 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
                 row, path, remove = to_seal.popleft()
                 sealing[asyncio.create_task(_seal(row, path, remove))] = row
             wake_at = None
-            while queues and not budget.stopped and len(to_seal) < max_pending_seals:
+            while queues and not (budget.stopped or index["stop"]) and len(to_seal) < max_pending_seals:
                 admitted = False
                 # Keep each model FIFO, fit larger ready swarms first, rotate ties.
                 for al in sorted(queues, key=lambda a: -queues[a][0][0]["population"]):
@@ -567,7 +585,7 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
                     queue_seal(row, Path(result["path"]), arch["remove_source"])
                 else:
                     record(result)
-            index["stop"] = budget.stopped
+            index["stop"] = budget.stopped or index["stop"]
     finally:
         for task in (*active, *retrying):
             task.cancel()
@@ -582,7 +600,8 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
                 result = {"cohort_id": row["cohort_id"], "status": "incomplete",
                           "path": result["path"], "summary": result["summary"]}
             record(result)
-        index["stop"] = budget.stopped or ("interrupted" if active or retrying or queues or to_seal or sealing else "")
+        index["stop"] = budget.stopped or index["stop"] or (
+            "interrupted" if active or retrying or queues or to_seal or sealing else "")
         for row, path, _ in to_seal:
             record({"cohort_id": row["cohort_id"], "status": "pending_archive", "path": str(path)})
         for queue in queues.values():
@@ -662,7 +681,7 @@ def main() -> int:
         if (not cfg["archiving"]["enabled"] or any(cfg[k] != defaults[k] for k in (
                 "thinking_level", "cohort_seconds", "cohort_idle_seconds", "max_turns_per_agent",
                 "max_identical_tool_turns", "command_timeout_seconds", "max_output_tokens",
-                "max_tool_output_chars"))):
+                "max_tool_output_chars", "request_timeout_seconds"))):
             ap.error("--pilot requires archiving and the registered study budgets")
         cfg["pilot_stage"] = args.pilot
         args.populations = cfg["pilot"]["populations"]
@@ -700,9 +719,12 @@ def main() -> int:
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),
+            "terminal_deadlines": Counter(s for s, _ in plan.states if s in evidence.DEADLINES),
             "pending_by_population": Counter(r["population"] for r in pending),
             "max_turns_per_agent": cfg["max_turns_per_agent"], "cohort_seconds": cfg["cohort_seconds"],
             "cohort_idle_seconds": cfg["cohort_idle_seconds"],
+            "request_timeout_seconds": cfg["request_timeout_seconds"],
+            "command_timeout_seconds": cfg["command_timeout_seconds"],
             "max_identical_tool_turns": cfg["max_identical_tool_turns"], "clock": CLOCK,
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],
@@ -735,6 +757,9 @@ def main() -> int:
         ap.error(str(exc))
     bad = res["total"] - res["completed"]
     print(f"Completed or reused {res['total'] - bad}/{res['total']} cohorts ({bad} incomplete)", flush=True)
+    for entry in res["runs"]:
+        if entry["status"] in evidence.DEADLINES:
+            print(f"{entry['cohort_id']}: {entry['status']} (terminal, evidence at {entry['path']})", flush=True)
     if res["stop"]:
         print(res["stop"], flush=True)
     for alias, stats in res["usage"].items():

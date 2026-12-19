@@ -83,9 +83,10 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
         sse = ": ping\n\n" + "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
         client._client.send = AsyncMock(return_value=httpx.Response(
             200, headers={"content-type": "text/event-stream"}, content=sse))
-        with patch("swarmorg.client.perf_counter", side_effect=[10, 11, 11.25, 12.5]):
+        with patch("swarmorg.client.perf_counter", side_effect=[10, 11, 11.25, 12, 12.5]):
             result = await client.chat_completion({"stream": True, "session_id": "not-in-metrics"})
         self.assertEqual(result["_timing"], {"http_ms": 1500, "turn_ms": 2500, "ttft_ms": 250,
+                                             "admission_ms": 1000, "last_output_ms": 1000,
                                              "attempts": 1, "cache_hints": ["session_id"]})
         self.assertNotIn("_timing", result["choices"][0]["message"])
         self.assertEqual((client.stats["tokens"], client.stats["cached_tokens"], client.stats["cache_write_tokens"]),

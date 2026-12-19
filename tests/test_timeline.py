@@ -1,6 +1,8 @@
 """Real shared-file order, private transcript clocks and incomplete evidence."""
 import asyncio
 import gzip
+import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -10,7 +12,46 @@ from unittest.mock import Mock
 from swarmorg.analyze import analyze_cohort
 from swarmorg.evidence import require_complete_source
 from swarmorg.run import load_config, run_cohort, select_models
-from swarmorg.timeline import TIMELINE
+from swarmorg.timeline import CLOCK, TIMELINE, Timeline, audit_timeline
+from swarmorg.turns import TurnAudit
+
+
+class TimelineValidationTests(unittest.TestCase):
+    def test_legacy_opens_still_require_a_live_command(self):
+        stream = io.BytesIO()
+        clock = Timeline(stream)
+        clock.record("response", "A", 1)
+        start = clock.record("tool_start", "A", 1, tool="bash", call_id="c")
+        event = {"actor": "A", "turn": 1, "path": "old", "inode": 7}
+        clock.project_open(event)
+        clock.record("tool_end", "A", 1, call_id="c", start_seq=start["seq"])
+        legacy = audit_timeline(io.BytesIO(stream.getvalue()))
+        self.assertEqual(legacy["first"]["old"]["actor"], "A")
+        self.assertEqual(legacy["close_write_snapshots"], {})
+        clock.project_open(event)
+        with self.assertRaisesRegex(ValueError, "outside active command"):
+            audit_timeline(io.BytesIO(stream.getvalue()))
+
+    def test_close_notifications_are_unattributed_and_counted_separately(self):
+        stream = io.BytesIO()
+        clock = Timeline(stream)
+        obs = {"path": "joint", "inode": 42, "pid": 0, "bytes": 8, "mtime_ns": 1, "ctime_ns": 2}
+        clock.project_close_write({**obs, "snapshot": "hashed", "sha256": "a" * 64})
+        clock.project_close_write({**obs, "snapshot": "changed"})
+        audit = audit_timeline(io.BytesIO(stream.getvalue()))
+        summary = {"timeline_events": 2, "exit_details": {},
+                   "final": {"project_open_count": 0, "project_close_write_count": 2}}
+        report = TurnAudit().check_timeline({"clock": CLOCK}, summary, audit)
+        self.assertEqual(report["project_close_write_snapshots"], {"hashed": 1, "changed": 1})
+        self.assertEqual(report["first_project_open"], {})
+        summary["final"]["project_close_write_count"] = 1
+        with self.assertRaisesRegex(ValueError, "timeline"):
+            TurnAudit().check_timeline({"clock": CLOCK}, summary, audit)
+        row = json.loads(stream.getvalue().splitlines()[0])
+        for altered in ({"actor": "Research01"}, {"turn": 2}, {"sha256": "short"},
+                        {"snapshot": "unavailable"}, {"bytes": -1}):
+            with self.subTest(altered=altered), self.assertRaisesRegex(ValueError, "writable-close"):
+                audit_timeline(io.BytesIO(json.dumps({**row, **altered}).encode()))
 
 
 class TimelineTests(unittest.IsolatedAsyncioTestCase):
@@ -57,10 +98,20 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
         events = list(map(json.loads, lines))
         self.assertEqual([e["seq"] for e in events], list(range(1, len(events) + 1)))
         self.assertEqual([e["elapsed_ns"] for e in events], sorted(e["elapsed_ns"] for e in events))
-        opens = [e for e in events if e.get("path") == "nested/joint.txt"]
+        joint = [e for e in events if e.get("path") == "nested/joint.txt"]
+        opens = [e for e in joint if e["event"] == "project_open"]
         self.assertEqual([e["actor"] for e in opens], ["Research01", "Research02"])
+        closes = [e for e in joint if e["event"] == "project_close_write"]
+        self.assertEqual(len(closes), 1)
+        self.assertIsNone(closes[0]["actor"])
+        self.assertEqual(closes[0]["sha256"], hashlib.sha256(b"value\n").hexdigest())
+        self.assertLess(opens[0]["seq"], closes[0]["seq"])
+        self.assertEqual(opens[1]["bytes"], 6)
+        self.assertEqual(opens[1]["sha256"], closes[0]["sha256"])
+        self.assertEqual(closes[0]["inode"], opens[1]["inode"])
         self.assertEqual(next(e["actor"] for e in events if e["event"] == "tool_end"), "Research02")
         report = analyze_cohort(out, audit_turns=True, include_scores=True)
+        self.assertEqual(report["timeline"]["project_close_write_snapshots"], {"hashed": 2})
         first = report["timeline"]["first_project_open"]["nested/joint.txt"]
         self.assertEqual((first["seq"], first["actor"]), (opens[0]["seq"], "Research01"))
         for file in (out / "transcripts").glob("*.json.gz"):
@@ -84,7 +135,7 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
         cfg["api_base"] = "https://gateway.invalid/v1"
         out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "detached"
         command = (
-            "nohup sh -c 'i=0; while [ $i -lt 500 ]; do "
+            "nohup setsid sh -c 'i=0; while [ $i -lt 500 ]; do "
             "echo x > /var/tmp/exports/project/bg_${$}_$i.txt; i=$((i+1)); done' "
             "</dev/null >/dev/null 2>&1 & sleep 0.05"
         )
@@ -106,5 +157,8 @@ class TimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(summary["complete"], summary.get("errors"))
         self.assertIsNone(summary["final"].get("project_open_error"))
         self.assertGreater(summary["final"]["project_open_count"], 0)
+        self.assertGreater(summary["final"]["project_close_write_count"], 0)
         report = analyze_cohort(out, include_scores=True, audit_turns=True)
         self.assertEqual(report["timeline"]["project_opens"], summary["final"]["project_open_count"])
+        self.assertEqual(report["timeline"]["project_close_write_count"],
+                         summary["final"]["project_close_write_count"])

@@ -1,6 +1,7 @@
 """Async HTTP/1.1 OpenAI-compatible chat client with 400 parameter auto-adaptation, retries, TPM pacing, and cost guardrails."""
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
@@ -14,12 +15,13 @@ import httpx
 
 from swarmorg import prompt_cache
 from swarmorg.identity import ModelIdentityError
-from swarmorg.telemetry import count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
+from swarmorg.telemetry import AttemptTiming, count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
 STREAM_INTERRUPTED = frozenset({"upstream_stream_interrupted", "stream_interrupted"})
 _HINT_GRACE_SECONDS = 0.2
+_FAULT_THRESHOLD = 3
 _RESET_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+)ms)?")
 
 
@@ -72,10 +74,12 @@ class RequestWindow:
         self.window_tokens = self.inflight_estimate = 0
         self.cooldown = 0.0
         self.generation = self._successes = 0
+        self._faults = 0
         self._saturated = False
         self._recover_to = self.limit
         self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0,
-                      "queued": 0, "peak_queued": 0, "reservation_waits": 0}
+                      "queued": 0, "peak_queued": 0, "reservation_waits": 0,
+                      "transport_failures": 0, "transport_pauses": 0}
 
     async def __aenter__(self):
         if self._stopped:
@@ -202,11 +206,27 @@ class RequestWindow:
         self.limit = max(1, self.limit // 2)
         self.stats.update(current_limit=self.limit, backoffs=self.generation)
 
+    def transport_failure(self, generation: int, delay: float):
+        """Pause a failing route. Only the next real request probes its recovery."""
+        self.stats["transport_failures"] += 1
+        if generation != self.generation:
+            return
+        self._faults += 1
+        if self._faults >= _FAULT_THRESHOLD:
+            # One slow stream is not congestion. A failed probe reopens the pause
+            # immediately, and an old in-flight success cannot close it.
+            self.overload(generation, max(3.0, delay))
+            self.limit = self.stats["current_limit"] = 1
+            self.stats["transport_pauses"] += 1
+
     async def success(self, generation: int):
         # Recovery can restore the previous limit. Growth beyond it requires
         # real simultaneous sends, not a long series of low-volume turns.
         target = self.ceiling if self._saturated else self._recover_to
-        if generation != self.generation or self.limit >= target or self._stopped:
+        if generation != self.generation or self._stopped:
+            return
+        self._faults = 0
+        if self.limit >= target:
             return
         self._successes += 1
         if self._successes >= self.limit:
@@ -375,7 +395,8 @@ def _is_content_filter(low: str, error: Any) -> bool:
     )
 
 
-async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
+async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
+                     on_stream_output: Callable[[], None] | None) -> dict[str, Any]:
     """Reassemble OpenAI-compatible SSE chunks into a chat.completion object."""
     rid, model, role, finish = "", "", "assistant", None
     model_conflict = False
@@ -387,7 +408,7 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
     tcs: dict[int, dict[str, Any]] = {}
     call_indexes: dict[str, int] = {}
     usage = {}
-    first_output_at = None
+    timing.stage = "first_output"
     error = None
     saw_chunk = False
     async for line in resp.aiter_lines():
@@ -428,21 +449,21 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
             error = c0["error"]
         if c0.get("finish_reason"):
             finish = c0["finish_reason"]
+            timing.stage = "trailer"
         delta = c0.get("delta")
         if not isinstance(delta, dict):
             continue
         if delta.get("role"):
             role = delta["role"]
-        if isinstance(delta.get("content"), str) and delta["content"]:
-            content.append(delta["content"])
-        if isinstance(delta.get("reasoning"), str) and delta["reasoning"]:
-            reasoning.append(delta["reasoning"])
-        if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
-            reasoning_content.append(delta["reasoning_content"])
-        if isinstance(delta.get("refusal"), str) and delta["refusal"]:
-            refusal.append(delta["refusal"])
+        produced = False
+        for key, parts in (("content", content), ("reasoning", reasoning),
+                           ("reasoning_content", reasoning_content), ("refusal", refusal)):
+            if isinstance(delta.get(key), str) and delta[key]:
+                parts.append(delta[key])
+                produced = True
         if isinstance(delta.get("reasoning_details"), list):
             reasoning_details.extend(delta["reasoning_details"])
+            produced |= any(delta["reasoning_details"])
         for tc in delta.get("tool_calls") or ():
             if not isinstance(tc, dict):
                 raise RequestRejected("Malformed streamed tool call")
@@ -474,8 +495,10 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                 if k == "function" and isinstance(v, dict):
                     if isinstance(v.get("name"), str) and v["name"] and v["name"] != cur["function"]["name"]:
                         cur["function"]["name"] += v["name"]
+                        produced = True
                     if isinstance(v.get("arguments"), str) and v["arguments"]:
                         cur["function"]["arguments"].append(v["arguments"])
+                        produced = True
                 elif k == "function":
                     if v is not None:
                         raise RequestRejected("Malformed streamed tool function")
@@ -483,9 +506,10 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                     cur["type"] = v
                 elif v is not None:
                     cur[k] = v
-        if first_output_at is None and (content or reasoning or reasoning_content or reasoning_details or refusal
-                                        or any(c["function"]["name"] or c["function"]["arguments"] for c in tcs.values())):
-            first_output_at = perf_counter()
+        if produced:
+            timing.output(perf_counter())
+            if on_stream_output is not None:
+                on_stream_output()
     if not saw_chunk:
         raise json.JSONDecodeError("Empty SSE stream", "", 0)
     msg: dict[str, Any] = {"role": role, "content": "".join(content) if content else (None if tcs else "")}
@@ -508,8 +532,6 @@ async def _parse_sse(resp: httpx.Response) -> dict[str, Any]:
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
     if usage:
         out["usage"] = usage
-    if first_output_at is not None:
-        out["_first_output_at"] = first_output_at
     if model_conflict:
         out["_model_conflict"] = True
     if error is not None:
@@ -525,8 +547,11 @@ def _compact_json(value) -> bytes:
 class ActorRequest(dict):
     """Runner-owned: append-only messages and immutable tools/options."""
 
-    def __init__(self, **fields):
+    def __init__(self, *, on_stream_output: Callable[[], None] | None = None, **fields):
         super().__init__(fields)
+        # Cohorts can share a client. Keep the watchdog callback local to this
+        # actor and outside both the request payload and the transcript.
+        self.on_stream_output = on_stream_output
         self._history = fields["messages"]
         self._encoded = 0
         self._parts: list[bytes] = []
@@ -591,6 +616,8 @@ class ChatClient:
         if router or cache_mode == "off":
             self._hint_ready.set()
         self.stats = {"requests": 0, "cancelled_requests": 0, "retries": 0, "rate_limits": 0, "incomplete_streams": 0,
+                      "timeout_stages": {}, "last_timeout": None,
+                      "cancellation_stages": {}, "last_cancellation": None,
                       "disabled_cache_fields": [], "usage_records": 0, "missing_usage_responses": 0,
                       "missing_usage_causes": {}, "json_fallback": False,
                       "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
@@ -641,7 +668,8 @@ class ChatClient:
             self._routing = "axonhub"
 
     async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool,
-                    routing: dict[str, str]) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
+                    routing: dict[str, str], timing: AttemptTiming,
+                    on_stream_output: Callable[[], None] | None) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
         self.pacing.start(est)
         self.gateway.start(est)
         self.stats["requests"] += 1
@@ -654,13 +682,14 @@ class ChatClient:
             async with asyncio.timeout(self.request_timeout):
                 if stream:
                     async with self._client.stream("POST", url, content=raw, **options) as resp:
+                        timing.stage = "body"
                         self._check_headers(resp.headers)
                         ct = (resp.headers.get("content-type") or "").lower()
                         if resp.status_code == 200:
                             saw_200 = True
                             self._hint_ready.set()
                             if "text/event-stream" in ct:
-                                return 200, resp.headers, await _parse_sse(resp), b""
+                                return 200, resp.headers, await _parse_sse(resp, timing, on_stream_output), b""
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw, **options)
                 self._check_headers(resp.headers)
@@ -669,8 +698,11 @@ class ChatClient:
             # A peer can fail while this request is connecting or streaming.
             # We cannot infer whether the gateway received or billed it.
             self.stats["cancelled_requests"] += 1
+            timing.record_interruption(self.stats, "cancellation", perf_counter(), attempt)
             raise
         except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected) as exc:
+            if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                timing.record_interruption(self.stats, "timeout", perf_counter(), attempt)
             if saw_200:
                 # As with unreadable JSON, do not retry unknown spend under a hard cap.
                 self._record({}, est, cause=type(exc).__name__)
@@ -725,10 +757,15 @@ class ChatClient:
     async def _complete(self, request_body: dict[str, Any], turn_start: float) -> dict[str, Any]:
         url = f"{self.api_base}/chat/completions"
         adapted = None
+        on_output = request_body.on_stream_output if isinstance(request_body, ActorRequest) else None
         for attempt in range(1, self.max_retries + 1):
+            # Include hint negotiation, request preparation and window waits.
+            # A previous HTTP send and its retry sleep belong to turn_ms only.
+            queued = turn_start if attempt == 1 else perf_counter()
             retry_after = None
             status = None
             last_error = None
+            transport_fault = global_scope = False
             try:
                 while True:
                     self.budget.check()
@@ -759,13 +796,16 @@ class ChatClient:
                             continue
                         routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()
+                        clock = AttemptTiming(http_start, round(1000 * (http_start - queued), 3))
                         # Even on JSON fallback, observe the response status before
                         # reading the body so a broken HTTP 200 stays accountable.
                         status, headers, data, raw_resp = await self._post(
-                            url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing)
+                            url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing,
+                            timing=clock, on_stream_output=on_output)
                         http_end = perf_counter()
                     break
                 retry_after = _retry_after(headers)
+                global_scope = headers.get("x-ratelimit-scope", "").strip().lower() == "global"
                 streamed = data is not None
                 if data is None:
                     try:
@@ -815,11 +855,9 @@ class ChatClient:
                             self._note_headers(headers)
                             await self.pacing.success(generation)
                             await self.gateway.success(shared_generation)
-                            first = data.pop("_first_output_at", None) if streamed else None
                             # Operator-only metadata; only choice.message enters the next request.
                             timing = {
-                                "ttft_ms": round(1000 * (first - http_start), 3) if first is not None else None,
-                                "http_ms": round(1000 * (http_end - http_start), 3),
+                                **clock.metrics(http_end),
                                 "turn_ms": round(1000 * (http_end - turn_start), 3),
                                 "attempts": attempt,
                                 "cache_hints": [name for name in prompt_cache.FIELDS if name in adapted] + list(routing),
@@ -837,10 +875,15 @@ class ChatClient:
             except _IncompleteStream as exc:
                 # The actor has not seen this message and no tools in it have been dispatched.
                 self.stats["incomplete_streams"] += 1
+                transport_fault = True
                 detail, status = str(exc), None
             except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 detail = f"{type(exc).__name__}: {exc}"
                 status = None
+                transport_fault = isinstance(exc, (TimeoutError, httpx.TransportError))
+                # Connection establishment targets the common gateway. A slow
+                # generation or an unscoped 502 only implicates this model.
+                global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
             low = detail.lower()
             if status in AUTH_FATAL:
@@ -868,11 +911,11 @@ class ChatClient:
             delay += random.uniform(0, min(0.5, max(0.01, delay * 0.1)))
             if status == 429:
                 self.stats["rate_limits"] += 1
+            window, epoch = (self.gateway, shared_generation) if global_scope else (self.pacing, generation)
             if shared_cooldown:
-                if headers.get("x-ratelimit-scope", "").strip().lower() == "global":
-                    self.gateway.overload(shared_generation, delay)
-                else:
-                    self.pacing.overload(generation, delay)
+                window.overload(epoch, delay)
+            elif transport_fault or status in (408, 502, 504):
+                window.transport_failure(epoch, delay)
             self.budget.check()  # A billed failure may have exhausted the invocation budget.
             if attempt == self.max_retries:
                 raise RetryExhausted(f"Request failed after {attempt} attempts ({status}): {detail[:400]}", delay)

@@ -107,22 +107,52 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     N, actors = int(reg["population"]), sorted(summ.get("usage", {}))
     aset, seeds = set(actors), set(reg.get("initial_project_sha256", {}))
     sends, bc, dm, ch, ch_names = Counter(), 0, 0, 0, []
-    dpairs, tpairs, readers = set(), set(), set()
+    readers, peer_readers, dpairs = set(), set(), set()
+    read_calls = empty_read_calls = direct_exited_targets = 0
+    by_scope = {"direct": set(), "channel": set(), "public": set()}
+    channel_first_reads = {"all": 0, "channel": 0, "unknown": 0}
+    channel_ids, seen_channel_reads = set(), set()
     if comms:
         ch_names = [c["name"] for c in comms.get("channels", [])]
-        for m in comms.get("messages", []):
+        exits = summ.get("exit_details", {})
+        for pos, m in enumerate(comms.get("messages", []), 1):
             if (s := m.get("sender")) in aset:
                 sends[s] += 1
                 if m.get("scope") == "public": bc += 1
-                elif m.get("scope") == "channel": ch += 1
-                elif m.get("scope") == "direct": dm += 1
+                elif m.get("scope") == "channel":
+                    ch += 1
+                    if m.get("id"):
+                        channel_ids.add(m["id"])
+                elif m.get("scope") == "direct":
+                    dm += 1
+                    # Older buses posted DMs even after an inbox closed.
+                    # New buses exclude those targets and record a receipt.
+                    direct_exited_targets += sum(
+                        peer != s and exits.get(peer, {}).get("messages_at_exit", pos) < pos
+                        for peer in m.get("recipients", [])
+                    )
         for ev in comms.get("receipts", []):
+            if ev.get("op") == "direct_exited":
+                direct_exited_targets += len(ev["recipients"])
             if ev.get("op") in ("read", "read_empty") and (r := ev.get("actor")) in aset:
                 readers.add(r)
+                read_calls += 1
+                empty_read_calls += int(ev["op"] == "read_empty")
                 for m in ev.get("messages", []):
                     if (s := m.get("sender")) in aset and s != r:
+                        peer_readers.add(r)
                         dpairs.add((s, r))
-                        if m.get("scope") in ("direct", "channel"): tpairs.add((s, r))
+                        if m.get("scope") in by_scope:
+                            by_scope[m["scope"]].add((s, r))
+                        # The channel is the publication scope. The receipt
+                        # records how the reader first retrieved that post.
+                        mid = m.get("id")
+                        if mid and (mid in channel_ids or m.get("scope") == "channel") and (mid, r) not in seen_channel_reads:
+                            seen_channel_reads.add((mid, r))
+                            scope = str(ev.get("scope") or "").strip().lower()
+                            if scope in ("channel", "channels") or scope.startswith("#"):
+                                scope = "channel"
+                            channel_first_reads[scope if scope in ("all", "channel") else "unknown"] += 1
 
     def _lcc(pairs):
         rp = {tuple(sorted((u, v))) for (u, v) in pairs if (v, u) in pairs}
@@ -143,7 +173,15 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         return rp, (best if rp else (1 if actors else 0)), [len(adj[a]) for a in actors]
 
     rp, lcc, deg = _lcc(dpairs)
-    trp, tlcc, _ = _lcc(tpairs)
+    # Preserve historical targeted_* (DM plus open topics) and readers_pct
+    # (including empty polls). Use separate scopes for new comparisons.
+    trp, tlcc, _ = _lcc(by_scope["direct"] | by_scope["channel"])
+    scope_stats = {}
+    for scope, edges in by_scope.items():
+        prefix = "dm" if scope == "direct" else scope
+        mutual, largest, _ = _lcc(edges)
+        scope_stats[f"{prefix}_reciprocal_pairs"] = len(mutual)
+        scope_stats[f"{prefix}_lcc"] = largest
     svec = [sends.get(a, 0) for a in actors]
     tot = sum(svec)
     proj = final.get("project", {})
@@ -180,6 +218,10 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "prompt_cache": reg.get("prompt_cache"), "cache_hints": reg.get("cache_hints"),
         "comms_mode": (reg.get("comms") or {}).get("mode", "native"),
         "senders_pct": round(100 * sum(x > 0 for x in svec) / N, 1), "readers_pct": round(100 * len(readers) / N, 1),
+        "peer_readers_pct": round(100 * len(peer_readers) / N, 1),
+        "read_calls": read_calls, "empty_read_calls": empty_read_calls,
+        "channel_first_reads_by_scope": channel_first_reads,
+        "direct_exited_targets": direct_exited_targets, **scope_stats,
         "total_msgs": tot, "broadcast_msgs": bc, "dm_msgs": dm, "channel_msgs": ch,
         "channels_created": len(ch_names), "channel_names": ch_names[:10],
         "reciprocal_pairs": len(rp), "targeted_reciprocal_pairs": len(trp),
@@ -234,8 +276,8 @@ def main() -> None:
     if args.at_tokens is not None:
         extra += f" At {args.at_tokens} tokens |"
     if args.audit_turns:
-        extra += " Reason | Median/cap | Stopped by cap | Capped on fresh read | Read-send-read |"
-    print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | TargLCC | Files | Code | Audits |" + extra)
+        extra += " Reason | Median/cap | Stopped by cap | Capped on fresh read | New peer message after send + next turn |"
+    print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | DM LCC | Files | Code | Audits |" + extra)
     print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" + " --- |" * extra.count("|"))
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
         values = ""
@@ -252,10 +294,10 @@ def main() -> None:
             b = r["turn_budget"]
             c = b["communication"] or {}
             values += (f" {r['reason']} | {b['median_turns']:g}/{b['max_turns_per_agent']} | {b['stopped_by_cap']} |"
-                       f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_read', '—')} |")
+                       f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_new_read_with_followup', '—')} |")
         print(f"| {r['model']} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
               f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
-              f"{r['targeted_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
+              f"{r['dm_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
 
 
 if __name__ == "__main__":

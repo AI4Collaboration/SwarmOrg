@@ -178,6 +178,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["max_agent_turns"], 2_851_200)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
                          (50, 7200, 600))
+        self.assertEqual((plan["command_timeout_seconds"], plan["request_timeout_seconds"]), (30, 300))
+        self.assertEqual(plan["terminal_deadlines"], {})
         self.assertEqual(plan["pending_cohorts"], 990)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
@@ -205,9 +207,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def test_pilot_rejects_partial_rosters_and_budget_overrides_before_spend(self):
         override = self.root / "options.json"
         override.write_text('{"max_identical_tool_turns": 2}')
+        timeout = self.root / "timeout.json"
+        timeout.write_text('{"request_timeout_seconds": 1}')
         for extra in (["--models", "haiku"], ["--tasks", "open-cap-set"], ["--populations", "128"],
                       ["--repeats", "1"], ["--max-turns", "12"], ["--cohort-seconds", "300"],
-                      ["--config", str(override)], ["--no-analyze"]):
+                      ["--config", str(override)], ["--config", str(timeout)], ["--no-analyze"]):
             args = ["swarmorg-run", "--pilot", "check", "--base-url", "http://localhost/v1",
                     "--execute", "--allow-paid", *extra]
             with self.subTest(extra=extra), patch("sys.argv", args), patch("sys.stderr", new_callable=io.StringIO), \
@@ -365,7 +369,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def test_one_gateway_for_all_families_with_explicit_deployment_mapping(self):
         base = "https://gateway.invalid/v1"
         roster = load_config()["models"]
-        result = {"total": 22, "completed": 22, "stop": "", "usage": {}}
+        result = {"total": 22, "completed": 22, "stop": "", "usage": {}, "runs": []}
         mapping = self.root / "map.json"
         mapping.write_text('{"neon":"gateway/neon-deployment"}')
         args = ["swarmorg-run", "--pilot", "check", "--model-map", str(mapping), "--execute", "--allow-paid"]
@@ -667,7 +671,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             (502, {"usage": {"total_tokens": 100}}, "provider_rejected"),
             (502, {}, "export_error"),
         )):
-            with self.subTest(expected=expected), patch.object(RunBudget, "_wait", new_callable=AsyncMock) as wait, \
+            with self.subTest(expected=expected), \
                  patch.object(httpx.AsyncClient, "send", return_value=httpx.Response(code, json=payload)):
                 self.cfg.update(max_retries=1, max_run_tokens=100)
                 if expected == "export_error":
@@ -676,7 +680,9 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                                               api_key="mock", out_root=self.root / str(i))
                 self.assertEqual(result["runs"][0]["summary"]["reason"], expected)
                 self.assertEqual(result["retry_history"], [])
-                wait.assert_not_called()
+                # A shared cooldown may pause siblings even with no retry.
+                self.assertEqual(result["usage"]["mock"]["retries"], 0)
+                self.assertFalse(list((self.root / str(i)).rglob("*-attempt-*")))
 
     async def test_cooling_model_yields_capacity_and_does_not_end_the_queue_early(self):
         self.cfg["scheduler"].update(max_concurrent_agents=128, max_agents_per_model=128)
@@ -1094,7 +1100,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post.await_count, 32)
 
     async def test_crash_receipts_are_written_before_inference_and_before_sealing(self):
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.cfg["archiving"]["scratch_dir"] = str(scratch)
         rows = self.plan(tasks=["open-cap-set"])
         cid = rows[0]["cohort_id"]
@@ -1301,13 +1307,15 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
         self.sandbox.kill_actor.side_effect = on_exit
         await asyncio.wait_for(self.run_one(respond), timeout=2)
-        audit = analyze_cohort(self.root / "test", audit_turns=True)["turn_budget"]
+        report = analyze_cohort(self.root / "test", audit_turns=True)
+        audit = report["turn_budget"]
         actor = audit["agents"]["Research01"]
         self.assertEqual(audit["early_final_answers"], 2)
         self.assertEqual((actor["turns"], actor["unused_turns"]), (1, 49))
         self.assertEqual(actor["exit"]["reason"], "final_answer")
         self.assertEqual(actor["exit"]["unread_at_exit"]["direct"], 1)
-        self.assertEqual(actor["peer_messages_after_exit"], 1)
+        self.assertEqual(actor["peer_messages_after_exit"], 0)
+        self.assertEqual(report["direct_exited_targets"], 1)
         self.assertIsNone(actor["first_peer_read"])
 
     async def test_only_identical_consecutive_tool_results_stop(self):
@@ -1389,17 +1397,148 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_deadline_cancels_straggler_and_keeps_partial_evidence(self):
         self.cfg["cohort_seconds"] = 0.06
 
-        async def stalled(req):
+        async def generating(req):
             if "Research01," in req["messages"][0]["content"]:
-                await asyncio.Event().wait()
+                while True:
+                    req.on_stream_output()
+                    await asyncio.sleep(0.01)
             return answer()
 
-        summary = await asyncio.wait_for(self.run_one(stalled, 2), timeout=2)
+        summary = await asyncio.wait_for(self.run_one(generating, 2), timeout=2)
         self.assertEqual(summary["reason"], "time_limit")
         self.assertFalse(summary["complete"])
         self.assertEqual(summary["finished"], {"Research01": "cancelled", "Research02": "final_answer"})
         self.assertEqual(len(list((self.root / "test/transcripts").glob("*.json.gz"))), 2)
         self.sandbox.close.assert_called_once()
+
+    async def test_pilot_check_deadline_stops_new_admissions_and_expansion(self):
+        self.cfg["pilot_stage"] = "check"
+        rows = self.plan(populations=(64, 128), tasks=self.cfg["pilot"]["tasks"][:1])
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+
+        async def deadline(*, out_dir, **kwargs):
+            summary = {"complete": False, "reason": "idle_timeout"}
+            out_dir.mkdir(parents=True)
+            (out_dir / "summary.json").write_text(json.dumps(summary))
+            return summary
+
+        with patch.object(run, "run_cohort", side_effect=deadline) as dispatch:
+            first = await execute_matrix(**args)
+            self.assertIn("idle_timeout", first["stop"])
+            self.assertEqual([r["status"] for r in first["runs"]], ["idle_timeout", "not_started"])
+            with self.assertRaisesRegex(ValueError, "mock N=64.*idle_timeout"):
+                await execute_matrix(**args)
+            self.cfg["pilot_stage"] = "complete"
+            with self.assertRaisesRegex(ValueError, "expansion blocked.*idle_timeout"):
+                await execute_matrix(**args)
+            self.assertEqual(dispatch.await_count, 1)
+
+    async def test_completed_archive_cannot_hide_a_previous_deadline(self):
+        rows = self.plan(tasks=["open-cap-set"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()):
+            await execute_matrix(rows=rows, cfg=self.cfg, api_key="mock", out_root=self.root)
+        cid = rows[0]["cohort_id"]
+        previous = self.root / "mock" / "n16" / f"{cid}-attempt-02"
+        previous.mkdir()
+        (previous / "summary.json").write_text('{"complete":false,"reason":"time_limit"}')
+        with self.assertRaisesRegex(ValueError, "Conflicting timeout and completion"):
+            list(_preflight(rows, self.cfg, self.root))
+        (previous / "summary.json").unlink()
+        ledger = self.root / "invocations" / "earlier.json"
+        ledger.parent.mkdir(exist_ok=True)
+        ledger.write_text(json.dumps({"runs": [{"cohort_id": cid, "status": "incomplete",
+                                                "summary": {"reason": "time_limit"}}]}))
+        with self.assertRaisesRegex(ValueError, "Conflicting timeout and completion"):
+            list(_preflight(rows, self.cfg, self.root))
+
+    async def test_deadlines_are_terminal_across_invocations_and_scratch_loss(self):
+        self.cfg["archiving"]["scratch_dir"] = str(self.root / "scratch")
+        out = self.root / "out"
+        rows = self.plan(tasks=["open-cap-set", "open-heilbronn-triangle", "ale-ahc002"])
+        args = dict(rows=rows, cfg=self.cfg, api_key="mock", out_root=out)
+
+        async def deadline(*, task_id, out_dir, **kwargs):
+            reason = "idle_timeout" if task_id == rows[0]["task"] else "time_limit"
+            summary = {"complete": False, "reason": reason}
+            out_dir.mkdir(parents=True)
+            (out_dir / "summary.json").write_text(json.dumps(summary))
+            return summary
+
+        with patch.object(run, "run_cohort", side_effect=deadline) as dispatch:
+            first = await execute_matrix(**{**args, "rows": rows[:2]})
+            self.assertEqual(dispatch.await_count, 2)
+        self.assertEqual(first["completed"], 0)
+        self.assertEqual({r["status"] for r in first["runs"]}, {"time_limit", "idle_timeout"})
+        plan = list(_preflight(rows, self.cfg, out))
+        self.assertEqual([state for state, _ in plan], ["idle_timeout", "time_limit", "pending"])
+        with patch.object(ChatClient, "chat_completion", return_value=answer()) as post:
+            for _ in range(2):
+                result = await execute_matrix(**args)
+                self.assertEqual(result["completed"], 1)
+                self.assertEqual(post.await_count, 16)
+        self.assertFalse(list(self.root.rglob("*-attempt-02")))
+        (plan[0][1] / "summary.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing timeout evidence"):
+            list(_preflight(rows, self.cfg, out))
+
+    async def test_late_dm_reports_exit_and_does_not_create_a_message(self):
+        exited = asyncio.Event()
+
+        async def kill(actor):
+            if actor == "Research01":
+                exited.set()
+
+        async def respond(req):
+            messages = req["messages"]
+            if "Research01," in messages[0]["content"]:
+                return answer()
+            await exited.wait()
+            if len(messages) == 1:
+                response = answer(command="unused", reason="tool_calls")
+                call, = response["choices"][0]["message"]["tool_calls"]
+                call["function"] = {"name": "send_message", "arguments": json.dumps(
+                    {"to": "Research01", "body": "I have a correction."})}
+                return response
+            receipt = json.loads(messages[-1]["content"])
+            self.assertFalse(receipt["ok"])
+            self.assertEqual(receipt["direct_exited"], ["Research01"])
+            self.assertEqual(receipt["posted"], 0)
+            return answer()
+
+        self.sandbox.kill_actor.side_effect = kill
+        summary = await asyncio.wait_for(self.run_one(respond), timeout=3)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["messages"], 0)
+        report = analyze_cohort(self.root / "test", audit_turns=True)
+        self.assertEqual(report["direct_exited_targets"], 1)
+
+    async def test_stream_activity_extends_idle_window_without_changing_the_deadline(self):
+        self.cfg.update(cohort_seconds=3, cohort_idle_seconds=0.15)
+
+        async def slow_generation(req):
+            self.assertNotIn("on_stream_output", req)
+            for _ in range(6):
+                await asyncio.sleep(0.04)
+                req.on_stream_output()
+            return answer()
+
+        self.assertTrue((await self.run_one(slow_generation))["complete"])
+
+    async def test_environment_limits_visible_before_the_first_tool_and_actual_timeouts_flagged(self):
+        self.cfg.update(command_timeout_seconds=11, max_turns_per_agent=17)
+        self.sandbox.exec_command.return_value = {"exit_code": 124, "timed_out": True}
+
+        async def respond(req):
+            prompt = req["messages"][0]["content"]
+            self.assertIn("11 seconds", prompt)
+            self.assertIn("17 turns", prompt)
+            self.assertIn("11 seconds", req["tools"][0]["function"]["description"])
+            if len(req["messages"]) == 1:
+                return answer(command="sleep 20", reason="tool_calls")
+            self.assertTrue(json.loads(req["messages"][-1]["content"])["timed_out"])
+            return answer()
+
+        self.assertTrue((await self.run_one(respond))["complete"])
 
     async def test_timeout_and_exhausted_transport_retries(self):
         client = self.client(request_timeout=0.02, max_retries=1)

@@ -7,10 +7,35 @@ from swarmorg.comms import MessageBus
 
 
 class MessageBusTests(unittest.TestCase):
+    def test_exit_closes_inbox_without_publishing_failed_sends(self):
+        a, b, c = "Research01", "Research02", "Research03"
+        bus = MessageBus([a, b, c])
+        bus.send_message(a, b, "waiting")
+        bus.mark_exited(b)
+        before = bus.unread_counts(b)
+        self.assertEqual(bus.list_channels(a)["exited"], [b])
+        failed = bus.send_message(a, "r2", "too late")
+        self.assertFalse(failed["ok"])
+        self.assertEqual((failed["posted"], failed["ids"], failed["direct_exited"]), (0, [], [b]))
+        self.assertEqual(bus.total_messages, 1)
+        self.assertFalse(bus.read_messages(b)["ok"])
+        self.assertFalse(bus.send_message(b, "all", "late")["ok"])
+        sent = bus.send_message(a, "all,#lab,r2,r3", "update")
+        self.assertEqual(sent["posted"], 3)
+        self.assertNotIn("delivered", sent)
+        self.assertEqual(sent["direct_enqueued"], [c])
+        self.assertEqual(sent["direct_exited"], [b])
+        self.assertEqual(bus.unread_counts(b), before)
+        self.assertEqual(bus.unread_counts(c), {"public": 1, "channel": 1, "direct": 1})
+        self.assertEqual(bus.read_messages(c, scope="direct")["messages"][0]["recipients"], [c])
+        self.assertEqual([r["recipients"] for r in bus.export()["receipts"] if r["op"] == "direct_exited"],
+                         [[b], [b]])
+
     def test_target_aliases_preserve_order_and_single_delivery(self):
         a, b, c = "Research01", "Research02", "Research03"
         bus = MessageBus([a, b, c])
         sent = bus.send_message(b, "r3,#Two,all,#one,R02,#two,r1,Research03,all", "multi")
+        self.assertEqual(sent["direct_enqueued"], [a, c])
         self.assertEqual(sent["targets"], ["all", "#two", "#one", f"{a},{b},{c}"])
         self.assertEqual(bus.read_messages(b)["returned"], 0)
         for actor in (a, b, c):

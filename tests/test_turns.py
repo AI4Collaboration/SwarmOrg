@@ -12,6 +12,7 @@ from swarmorg.comms import MessageBus
 from swarmorg.evidence import archive_cohort
 from swarmorg.progress import PROTOCOL
 from swarmorg.timeline import CLOCK, TIMELINE, Timeline
+from swarmorg.turns import TurnAudit
 
 
 def packed(data):
@@ -96,6 +97,7 @@ class TurnAuditTests(unittest.TestCase):
         self.assertEqual(budget["communication"], {
             "peer_readers": 3, "median_turns_after_first_read": 3,
             "read_send_read": 2, "read_send_read_with_followup": 1, "capped_on_fresh_read": 1,
+            "read_send_new_read_with_followup": 0,
         })
         agents = budget["agents"]
         self.assertEqual((agents["A"]["peer_read_turns"], agents["A"]["send_turns"]), (2, 1))
@@ -104,6 +106,9 @@ class TurnAuditTests(unittest.TestCase):
         self.assertIsNone(agents["C"]["turns_after_first_read"])
         self.assertEqual(agents["C"]["send_turns"], 0)
         self.assertEqual(agents["D"]["first_read_send_read"], 3)
+        # D first saw B's older DM after sending. A saw a new DM only on its final turn.
+        self.assertIsNone(agents["D"]["first_read_send_new_read"])
+        self.assertEqual(agents["A"]["first_read_send_new_read"], 4)
         dest = self.root / "sealed"
         archive = dest / archive_cohort(self.src, dest)["archive"]
         original = archive.read_bytes()
@@ -115,6 +120,92 @@ class TurnAuditTests(unittest.TestCase):
         self.assertEqual(json.loads(out.read_bytes())[0]["turn_budget"], budget)
         self.assertNotIn("private message fixture", out.read_text())
         self.assertEqual(archive.read_bytes(), original)
+
+    def test_scope_specific_graphs_exclude_empty_polls_and_self_reads(self):
+        bus = MessageBus(["A", "B", "C", "D"])
+        bus.send_message("A", "#lab", "one")
+        bus.send_message("B", "#lab", "two")
+        bus.read_messages("A")
+        bus.read_messages("B")
+        bus.read_messages("C", scope="direct")
+        bus.send_message("D", "D", "note")
+        bus.read_messages("D", scope="direct", unread_only=False)
+        bus.mark_exited("C")
+        bus.send_message("A", "C", "late")
+        (self.src / "comms.json.gz").write_bytes(packed(bus.export()))
+        row = analyze_cohort(self.src)
+        self.assertEqual((row["read_calls"], row["empty_read_calls"]), (4, 1))
+        self.assertEqual((row["readers_pct"], row["peer_readers_pct"]), (100, 50))
+        self.assertEqual((row["channel_reciprocal_pairs"], row["channel_lcc"]), (1, 2))
+        self.assertEqual((row["dm_reciprocal_pairs"], row["public_reciprocal_pairs"]), (0, 0))
+        self.assertEqual((row["targeted_lcc"], row["dm_lcc"]), (2, 1))
+        self.assertEqual(row["direct_exited_targets"], 1)
+
+    def test_channel_first_read_uses_reader_scope_once_per_post_and_peer(self):
+        bus = MessageBus(["A", "B", "C", "D"])
+        bus.send_message("A", "#lab", "first")
+        bus.send_message("A", "#lab", "second")
+        bus.send_message("A", "all,B", "other scopes")
+        bus.read_messages("A", unread_only=False)  # self history
+        bus.read_messages("B")
+        bus.read_messages("B", scope="#lab", unread_only=False)  # already seen via all
+        bus.read_messages("C", scope="#lab", limit=1)
+        bus.read_messages("C", scope="channel")
+        bus.read_messages("C", unread_only=False)
+        bus.read_messages("D", limit=1)
+        log = bus.export()
+        legacy = log["receipts"][-1]
+        del legacy["scope"]
+        del legacy["messages"][0]["scope"]  # the publication still identifies the channel
+        (self.src / "comms.json.gz").write_bytes(packed(log))
+        row = analyze_cohort(self.src)
+        self.assertEqual(row["channel_first_reads_by_scope"], {"all": 2, "channel": 2, "unknown": 1})
+
+    def test_new_traffic_requires_a_later_publication_and_a_followup_turn(self):
+        bus = MessageBus(["A", "B", "C"])
+        logs = {"A": [], "B": [], "C": []}
+
+        def step(actor, name=None, result=None):
+            log = logs[actor]
+            turn = 1 + sum(m["role"] == "assistant" for m in log)
+            log.append({"role": "assistant", "tool_calls": [{"id": "t", "function": {"name": name}}] if name else []})
+            if result is not None:
+                log.append({"role": "tool", "tool_call_id": "t",
+                            "content": json.dumps(dict(result, turn=f"{turn}/6"))})
+
+        step("B", "send_message", bus.send_message("B", "all", "first"))
+        step("B", "send_message", bus.send_message("B", "all", "backlog"))
+        step("A", "read_messages", bus.read_messages("A", limit=1))
+        step("A", "send_message", bus.send_message("A", "B", "sent"))
+        step("A", "read_messages", bus.read_messages("A"))
+        bus.mark_exited("C")
+        step("B", "send_message", bus.send_message("B", "C", "too late"))
+        step("B", "send_message", bus.send_message("B", "all", "new"))
+        step("A", "read_messages", bus.read_messages("A"))
+        step("A")
+        audit = TurnAudit()
+        for actor, log in logs.items():
+            audit.add(actor, packed(log))
+        budget = {"max_turns_per_agent": 6,
+                  "agents": {a: {"turns": n, "stop": "final_answer"} for a, n in audit.responses.items()}}
+        audit.annotate(budget, bus.export())
+        self.assertEqual(budget["agents"]["A"]["first_read_send_read"], 3)
+        self.assertEqual(budget["agents"]["A"]["first_read_send_new_read"], 4)
+        self.assertEqual(budget["communication"]["read_send_new_read_with_followup"], 1)
+        log = bus.export()
+        log["receipts"] = [r for r in log["receipts"] if r["op"] != "direct_exited"]
+        with self.assertRaisesRegex(ValueError, "receipts"):
+            audit.annotate(budget, log)
+
+    def test_legacy_late_direct_target_uses_exit_position(self):
+        bus = MessageBus(["A", "B", "C", "D"])
+        bus.send_message("A", "B,C", "legacy")
+        self.summary["exit_details"]["B"]["messages_at_exit"] = 0
+        self.summary["exit_details"]["C"]["messages_at_exit"] = 1
+        (self.src / "summary.json").write_text(json.dumps(self.summary))
+        (self.src / "comms.json.gz").write_bytes(packed(bus.export()))
+        row = analyze_cohort(self.src)
+        self.assertEqual((row["dm_msgs"], row["direct_exited_targets"]), (1, 1))
 
     def test_partial_attempt_never_implies_zero_interaction(self):
         self.summary.update(complete=False, reason="time_limit")

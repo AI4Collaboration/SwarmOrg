@@ -2,6 +2,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import gzip
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -177,6 +178,68 @@ class SandboxTests(unittest.TestCase):
 
 
 class SandboxDockerTests(unittest.TestCase):
+    def test_highs_default_thread_count_at_pilot_concurrency(self):
+        # Exercise the installed wrapper as an ordinary sandbox user. No solver
+        # options or task data. A host-sized HiGHS pool can exceed RLIMIT_NPROC.
+        command = """python3 - <<'PY'
+import os
+from scipy.optimize import Bounds, linprog, milp
+
+lp = linprog([-1., -1.], A_ub=[[1., 1.]], b_ub=[1.], method='highs')
+assert lp.success and abs(lp.fun + 1.) < 1e-8, lp
+ip = milp([-1.], integrality=1, bounds=Bounds(0, 2.5))
+assert ip.success and abs(ip.fun + 2.) < 1e-8, ip
+print(len(os.listdir('/proc/self/task')))
+PY"""
+        inputs = build_cohort_inputs("open-cap-set", 128)
+        sb = sandbox.SwarmOrgSandbox(inputs, load_config())
+        self.addCleanup(sb.close)
+        sb.start()
+
+        async def check():
+            for n in (1, 64, 128):
+                replies = await asyncio.gather(*(sb.exec_command(actor, command) for actor in inputs["actors"][:n]))
+                for actor, reply in zip(inputs["actors"][:n], replies, strict=True):
+                    with self.subTest(n=n, actor=actor):
+                        self.assertEqual(reply.get("exit_code"), 0, reply)
+                        self.assertEqual(reply["stdout"].strip(), "1", reply)
+
+        asyncio.run(check())
+
+    def test_shared_same_size_rewrite_and_writable_close_without_change(self):
+        inputs = build_cohort_inputs("open-cap-set", 2)
+        first, second = inputs["actors"]
+        sb = sandbox.SwarmOrgSandbox(inputs, load_config())
+        self.addCleanup(sb.close)
+        opens, closes = [], []
+        sb.on_project_open = opens.append
+        sb.on_project_close_write = closes.append
+        sb.start()
+
+        async def check():
+            async def command(actor, turn, cmd):
+                result = await sb.exec_command(actor, "cd /var/tmp/exports/project; " + cmd, turn=turn)
+                self.assertEqual(result["exit_code"], 0, result)
+
+            await command(first, 1, "printf abc > joint")
+            self.assertEqual(len(closes), 1)  # notifications drained before the RPC reply
+            await command(second, 1, "cat joint; cat joint")
+            self.assertEqual(len(opens), 2)
+            self.assertEqual(opens[-1]["sha256"], closes[0]["sha256"])
+            self.assertEqual(len(closes), 1)
+            await command(second, 2, "printf xyz > joint")
+            await command(first, 2, ": >> joint")
+            self.assertEqual(opens[-1]["sha256"], closes[1]["sha256"])
+            self.assertEqual([evt["sha256"] for evt in closes],
+                             [hashlib.sha256(data).hexdigest() for data in (b"abc", b"xyz", b"xyz")])
+            self.assertEqual(len({evt["inode"] for evt in closes + opens}), 1)
+            self.assertTrue(all("actor" not in evt and "turn" not in evt for evt in closes))
+            await command(first, 3, "head -c 131073 /dev/zero > big")
+            self.assertEqual(closes[-1]["snapshot"], "too_large")
+            self.assertNotIn("sha256", closes[-1])
+
+        asyncio.run(asyncio.wait_for(check(), timeout=15))
+
     def test_private_startup_redirected_deadline_and_final_capture(self):
         inputs = build_cohort_inputs("open-cap-set", 3)
         first, second, third = inputs["actors"]
@@ -210,6 +273,10 @@ class SandboxDockerTests(unittest.TestCase):
             reply = await sb.exec_command(first, "exec >/dev/null 2>&1; sleep 1", timeout=0.2)
             self.assertTrue(reply["timed_out"])
             self.assertEqual(reply["exit_code"], 124)
+            for command in ("exit 124", "set -o pipefail; (exit 124) | cat"):
+                reply = await sb.exec_command(first, command)
+                self.assertEqual(reply["exit_code"], 124)
+                self.assertFalse(reply["timed_out"])
 
             # Detached background jobs (& / nohup / setsid) must not outlive their bash call.
             bg = await sb.exec_command(first, "nohup setsid sh -c 'sleep 30' >/dev/null 2>&1 </dev/null & echo $! > /workspace/bg.pid")

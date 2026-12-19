@@ -19,6 +19,7 @@ class MessageBus:
     def __init__(self, actors: list[str], *, max_read_chars: int = 24_000, start: float | None = None):
         self.actors = list(actors)
         self.actor_set = set(actors)
+        self._exited: set[str] = set()
         self._aliases: dict[str, str] = {}
         for a in actors:
             self._aliases[a.lower()] = a
@@ -45,6 +46,13 @@ class MessageBus:
     @property
     def total_messages(self) -> int:
         return len(self._messages)
+
+    def mark_exited(self, actor: str) -> None:
+        """Close this inbox at the same boundary used by the turn audit."""
+        with self._lock:
+            if actor not in self.actor_set:
+                raise ValueError(f"Unknown actor {actor}")
+            self._exited.add(actor)
 
     def unread_counts(self, actor: str) -> dict[str, int]:
         with self._lock:
@@ -86,10 +94,20 @@ class MessageBus:
         if bad:
             return {"ok": False, "error": f"Invalid target(s): {bad}"}
         trimmed, subj = body[:MAX_BODY_CHARS], (str(subject).strip()[:200] if subject else None)
-        envelopes = ([("public", None, ["all"])] if want_pub else []) + [("channel", c, [c]) for c in chans] + ([("direct", None, sorted(peers))] if peers else [])
+        envelopes = ([("public", None, ["all"])] if want_pub else []) + [("channel", c, [c]) for c in chans]
         ids: list[str] = []
         with self._lock:
+            if sender in self._exited:
+                return {"ok": False, "error": "Sender has exited"}
             now_s, now_u = round(time.monotonic() - self._t0, 3), time.time()
+            recipients = sorted(peers - self._exited)
+            exited = sorted(peers & self._exited)
+            if recipients:
+                envelopes.append(("direct", None, recipients))
+            if exited:
+                # Retain failed addresses for the operator without publishing
+                # a phantom message or exposing them to other recipients.
+                self._receipts.append({"op": "direct_exited", "actor": sender, "t_s": now_s, "recipients": exited})
             for scope, ch, recs in envelopes:
                 seq = len(self._messages) + 1
                 mid = f"m{seq:06d}"
@@ -101,7 +119,7 @@ class MessageBus:
                 if scope == "public":
                     self._public.append(msg)
                     for a in self.actors:
-                        if a != sender:
+                        if a != sender and a not in self._exited:
                             self._unread[a]["public"] += 1
                 elif scope == "channel" and ch:
                     self._chan_msgs.append(msg)
@@ -112,7 +130,7 @@ class MessageBus:
                     if subj:
                         info["last_subject"] = subj
                     for a in self.actors:
-                        if a != sender:
+                        if a != sender and a not in self._exited:
                             self._unread[a]["channel"] += 1
                             self._unread_ch[a][ch] = self._unread_ch[a].get(ch, 0) + 1
                 else:
@@ -122,7 +140,12 @@ class MessageBus:
                             self._direct[r].append(msg)
                             self._unread[r]["direct"] += 1
                 self._receipts.append({"op": "send", "seq": seq, "id": mid, "t_s": now_s, "actor": sender, "scope": scope, "channel": ch, "recipients": recs, "bytes": len(trimmed.encode())})
-        return {"ok": True, "id": ids[0], "ids": ids, "delivered": len(ids), "targets": [c or ",".join(r) for _, c, r in envelopes]}
+        return {"ok": bool(ids), "ids": ids, "posted": len(ids),
+                **({"id": ids[0]} if ids else {"error": "All direct recipients have exited"}),
+                # The sender's own copy is history, never an unread peer delivery.
+                "direct_enqueued": [peer for peer in recipients if peer != sender], "direct_exited": exited,
+                "body_truncated": len(body) > MAX_BODY_CHARS,
+                "targets": [c or ",".join(r) for _, c, r in envelopes]}
 
     def read_messages(self, reader: str, *, unread_only: bool = True, scope: str = "all", limit: int = 30, after_seq: int | None = None) -> dict[str, Any]:
         if reader not in self.actor_set:
@@ -134,6 +157,8 @@ class MessageBus:
         elif sc in ("private", "dm", "dms"):
             sc = "direct"
         with self._lock:
+            if reader in self._exited:
+                return {"ok": False, "error": "Reader has exited"}
             seen, min_seq = self._seen[reader], (int(after_seq) if after_seq is not None else 0)
             unread = self._unread[reader]
             if sc == "all":
@@ -202,7 +227,7 @@ class MessageBus:
         with self._lock:
             uc = self._unread_ch.get(actor, {})
             rows = [{**c, "unread": uc.get(c["name"], 0)} for c in sorted(self._channels.values(), key=lambda c: (-c["count"], c["name"]))]
-            return {"ok": True, "channels": rows, "total_messages": len(self._messages)}
+            return {"ok": True, "channels": rows, "exited": sorted(self._exited), "total_messages": len(self._messages)}
 
     def export(self) -> dict[str, Any]:
         with self._lock:
@@ -212,7 +237,17 @@ class MessageBus:
 
 def comms_tools() -> list[dict[str, Any]]:
     return [
-        {"name": "send_message", "description": "Send a message to peer ID(s) (e.g. 'Research02'), 'all', '#channel' topic name(s). Comma-separated targets supported.", "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}, "subject": {"type": "string"}}, "required": ["to", "body"]}},
-        {"name": "read_messages", "description": "Read unread or historical messages with automatic read tracking and pagination.", "parameters": {"type": "object", "properties": {"unread_only": {"type": "boolean"}, "scope": {"type": "string"}, "limit": {"type": "integer"}, "after_seq": {"type": "integer"}}}},
-        {"name": "list_channels", "description": "List active topic #channels with message and unread counts.", "parameters": {"type": "object", "properties": {}}},
+        {"name": "send_message",
+         "description": f"Send up to {MAX_BODY_CHARS} characters to comma-separated peer IDs (e.g. Research02), "
+                        "all, or public #topics. posted counts messages. direct_enqueued lists inboxes, "
+                        "direct_exited lists unavailable recipients. Inbox placement does not confirm reading.",
+         "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"},
+                                                        "subject": {"type": "string"}}, "required": ["to", "body"]}},
+        {"name": "read_messages",
+         "description": "Return messages immediately, oldest first, marking them read. Scope defaults to all "
+                        "(public, channel, direct). Use #topic for one public topic. Defaults to 30 unread messages. "
+                        "Set unread_only=false for history or pass next_after_seq as after_seq for the next page.",
+         "parameters": {"type": "object", "properties": {"unread_only": {"type": "boolean"}, "scope": {"type": "string"},
+                                                        "limit": {"type": "integer"}, "after_seq": {"type": "integer"}}}},
+        {"name": "list_channels", "description": "List public #topics, unread counts and participants who have exited.", "parameters": {"type": "object", "properties": {}}},
     ]

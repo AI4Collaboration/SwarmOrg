@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from typing import Any
@@ -87,7 +88,8 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     # A previous compressor may have left a partial file. Never truncate it.
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)
-    if ordered and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
+    # BSD tar interprets GNU -I differently and can silently create a plain tar.
+    if sys.platform == "linux" and ordered and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
         listing = b"\0".join(name.encode("utf-8") for name in ordered)
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "--null", "-T", "-"],
                        input=listing, check=True)
@@ -191,6 +193,7 @@ _ATTEMPT = re.compile(
 
 
 _SCRATCH_LEDGER = ".swarmorg-scratch.json"
+DEADLINES = frozenset({"idle_timeout", "time_limit"})
 
 
 def report_path(path: Path) -> Path:
@@ -230,6 +233,7 @@ class RunHistory:
         ledger = root / _SCRATCH_LEDGER
         found = json.loads(ledger.read_bytes()) if ledger.is_file() else []
         self.completed = {}
+        self.deadlines = {}
         self.started = defaultdict(set)
         indexes = [root / "index.json", *(root / "invocations").glob("*.json")]
         seen_index = False
@@ -243,6 +247,8 @@ class RunHistory:
             for entry in (*runs, *index.get("in_progress", {}).values(), *index.get("retry_history", [])):
                 status = entry["status"]
                 cid = entry["cohort_id"]
+                if status in DEADLINES or (entry.get("summary") or {}).get("reason") in DEADLINES:
+                    self.deadlines[cid] = entry.get("path") or status
                 if status in ("archived", "skipped_archived", "complete", "pending_archive", "archive_error"):
                     self.completed[cid] = entry.get("path") or status
                 elif status in ("running", "retry_wait"):
@@ -253,6 +259,9 @@ class RunHistory:
         )
 
     def check_pending(self, cid: str, folders: list[Path]):
+        if cid in self.deadlines:
+            raise ValueError(f"Missing timeout evidence for {cid}: {self.deadlines[cid]}. "
+                             "Restore the recorded summary before resuming")
         # Only a verified pair or a complete source can discharge a completion
         # receipt. An empty remount is just as inconclusive as a missing disk.
         if cid in self.completed:
@@ -323,20 +332,29 @@ def resume_state(dest: Path, work: Path, cid: str, names: set[str], *,
             sealed = arc
         elif arc.exists() or man.exists():
             orphan = arc if arc.exists() else man
-    if sealed is not None:
-        verified_archive_digest(sealed, require_complete=True, expected_model=expected_model)
-        return "skipped_archived", sealed
+    deadline = source = None
     for name in sorted(names):
         for folder in folders:
             summary = folder / name / "summary.json"
             if not summary.is_file():
                 continue
             outcome = json.loads(summary.read_bytes())
-            if outcome.get("complete") is True:
-                require_complete_source(summary.parent, outcome, expected_model)
-                return "complete", summary.parent
+            if outcome.get("complete") is True and source is None:
+                source = summary.parent, outcome
+            if outcome.get("reason") in DEADLINES and deadline is None:
+                deadline = outcome["reason"], summary.parent
+    if deadline and (sealed or source):
+        raise ValueError(f"Conflicting timeout and completion for {cid}. Preserve both attempts for review")
+    if sealed is not None:
+        verified_archive_digest(sealed, require_complete=True, expected_model=expected_model)
+        return "skipped_archived", sealed
+    if source:
+        require_complete_source(*source, expected_model)
+        return "complete", source[0]
     if orphan is not None:
         raise ValueError(f"Unpaired archive evidence: {orphan}. Restore the missing file or complete source before resuming")
+    if deadline:
+        return deadline
     attempt = 1
     name = cid
     while name in names:
