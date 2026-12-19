@@ -1,5 +1,6 @@
 """Offline comparison fixtures. No gateway, Docker or private benchmark data."""
 import gzip
+from fractions import Fraction
 import io
 import json
 from pathlib import Path
@@ -12,9 +13,10 @@ from swarmorg.ablation import pair_id
 from swarmorg.analyze import analyze_cohort
 from swarmorg.evidence import archive_cohort, write_json
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.paired import compare, main
+from swarmorg.paired import _scores, compare, main
 from swarmorg.progress import JOURNAL, PROTOCOL, ProgressLog
 from swarmorg.run import _cohort_id
+from swarmorg.scoring import parse_candidate
 from swarmorg.timeline import CLOCK, TIMELINE, Timeline
 from tests.test_objectives import code_samples
 from tests.test_progress import FakeEvaluator
@@ -51,6 +53,24 @@ class PairedTests(unittest.TestCase):
             write_json(self.root / "plan.json", {**self.plan, **bad})
             with self.assertRaises(ValueError):
                 compare(self.root)
+
+    def test_distinct_exact_scores_do_not_tie_on_float_underflow(self):
+        def progress(left, right):
+            weights = [left, "9" * 50 + "e80", right] + ["0"] * 197
+            text = '{"weights":[' + ",".join(weights) + ']}'
+            best = parse_candidate("open-erdos-autocorrelation", text).score()
+            return {"best": best, "best_so_far": [dict(best, tokens=1)],
+                    "tokens": 1, "candidates": []}
+
+        a, b = progress("1e-80", "1e-80"), progress("2e-80", "0")
+        expected = Fraction(800, (int("9" * 50) * 10**160 + 2)**2)
+        for budget in (None, 1):
+            for x, y, sign in ((a, b, 1), (b, a, -1), (a, a, 0)):
+                result = _scores({"50": x, "60": y}, "minimize", budget)
+                self.assertEqual(result["scores"], {"50": 400.0, "60": 400.0})
+                self.assertEqual(result["gain_exact"], str(sign * expected))
+                self.assertEqual(result["gain_sign"], sign)
+                self.assertEqual(result["gain"], None if sign else 0.0)
 
     def test_minimization_can_reverse_at_equal_reported_tokens(self):
         self.register("open-erdos-autocorrelation")
@@ -112,6 +132,7 @@ class PairedTests(unittest.TestCase):
             ev = FakeEvaluator({("dev", code): {"valid": True, "score": 9},
                                 ("private", code): {"valid": True, "score": int(a)}})
             ev.manifest_sha256 = self.matrix[a]
+            ev.image_id = "fixture"
             row = self.row(a, ev)
             write_json(self.root / f"t{a}/scored.json", [row])
         with self.assertRaisesRegex(ValueError, "benchmark manifest"):
@@ -119,6 +140,10 @@ class PairedTests(unittest.TestCase):
         ev.manifest_sha256 = self.matrix["50"]
         write_json(self.root / "t60/scored.json", [self.row("60", ev)])
         self.assertEqual(compare(self.root)["pairs"][0]["final"]["gain"], 10)
+        ev.image_id = "different"
+        write_json(self.root / "t60/scored.json", [self.row("60", ev)])
+        with self.assertRaisesRegex(ValueError, "benchmark image"):
+            compare(self.root)
 
     def test_wrong_objective_in_both_reports_is_rejected(self):
         self.seal()

@@ -60,6 +60,8 @@ python3.12 scripts/check-ci
 
 `prepare-benchmarks` fetches the ADRS-4 and ALE-Bench-4 public dev splits into `.benchmarks/public` (copied read-only into `swarmorg-sci:latest`) and writes held-out private test suites outside Git to `../swarmorg-benchmarks-private`. Require exit `0` and tens of GB of free disk space. CI exercises Linux `fanotify` tracing and all three task domains in Docker. Do not rebuild the image on resume.
 
+**Upgrading the scorer for a new study.** Keep the previous checkout, image, benchmark directories and run evidence together for replay. The preparation script checks the pinned ADRS commit, four ALE-Bench archive digests, both file inventories and the bundled evaluator. With previous materials present, move both directories aside before preparing fresh ones. Only use `--force` to replace disposable benchmark directories. Rebuild the Docker image, run CI, and use a fresh output root. The clarified task contracts have new fingerprints. Scores from older task versions should be reported separately.
+
 The image pins the direct Python dependencies and defaults SciPy's bundled HiGHS solver to one thread per process. The wrapper still applies explicit solver options. CI checks LP and MILP calls with 1, 64 and 128 concurrent users under sandbox limits. Rebuild for a new study and use a fresh output directory. The updated prompts, client and sandbox change the matrix fingerprint. Older archives remain available for offline analysis.
 
 ### Step 2: Configure the gateway and check all 11 model IDs
@@ -224,6 +226,13 @@ The [runner](swarmorg/run.py) snapshots changed private submission files (≤128
 
 </details>
 
+### Scoring checks
+
+- Math submissions use exact decimal and integer arithmetic. A nonzero decimal must have at most 50 digits after removing trailing zeros from its integer coefficient, with the corresponding power of ten in [-80, 80]. Integer fields require JSON integer tokens. An empty cap set or empty graph has score zero. The evaluator never adjusts submitted coordinates.
+- ADRS scores are means over valid instances. Spot billing stops at completion, charges for setup, and allows negative savings. A missed deadline invalidates the policy. Cloudcast uses continuous routes with the benchmark graph's attributes. SQL preserves cell strings and transaction schedules must permute every original transaction index.
+- ALE-Bench requires 20 valid public cases for dev selection and 100 valid private cases for the held-out score. The historical field `human_elo` denotes contest performance interpolated from the human standings. Time is the larger of wall and combined CPU time. Memory is peak RSS. For a shorter local check append `--dev-cases K` to an ALE dev command. This option never applies to offline batch scoring.
+- Dev and private scoring use separate workers. Only the private worker mounts held-out data. Cache entries bind the task, split, submitted bytes, benchmark manifests, image ID and worker version. Benchmark faults stop scoring. Invalid held-out results stay missing, including at token checkpoints. Selection uses public records only, with no fallback based on private results.
+
 ## Paired turn ablation
 
 The main catalog and both pilot stages stay at **50 turns**. The separate ablation uses the two limits in `config.json` under `turn_ablation.arms`. Each pair holds model, task, population and repetition fixed. Both arms start independently with their own stated limit, private histories, messages, files and cache keys. There is no continuation from turn 50. The ablation has separate matrix fingerprints and cannot reuse pilot or formal archives.
@@ -265,6 +274,8 @@ done
 python3.12 -m swarmorg.paired ../paired-turns --json-out ../paired-turns/comparison.json
 ```
 
-The comparison checks the selected cell, arm limit, deployment, response identity, image, archive digest and objective. Held-out scores require the same private benchmark manifest. It prefers `scored.json` over `analysis.json`. Recompute score reports after recovery. A positive gain favors the longer arm, including for minimization. Compare both final scores and the smaller fully reported token total within each pair, or supply `--at-tokens N` for a fixed checkpoint. Missing partners, deadlines, absent scores and unknown usage remain explicit. Check the per-arm status before interpreting any gain.
+The comparison checks the selected cell, arm limit, deployment, response identity, image, archive digest and objective. Held-out scores require the same private benchmark manifest and scoring image. It prefers `scored.json` over `analysis.json`. Recompute score reports after recovery. A positive gain favors the longer arm, including for minimization. Compare both final scores and the smaller fully reported token total within each pair, or supply `--at-tokens N` for a fixed checkpoint. Missing partners, deadlines, absent scores and unknown usage remain explicit. Check the per-arm status before interpreting any gain.
+
+For scored pairs, `gain_sign` is −1, 0 or 1. It uses exact math scores or the reported decimal values for code tasks. `gain_exact` records the difference as a rational string in the same direction. A nonzero difference too small for a float has `gain: null` and a nonzero `gain_sign`. Only a true tie has `gain: 0`.
 
 `turns_above_baseline` sums responses beyond the shorter limit across participants. `best_candidate_turn` is the submitting participant's local turn, which can differ from the order on the shared clock. Communication counts describe within-cohort activity. Usage in this comparison covers delivered responses from the matched cohorts. For all billed attempts, including retries, consult the invocation ledgers and the provider.

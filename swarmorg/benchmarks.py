@@ -1,48 +1,41 @@
 """Offline Docker evaluator for ADRS and ALE-Bench code candidates.
 
-Untrusted model code never executes on the host. Each evaluation batch runs in a
-disposable, network-disabled, read-only container with held-out data mounted
-read-only from outside the repository.
+The dev and held-out splits have separate workers. Only the latter sees the
+private data. Both use the same immutable image and verified dev materials.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
 
+from swarmorg.eval_worker import ADRS_TASKS, ALE_TASKS, verify_assets
 from swarmorg.evidence import file_sha256, write_json
+from swarmorg.sandbox import resolve_docker_image
+from swarmorg.scoring import checked_verdict, unique_fields
 
 
 def verify_private_benchmarks(private_root: Path) -> str:
-    """Verify every held-out benchmark file against its recorded manifest."""
-    root = private_root.expanduser().resolve()
-    manifest_path = root / "manifest.json"
-    if not manifest_path.is_file():
-        raise ValueError(f"Missing private benchmark manifest: {manifest_path}. Run `python3.12 scripts/prepare-benchmarks`.")
-    meta = json.loads(manifest_path.read_bytes())
-    files = meta.get("files")
-    if meta.get("schema") != "swarmorg-benchmarks-v1" or not isinstance(files, dict) or not files:
-        raise ValueError(f"Invalid benchmark manifest: {manifest_path}")
-    for rel, expected in files.items():
-        path = root / rel
-        if not path.is_file() or path.is_symlink() or file_sha256(path) != expected:
-            raise ValueError(f"Benchmark checksum mismatch: {path}")
-    return file_sha256(manifest_path)
+    """Verify the full held-out inventory against its recorded manifest."""
+    return verify_assets(private_root.expanduser().resolve(), private=True)[0]
 
 
 class BenchmarkEvaluator:
-    """Batch-evaluate ADRS and ALE-Bench candidates in one isolated Docker container."""
+    """Batch-evaluate code candidates, keeping each split in its own sandbox."""
 
-    def __init__(self, private_root: Path, *, image: str = "swarmorg-sci:latest", cache_path: Path | None = None):
+    def __init__(self, private_root: Path, *, image: str | None = None, cache_path: Path | None = None):
         self.private_root = private_root.expanduser().resolve()
-        self.manifest_sha256 = verify_private_benchmarks(self.private_root)
-        self.image = image
+        self.manifest_sha256, meta = verify_assets(self.private_root, private=True)
+        self.public_sha256 = meta["public_manifest_sha256"]
+        self.worker_sha256 = file_sha256(Path(__file__).with_name("eval_worker.py"))
+        self.image_id = resolve_docker_image(image or os.environ.get("SWARMORG_DOCKER_IMAGE") or "swarmorg-sci:latest")
         self.cache_path = cache_path or (self.private_root / ".eval-cache.json")
         self._cache: dict[str, dict[str, Any]] = (
-            json.loads(self.cache_path.read_bytes()) if self.cache_path.is_file() else {}
+            json.loads(self.cache_path.read_bytes(), object_pairs_hook=unique_fields) if self.cache_path.is_file() else {}
         )
         self._dirty = False
-        self._proc: subprocess.Popen | None = None
+        self._workers: dict[str, subprocess.Popen] = {}
 
     def __enter__(self) -> "BenchmarkEvaluator":
         return self
@@ -50,48 +43,55 @@ class BenchmarkEvaluator:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def _ensure_worker(self) -> subprocess.Popen:
-        if self._proc is not None and self._proc.poll() is None:
-            return self._proc
+    def _ensure_worker(self, split: str) -> subprocess.Popen:
+        proc = self._workers.get(split)
+        if proc is not None and proc.poll() is None:
+            return proc
         cmd = [
-            "docker", "run", "--rm", "-i",
+            "docker", "run", "--rm", "--init", "-i",
             "--network=none", "--read-only",
             "--user", "65534:65534",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--memory=4g", "--pids-limit=128",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
-            "-v", f"{self.private_root}:/opt/swarmorg/private:ro",
-            self.image,
-            "python3", "-I", "/opt/swarmorg/benchmarks/eval_worker.py", "--batch",
         ]
-        self._proc = subprocess.Popen(
+        if split == "private":
+            cmd += ["-v", f"{self.private_root}:/opt/swarmorg/private:ro"]
+        cmd += [
+            self.image_id, "python3", "-I", "-B", "/opt/swarmorg/benchmarks/eval_worker.py",
+            "--batch", "--split", split, "--public-manifest", self.public_sha256,
+            "--worker-sha256", self.worker_sha256,
+        ]
+        self._workers[split] = proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        return self._proc
+        return proc
 
     def evaluate(self, task: str, split: str, code: str, *, digest: str | None = None) -> dict[str, Any]:
-        code_sha = digest or hashlib.sha256(code.encode("utf-8")).hexdigest()
-        key = f"{self.manifest_sha256}:{task}:{split}:{code_sha}"
+        if split not in ("dev", "private") or task not in ADRS_TASKS | ALE_TASKS:
+            raise ValueError("Unsupported benchmark task or split")
+        code_sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        if digest is not None and digest != code_sha:
+            raise ValueError("Code digest mismatch")
+        key = ":".join((self.manifest_sha256, self.image_id, self.worker_sha256, task, split, code_sha))
         if key in self._cache:
-            return dict(self._cache[key])
-        proc = self._ensure_worker()
+            return dict(checked_verdict(self._cache[key]))
+        proc = self._ensure_worker(split)
         assert proc.stdin and proc.stdout
         proc.stdin.write(json.dumps({"task": task, "split": split, "code": code}, separators=(",", ":")) + "\n")
         proc.stdin.flush()
         line = proc.stdout.readline()
         if not line:
-            err = proc.stderr.read().strip()[-300:] if proc.stderr else ""
-            self._terminate()
+            err = proc.stderr.read().strip()[-500:] if proc.stderr else ""
+            self._terminate(split)
             raise RuntimeError(f"Isolated benchmark evaluator exited unexpectedly: {err}")
-        result = json.loads(line)
+        result = checked_verdict(json.loads(line, object_pairs_hook=unique_fields))
         self._cache[key] = result
         self._dirty = True
         return dict(result)
 
-    def _terminate(self) -> None:
-        if self._proc is None:
-            return
-        proc, self._proc = self._proc, None
+    def _terminate(self, split: str) -> None:
+        proc = self._workers.pop(split)
         try:
             if proc.stdin:
                 proc.stdin.close()
@@ -102,15 +102,13 @@ class BenchmarkEvaluator:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
-        for s in (proc.stdout, proc.stderr):
-            try:
-                if s:
-                    s.close()
-            except OSError:
-                pass
+        for stream in (proc.stdout, proc.stderr):
+            if stream:
+                stream.close()
 
     def close(self) -> None:
-        self._terminate()
+        for split in list(self._workers):
+            self._terminate(split)
         if self._dirty:
             write_json(self.cache_path, self._cache)
             self._dirty = False

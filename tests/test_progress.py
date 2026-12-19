@@ -185,6 +185,31 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(at_tokens(p, 20)["best"]["value"], 1800.0)
         self.assertEqual(at_tokens(p, 35)["best"]["value"], 1750.0)
 
+    def test_verdict_requires_finite_numeric_score_and_boolean_status(self):
+        code = code_samples()["adrs-llm-sql"]
+        arc = self.seal(self.cohort("adrs-llm-sql", [code]))
+        for bad in ({"valid": True, "score": float("nan")}, {"valid": True, "score": float("inf")},
+                    {"valid": True, "score": True}, {"valid": True, "score": "0"},
+                    {"valid": True, "score": None}, {"valid": False, "score": 0}, {"valid": 1, "score": 2}):
+            for split in ("dev", "private"):
+                ev = FakeEvaluator({("dev", code): {"valid": True, "score": 0}, (split, code): bad})
+                with self.subTest(split=split, bad=bad), self.assertRaises(ValueError):
+                    analyze_cohort(arc, include_scores=True, evaluator=ev)
+
+    def test_held_out_failure_is_not_a_score_or_a_fallback_to_previous_winner(self):
+        code = code_samples()["adrs-llm-sql"]
+        next_code = code + "\n"
+        arc = self.seal(self.cohort("adrs-llm-sql", [code, next_code]))
+        ev = FakeEvaluator({("dev", code): {"valid": True, "score": -1},
+                            ("private", code): {"valid": True, "score": 0},
+                            ("dev", next_code): {"valid": True, "score": 0},
+                            ("private", next_code): {"valid": False, "score": None, "error": "invalid"}})
+        p = analyze_cohort(arc, include_scores=True, evaluator=ev)["progress"]
+        self.assertEqual(at_tokens(p, 10)["best"]["value"], 0)
+        self.assertEqual(at_tokens(p, 20)["status"], "invalid_score")
+        self.assertFalse(p["best"]["held_out_valid"])
+        self.assertIsNone(p["best"]["value"])
+
     def test_interleaved_collective_curve_includes_spend_by_non_submitters(self):
         s = io.BytesIO()
         with patch("swarmorg.progress.time.monotonic", side_effect=range(100, 120)):

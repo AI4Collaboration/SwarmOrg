@@ -34,19 +34,31 @@ class Objective:
                 f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
                 if self.benchmark_dir else ""
             )
+            scoring = (
+                "Each case must be valid. Dev uses the mean case score. The 100-case held-out total\n"
+                "is converted to a performance rating using human standings. The per-case time is the\n"
+                "larger of wall time and combined user and system CPU time. Memory is peak RSS.\n"
+                "For a shorter local check, append --dev-cases K (1 to 20) to the dev command.\n"
+                if self.candidate_path.endswith(".cpp") else
+                "Scores are averaged over instances in each split. Every instance must be valid.\n"
+            )
             return f"""{self.title}
 
 {text}
 
 Write your complete self-contained solution to {self.candidate_path} (<= {MAX_CANDIDATE_BYTES} bytes).
-{dev_note}Changes to {self.candidate_path} are snapshotted when a bash command returns.
+{dev_note}{scoring}Changes to {self.candidate_path} are snapshotted when a bash command returns.
 Leave one complete working version there per command; later commands can replace it.
 Final scoring runs offline on unseen held-out test cases. Working notes can go in project storage.
 """
         if self.field in ("points", "weights"):
-            precision = "Use finite JSON numbers (up to 50 significant digits, decimal exponent -80 to 80).\n"
+            precision = (
+                "Use finite JSON numbers. Each nonzero value must equal k × 10^e for an integer k\n"
+                "with at most 50 digits and no trailing zero, and an integer e from -80 to 80.\n"
+                "Both ordinary and scientific notation are accepted. Decimal values are checked exactly.\n"
+            )
         else:
-            precision = "Use exact JSON integers (or ternary digit strings where specified).\n"
+            precision = "Use JSON integers without a decimal point or exponent (or ternary strings where specified).\n"
         return f"""{self.title}
 
 {text}
@@ -132,6 +144,9 @@ class SpotPolicy:
 ```
 Maximize `100 * (1 - total_cost / on_demand_baseline_cost)` ($1.0/hr Spot vs
 $3.06/hr On-Demand) across real AWS traces while never missing the hard deadline.
+Starting or switching to an active cluster incurs the restart overhead. Billing
+includes setup and ends at completion, including partway through a tick. The
+baseline is uninterrupted On-Demand for 48.2 hours. Savings may be negative.
 Test locally on the 20 dev traces with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cant-be-late --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cant-be-late",
@@ -156,7 +171,9 @@ def search_algorithm(src: str, dsts: list[str], G: nx.DiGraph,
 ```
 Maximize `1000.0 / total_broadcast_cost` (`egress_cost + vm_instance_cost`)
 over the packet-flow simulator (`BCSimulator`) and generalize to inter-cloud
-topologies. Test locally on the dev topologies with:
+topologies. Supply a continuous directed route from src to each destination
+for each partition. The simulator uses the benchmark graph's edge attributes.
+Test locally on the dev topologies with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cloudcast --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cloudcast",
     ),
@@ -170,6 +187,9 @@ and the exact same set of columns in at most 3.0 seconds per table.
 
 Implement `def reorder_dataframe(df: pd.DataFrame) -> pd.DataFrame:` in `/workspace/solution.py`.
 Maximize `0.95 * exact_prefix_hit_rate_pct + 0.05 * (100.0 / (1.0 + runtime_s))`.
+Each row is the concatenation of its cell strings in output column order, without
+separators. The prefix tree counts reused characters across all rows, independent
+of row order. The runtime term measures the call to reorder_dataframe.
 Test locally on the dev tables (`movies.csv`, `beer.csv`) with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-llm-sql --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/llm_sql",
@@ -189,7 +209,7 @@ Test locally on the dev workloads (`WORKLOAD_1`, `WORKLOAD_2`) with:
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/txn_scheduling",
     ),
 
-    # Domain 3: Complex Heuristic Algorithm Engineering — ALE-Bench (4 batch tasks, official Human Elo)
+    # Domain 3: ALE-Bench (4 batch tasks, interpolated contest performance)
     "ale-ahc002": Objective(
         "AtCoder Heuristic Contest 002: Walking on Tiles", "Heuristic Algorithms",
         "human_elo", "maximize", """

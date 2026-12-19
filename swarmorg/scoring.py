@@ -9,7 +9,7 @@ from decimal import Decimal
 from fractions import Fraction
 from itertools import combinations
 import json
-from math import lcm
+from math import isfinite, lcm
 
 from swarmorg.objectives import MAX_CANDIDATE_BYTES, OBJECTIVES
 
@@ -31,26 +31,50 @@ def unique_fields(pairs: list) -> dict:
     return obj
 
 
+def checked_verdict(result: dict) -> dict:
+    """A malformed evaluator response cannot set a record or invalidate a submission."""
+    if not isinstance(result, dict) or type(result.get("valid")) is not bool:
+        raise ValueError("Missing evaluator verdict")
+    score = result.get("score")
+    if result["valid"]:
+        try:
+            numeric = type(score) in (float, int) and isfinite(score)
+        except OverflowError:
+            numeric = False
+        if not numeric:
+            raise ValueError("Expected a finite numeric score")
+    elif score is not None:
+        raise ValueError("Invalid candidate has a numeric score")
+    return result
+
+
 _PRECISION_ERROR = "Expected a finite decimal within the stated precision limits"
 
 
 def _number(token: str) -> Decimal:
-    if len(token) > 128:
-        raise ValueError("Number too long")
+    # Zero has no significant exponent. Recognize it before Decimal tries
+    # to represent a potentially out-of-range exponent from JSON.
+    if not token.lower().partition("e")[0].strip("-0."):
+        return Decimal(0)
     x = Decimal(token)
     if not x.is_finite():
         raise ValueError(_PRECISION_ERROR)
     if len(token) <= 50 and "e" not in token and "E" not in token:
         return x
-    if x.is_zero():
-        return Decimal(0)
-    _, digits, exponent = x.as_tuple()
+    sign, digits, exponent = x.as_tuple()
     end = len(digits)
     while digits[end - 1] == 0:
         end -= 1
-    if end > 50 or abs(exponent + len(digits) - end) > 80:
+    exponent += len(digits) - end
+    if end > 50 or abs(exponent) > 80:
         raise ValueError(_PRECISION_ERROR)
-    return x
+    # Drop padding before as_integer_ratio() or int(). Decimal.normalize()
+    # would round under the ambient decimal context.
+    return Decimal((sign, digits[:end], exponent))
+
+
+def _reject_fractional_token(token: str) -> Decimal:
+    raise ValueError("Expected a JSON integer without a decimal point or exponent")
 
 
 def _scaled(values: list) -> tuple[list[int], int]:
@@ -104,8 +128,8 @@ def _autocorrelation(data: list, size: int) -> Candidate:
 
 def _cap_set(data: list, dim: int) -> Candidate:
     """Verify a 3-AP-free subset of F_3^dim in exact integer arithmetic."""
-    if not isinstance(data, list) or not data or len(data) > 3 ** dim:
-        raise ValueError(f"Expected 1..{3 ** dim} vectors")
+    if not isinstance(data, list) or len(data) > 3 ** dim:
+        raise ValueError(f"Expected 0..{3 ** dim} vectors")
     vecs: list[tuple[int, ...]] = []
     for item in data:
         if isinstance(item, str):
@@ -179,13 +203,14 @@ def parse_candidate(task: str, text: str) -> Candidate:
                 ast.parse(text)
             except SyntaxError as exc:
                 raise ValueError(f"Python syntax error: {exc.msg}") from exc
-        elif spec.candidate_path.endswith(".cpp"):
-            if "main" not in text:
-                raise ValueError("Expected a C++ program containing main")
+            except RecursionError as exc:
+                raise ValueError("Python syntax exceeds parser depth") from exc
+        # Only the compiler/linker can decide whether the preprocessed C++ has an entry point.
         return Candidate(key=None, code=text)
 
     try:
-        obj = json.loads(text, parse_int=_number, parse_float=_number, parse_constant=_number,
+        parse_float = _reject_fractional_token if spec.field in ("vectors", "edges") else _number
+        obj = json.loads(text, parse_int=_number, parse_float=parse_float, parse_constant=_number,
                          object_pairs_hook=unique_fields)
     except (ArithmeticError, RecursionError, json.JSONDecodeError) as exc:
         raise ValueError("Invalid JSON or decimal") from exc

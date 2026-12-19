@@ -6,7 +6,7 @@ import time
 from typing import Any, BinaryIO
 
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.scoring import parse_candidate
+from swarmorg.scoring import checked_verdict, parse_candidate
 
 
 PROTOCOL = "swarmorg-v5"
@@ -127,8 +127,8 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
             event["status"] = "pending_eval"
             counts["pending_eval"] += 1
             continue
-        dev = evaluator.evaluate(task, "dev", candidate.code, digest=digest)
-        if not dev.get("valid") or dev.get("score") is None:
+        dev = checked_verdict(evaluator.evaluate(task, "dev", candidate.code, digest=digest))
+        if not dev["valid"]:
             event.update(status="invalid", reason=dev.get("error") or "Invalid dev evaluation")
             counts["invalid"] += 1
             continue
@@ -138,8 +138,8 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
         improved = best_key is None or (dev_score > best_key if spec.direction == "maximize" else dev_score < best_key)
         if improved:
             best_key = dev_score
-            priv = evaluator.evaluate(task, "private", candidate.code, digest=digest)
-            if priv.get("valid") and priv.get("score") is not None:
+            priv = checked_verdict(evaluator.evaluate(task, "private", candidate.code, digest=digest))
+            if priv["valid"]:
                 event.update(value=float(priv["score"]), held_out_valid=True, held_out_details=priv.get("details"))
             else:
                 event.update(value=None, held_out_valid=False, held_out_error=priv.get("error") or "Held-out evaluation failed")
@@ -147,7 +147,8 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
 
     return {
         "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
-        **({"benchmark_manifest_sha256": getattr(evaluator, "manifest_sha256", None)}
+        **({"benchmark_manifest_sha256": getattr(evaluator, "manifest_sha256", None),
+            "benchmark_image_id": getattr(evaluator, "image_id", None)}
            if evaluator is not None and spec.verification == "docker_eval" else {}),
         "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
         "counts": dict(counts), "candidates": events, "best_so_far": curve,
@@ -172,4 +173,6 @@ def at_tokens(progress: dict, budget: int) -> dict:
                  if c["tokens"] is not None and c["tokens"] <= budget), None)
     if pending:
         return {**checkpoint, "status": "pending_eval"}
+    if best and best.get("held_out_valid") is False:
+        return {**checkpoint, "best": best, "status": "invalid_score"}
     return {**checkpoint, "best": best, "status": "scored" if best else "no_result"}

@@ -22,10 +22,19 @@ import zipfile
 
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from swarmorg.eval_worker import BenchmarkError, verify_assets
+
 ADRS_REPO = "https://github.com/lynnliu030/ADRS.git"
 ADRS_COMMIT = "2139fd86c0be3fb41c75768033fa8af5e4872c1a"
 ALE_BASE_URL = "https://huggingface.co/datasets/SakanaAI/ALE-Bench/resolve/main"
-ALE_TASKS = ("ahc002", "ahc004", "ahc006", "ahc009")
+ALE_SHA256 = {
+    "ahc002": "c39b6db91b1956d3f816e63755103622e0ec090d84c6cf81dba1abb5c631ebd9",
+    "ahc004": "2c43b467ddfabfa774306c350f397a272f1b4ae6023066a0c44ea93fe62a42c8",
+    "ahc006": "08f54f5ce375baf4a30c9730fdb71cd731619b89e88f63eec1894a850b59bf18",
+    "ahc009": "aa09671f09747f43e7944938371b08542e1b90ffdba0f9c2a654e90417509f64",
+}
+ALE_TASKS = tuple(ALE_SHA256)
 ALE_DEV_COUNT = 20
 RUST_BUILDER_IMAGE = "rust:1-slim-bookworm"
 
@@ -63,7 +72,7 @@ def _copy_csv_head(src: Path, dst: Path, rows: int = 2000) -> None:
 def _prepare_adrs(tmp: Path, pub: Path, priv: Path) -> None:
     adrs_git = tmp / "adrs"
     subprocess.run(
-        ["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse", ADRS_REPO, str(adrs_git)],
+        ["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse", "--no-checkout", ADRS_REPO, str(adrs_git)],
         check=True,
     )
     subprocess.run(
@@ -74,9 +83,8 @@ def _prepare_adrs(tmp: Path, pub: Path, priv: Path) -> None:
          "openevolve/examples/ADRS/txn_scheduling"],
         check=True,
     )
-    head = subprocess.check_output(["git", "-C", str(adrs_git), "rev-parse", "HEAD"], text=True).strip()
-    if head != ADRS_COMMIT:
-        print(f"Note: ADRS upstream HEAD is {head} (expected pinned {ADRS_COMMIT})", file=sys.stderr)
+    subprocess.run(["git", "-C", str(adrs_git), "fetch", "--depth=1", "origin", ADRS_COMMIT], check=True)
+    subprocess.run(["git", "-C", str(adrs_git), "checkout", "--detach", ADRS_COMMIT], check=True)
     base = adrs_git / "openevolve/examples/ADRS"
 
     # 1. cant-be-late: 20 dev traces (us-west-2a) vs 20 held-out traces (us-west-2b)
@@ -180,6 +188,8 @@ def _prepare_ale(tmp: Path, pub: Path, priv: Path) -> None:
     for pid in ALE_TASKS:
         zp = ale_work / f"{pid}.zip"
         urllib.request.urlretrieve(f"{ALE_BASE_URL}/{pid}.zip", zp)
+        if _sha256(zp) != ALE_SHA256[pid]:
+            raise RuntimeError(f"Unrecognized ALE-Bench archive for {pid}. Verify the upstream release.")
         with zipfile.ZipFile(zp) as zf:
             zf.extractall(ale_work)
         zp.unlink()
@@ -194,6 +204,9 @@ def _prepare_ale(tmp: Path, pub: Path, priv: Path) -> None:
         p_pub.mkdir(parents=True, exist_ok=True)
         p_priv.mkdir(parents=True, exist_ok=True)
         shutil.copy2(pdir / "statement_en.md", p_pub / "statement_en.md")
+        for diagram in (pdir / "images").glob("*.svg"):
+            (p_pub / "images").mkdir(exist_ok=True)
+            shutil.copy2(diagram, p_pub / "images" / diagram.name)
         for opt in ("example_input.txt", "example_output.txt"):
             if (pdir / opt).is_file():
                 shutil.copy2(pdir / opt, p_pub / opt)
@@ -210,10 +223,12 @@ def _prepare_ale(tmp: Path, pub: Path, priv: Path) -> None:
             "dev_cases": ALE_DEV_COUNT,
         }
         (p_pub / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-        _gen_ale_cases(gen, data["seeds"]["public"][:ALE_DEV_COUNT], p_pub / "dev")
-
-        # Private held-out cases and human standings stay strictly outside the image.
+        dev_seeds = data["seeds"]["public"][:ALE_DEV_COUNT]
         priv_seeds = data["seeds"]["private_lite"]
+        if len(dev_seeds) != ALE_DEV_COUNT or len(priv_seeds) != 100 or len(set(dev_seeds + priv_seeds)) != 120:
+            raise RuntimeError(f"Incomplete or overlapping ALE-Bench splits for {pid}")
+        _gen_ale_cases(gen, dev_seeds, p_pub / "dev")
+        # Private held-out cases and human standings stay strictly outside the image.
         _gen_ale_cases(gen, priv_seeds, p_priv / "private")
         shutil.copy2(pdir / "standings_scores_lite.csv", p_priv / "standings_scores_lite.csv")
         shutil.copy2(pdir / "performance.csv", p_priv / "performance.csv")
@@ -226,9 +241,16 @@ def _prepare_ale(tmp: Path, pub: Path, priv: Path) -> None:
 def _write_dev_helpers(pub: Path) -> None:
     """Place a single read-only dev evaluator inside `/opt/swarmorg/benchmarks` for participants."""
     src = REPO / "swarmorg" / "eval_worker.py"
-    if src.is_file():
-        dst = pub / "eval_worker.py"
-        shutil.copy2(src, dst)
+    shutil.copy2(src, pub / "eval_worker.py")
+
+
+def _verify_pair(pub: Path, priv: Path) -> None:
+    public_sha, public = verify_assets(pub)
+    _, private = verify_assets(priv, private=True)
+    if (private["public_manifest_sha256"] != public_sha or public.get("adrs_commit") != ADRS_COMMIT
+            or public.get("ale_sha256") != ALE_SHA256
+            or public["files"].get("eval_worker.py") != _sha256(REPO / "swarmorg/eval_worker.py")):
+        raise BenchmarkError("Benchmarks do not match this evaluator or each other")
 
 
 def main() -> int:
@@ -242,12 +264,16 @@ def main() -> int:
 
     pub = args.public_out.expanduser().resolve()
     priv = args.private_out.expanduser().resolve()
-    if priv.is_relative_to(REPO):
-        ap.error("--private-out must be outside the repository so private tests never enter Git or Docker")
+    if (priv.is_relative_to(REPO) or REPO.is_relative_to(priv) or REPO.is_relative_to(pub)
+            or priv.is_relative_to(pub) or pub.is_relative_to(priv)):
+        ap.error("Choose separate output directories and keep private tests outside the repository")
     if (pub.exists() or priv.exists()) and not args.force:
-        if (pub / "manifest.json").is_file() and (priv / "manifest.json").is_file():
-            print(f"Benchmarks already prepared:\n  public:  {pub}\n  private: {priv}\nPass --force to rebuild.")
-            return 0
+        try:
+            _verify_pair(pub, priv)
+        except (OSError, ValueError, BenchmarkError) as exc:
+            ap.error(f"{exc}. Use new directories or --force to rebuild both splits, then rebuild the image.")
+        print(f"Verified benchmarks at {pub} and {priv}")
+        return 0
 
     with tempfile.TemporaryDirectory(prefix="swarmorg-bench-") as td:
         tmp = Path(td)
@@ -260,9 +286,10 @@ def main() -> int:
         print("Preparing ALE-Bench 4 batch tasks (building Rust judges + generating cases)...", flush=True)
         _prepare_ale(tmp, pub_stage, priv_stage)
         _write_dev_helpers(pub_stage)
-        pub_man = _manifest(pub_stage)
+        pub_man = _manifest(pub_stage, extra={"adrs_commit": ADRS_COMMIT, "ale_sha256": ALE_SHA256})
         pub_sha = _sha256(pub_stage / "manifest.json")
         priv_man = _manifest(priv_stage, extra={"public_manifest_sha256": pub_sha})
+        _verify_pair(pub_stage, priv_stage)
         for target, staged in ((pub, pub_stage), (priv, priv_stage)):
             if target.exists():
                 shutil.rmtree(target)

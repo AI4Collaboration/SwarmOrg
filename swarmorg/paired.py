@@ -135,10 +135,15 @@ def _scores(progress, direction, budget=None):
         scores[arm] = value if status == "scored" else None
         if status == "scored":
             numbers.append(Fraction(best.get("exact", str(value))))
-    gain = None
+    result = {"scores": scores, "statuses": statuses, "gain": None, "gain_exact": None, "gain_sign": None}
     if len(numbers) == 2:
-        gain = float(numbers[1] - numbers[0]) * (1 if direction == "maximize" else -1)
-    return {"scores": scores, "statuses": statuses, "gain": gain}
+        delta = (numbers[1] - numbers[0]) * (1 if direction == "maximize" else -1)
+        # Different exact scores can round to the same float. Even their
+        # difference can underflow, in which case zero would report a false tie.
+        approx = float(delta)
+        result.update(gain=None if delta and not approx else approx,
+                      gain_exact=str(delta), gain_sign=(delta > 0) - (delta < 0))
+    return result
 
 
 def compare(root: Path, *, token_budget: int | None = None) -> dict:
@@ -190,18 +195,22 @@ def compare(root: Path, *, token_budget: int | None = None) -> dict:
         progress = {a: r["progress"] for a, r in complete.items()}
         spec = OBJECTIVES[pair["task"]]
         expected = {"task": pair["task"], **spec.metadata()}
-        manifests = set()
+        manifests, images = set(), set()
         for a, prog in progress.items():
             if (any(prog.get(k) != v for k, v in expected.items())
                     or any(prog[k] != observed[a][k] for k in ("tokens", "responses"))):
                 raise ValueError(f"Inconsistent scoring evidence for {pair['pair_id']}")
             if spec.verification == "docker_eval" and prog.get("best"):
                 manifests.add(prog.get("benchmark_manifest_sha256"))
+                images.add(prog.get("benchmark_image_id"))
             observed[a]["best_candidate_turn"] = (prog.get("best") or {}).get("turn")
         if manifests:
             if len(manifests) != 1 or not re.fullmatch(r"[0-9a-f]{64}", next(iter(manifests)) or ""):
                 raise ValueError(f"Missing or mismatched benchmark manifest for {pair['pair_id']}")
+            if len(images) != 1 or not all(images):
+                raise ValueError(f"Missing or mismatched benchmark image for {pair['pair_id']}")
             result["benchmark_manifest_sha256"] = manifests.pop()
+            result["benchmark_image_id"] = images.pop()
         result.update(metric=spec.metric, direction=spec.direction, final=_scores(progress, spec.direction))
         totals = [v["tokens"] for v in observed.values()]
         budget = token_budget or (min(totals) if None not in totals else None)

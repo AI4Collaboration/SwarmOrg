@@ -1,5 +1,6 @@
 """Independent reference calculations for the 12 balanced open-ended tasks (4 + 4 + 4)."""
 from collections import Counter
+from decimal import localcontext
 from fractions import Fraction
 import json
 from random import Random
@@ -94,8 +95,10 @@ class ObjectiveTests(unittest.TestCase):
         # Accept both ternary strings and integer lists in F_3^8.
         mixed = {"vectors": [[0, 0, 0, 0, 0, 0, 0, 0], "00000002", [0, 0, 0, 0, 0, 0, 2, 0], "00000022"]}
         self.assertEqual(parse_candidate("open-cap-set", json.dumps(mixed)).key, 4)
+        self.assertEqual(parse_candidate("open-cap-set", '{"vectors":[]}').key, 0)
         for bad in (
-            {"vectors": []},
+            {"vectors": None},
+            {"vectors": ["00000000", [0] * 8]},
             {"vectors": ["00000000", "00000000"]},                        # duplicate
             {"vectors": ["00000000", "00000001", "00000002"]},            # 3-term AP
             {"vectors": ["00000000", "11111111", "22222222"]},            # diagonal 3-term AP
@@ -129,10 +132,44 @@ class ObjectiveTests(unittest.TestCase):
             self.assertEqual(cand.code, code)
         with self.assertRaisesRegex(ValueError, "syntax"):
             parse_candidate("adrs-cant-be-late", "def broken(:\n")
-        with self.assertRaisesRegex(ValueError, "main"):
-            parse_candidate("ale-ahc002", "// missing entry point")
+        cpp = "int ma\\\nin() { return 0; }\n"
+        self.assertNotIn("main", cpp)
+        self.assertEqual(parse_candidate("ale-ahc002", cpp).code, cpp)
         with self.assertRaisesRegex(ValueError, "Oversized"):
             parse_candidate("adrs-llm-sql", "x = 1\n" * (MAX_CANDIDATE_BYTES // 4))
+
+    def test_integer_tasks_require_integer_tokens(self):
+        for task, template in (
+            ("open-cap-set", '{"vectors":[[0,0,0,0,0,0,0,%s]]}'),
+            ("open-extremal-girth5", '{"edges":[[0,%s]]}'),
+        ):
+            self.assertEqual(parse_candidate(task, template % "1").key, 1)
+            for number in ("1.0", "1e0", "10E-1", "0e999999", "true", "9" * 50_000):
+                with self.subTest(task=task, number=number[:12]), self.assertRaises(ValueError):
+                    parse_candidate(task, template % number)
+
+    def test_decimal_limits_apply_to_normalized_values_before_scaling(self):
+        def score(x, y):
+            text = '{"weights":[' + x + "," + y + ",0" * 198 + "]}"
+            return parse_candidate("open-erdos-autocorrelation", text).key
+
+        digits = "1234567890" * 4 + "1234567891"
+        large = int(digits) * 10**160  # rescale both inputs by 10^80
+        expected = Fraction(400 * large**2, (large + 1)**2)
+        self.assertLess(expected, 400)
+        with localcontext() as ctx:
+            ctx.prec = 3
+            self.assertEqual(score(digits + "0" * 80, "1e-80"), expected)
+            self.assertEqual(score(digits + "e80", "10e-81"), expected)
+            self.assertEqual(score("1." + "0" * 50_000, "-0e" + "9" * 10_000), 400)
+        for number in (digits + "1", digits + "0" * 81, "1e-" + "9" * 10_000, "NaN", "Infinity"):
+            with self.subTest(number=number[:12]), self.assertRaises(ValueError):
+                score(number, "1")
+
+    def test_tiny_nonzero_triangle_areas_are_exact(self):
+        points = ",".join(f"[{i}e-80,{i*i}e-80]" for i in range(18))
+        text = '{"points":[' + points + "]}"
+        self.assertEqual(parse_candidate("open-heilbronn-triangle", text).key, Fraction(1, 10**160))
 
     def test_precision_and_exponent_bounds(self):
         one_50 = "1." + "0" * 50
