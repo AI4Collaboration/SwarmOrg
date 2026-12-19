@@ -6,7 +6,6 @@ without a benchmark evaluator. Positive gain favors the longer arm.
 """
 import argparse
 from collections import Counter
-from fractions import Fraction
 import json
 from pathlib import Path
 import re
@@ -16,6 +15,7 @@ from swarmorg.ablation import pair_id
 from swarmorg.analyze import analyze_cohort
 from swarmorg.evidence import DEADLINES, report_path, verified_archive_digest, write_json
 from swarmorg.identity import check_model_report, response_ids
+from swarmorg.increments import signed_gain
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.progress import PROTOCOL, at_tokens
 from swarmorg.run import _cohort_id
@@ -122,8 +122,10 @@ def _arm(folder, arm, plan):
 
 def _scores(progress, direction, budget=None):
     scores, numbers, statuses = {}, [], {}
+    incremental = {}
     for arm, p in progress.items():
         checkpoint = at_tokens(p, budget) if budget is not None else p
+        incremental[arm] = checkpoint.get("incremental")
         best = checkpoint.get("best")
         value = best.get("value") if best else None
         status = checkpoint.get("status", "scored" if best else "no_result")
@@ -134,15 +136,15 @@ def _scores(progress, direction, budget=None):
         statuses[arm] = status
         scores[arm] = value if status == "scored" else None
         if status == "scored":
-            numbers.append(Fraction(best.get("exact", str(value))))
-    result = {"scores": scores, "statuses": statuses, "gain": None, "gain_exact": None, "gain_sign": None}
+            numbers.append(best.get("exact", value))
+    result = {"scores": scores, "statuses": statuses, "incremental": incremental,
+              "gain": None, "gain_exact": None, "gain_sign": None}
     if len(numbers) == 2:
-        delta = (numbers[1] - numbers[0]) * (1 if direction == "maximize" else -1)
-        # Different exact scores can round to the same float. Even their
-        # difference can underflow, in which case zero would report a false tie.
-        approx = float(delta)
-        result.update(gain=None if delta and not approx else approx,
-                      gain_exact=str(delta), gain_sign=(delta > 0) - (delta < 0))
+        result.update(signed_gain(*numbers, direction))
+        raw = [(summary or {}).get("quality") for summary in incremental.values()]
+        if all(raw) and raw[0]["metric"] == raw[1]["metric"]:
+            result["quality"] = {"metric": raw[0]["metric"],
+                                 **signed_gain(raw[0]["last"], raw[1]["last"], direction)}
     return result
 
 

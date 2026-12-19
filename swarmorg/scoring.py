@@ -31,18 +31,33 @@ def unique_fields(pairs: list) -> dict:
     return obj
 
 
+def _finite_number(value):
+    try:
+        return type(value) in (float, int) and isfinite(value)
+    except OverflowError:
+        return False
+
+
 def checked_verdict(result: dict) -> dict:
     """A malformed evaluator response cannot set a record or invalidate a submission."""
     if not isinstance(result, dict) or type(result.get("valid")) is not bool:
         raise ValueError("Missing evaluator verdict")
     score = result.get("score")
     if result["valid"]:
-        try:
-            numeric = type(score) in (float, int) and isfinite(score)
-        except OverflowError:
-            numeric = False
-        if not numeric:
+        if not _finite_number(score):
             raise ValueError("Expected a finite numeric score")
+        details = result.get("details")
+        if details is not None:
+            if not isinstance(details, dict):
+                raise ValueError("Malformed evaluation details")
+            if "quality_metric" in details:
+                key = details["quality_metric"]
+                if not isinstance(key, str) or not key or not _finite_number(details.get(key)):
+                    raise ValueError("Expected a finite quality measurement")
+            if "case_values" in details:
+                values = details["case_values"]
+                if not isinstance(values, list) or not values or not all(map(_finite_number, values)):
+                    raise ValueError("Expected finite per-case measurements")
     elif score is not None:
         raise ValueError("Invalid candidate has a numeric score")
     return result

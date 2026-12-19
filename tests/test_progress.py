@@ -184,11 +184,65 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual([(e["dev_score"], e["value"]) for e in p["best_so_far"]], [(100.0, 1800.0), (120.0, 1750.0)])
         self.assertEqual(at_tokens(p, 20)["best"]["value"], 1800.0)
         self.assertEqual(at_tokens(p, 35)["best"]["value"], 1750.0)
+        self.assertEqual(p["incremental"]["selection"]["net"]["gain"], 20)
+        self.assertEqual(p["incremental"]["outcome"]["changes"]["worse"], 1)
+        self.assertEqual(p["best"]["increment"]["outcome"]["gain"], -50)
+        self.assertEqual(at_tokens(p, 20)["incremental"]["outcome"]["changes"]["worse"], 0)
+
+    def test_selection_tie_never_queries_private_and_rating_tie_can_hide_improvement(self):
+        codes = ["int main() {}" + " " * i for i in range(3)]
+        archive = self.seal(self.cohort("ale-ahc002", codes))
+        scores = {("dev", code): {"valid": True, "score": dev}
+                  for code, dev in zip(codes, [4, 4, 5])}
+        for code, cases in [(codes[0], [2, 1, 2]), (codes[2], [5, 1, 1])]:
+            scores["private", code] = {"valid": True, "score": 23, "details": {
+                "quality_metric": "total_score", "total_score": sum(cases), "case_values": cases}}
+        ev = FakeEvaluator(scores)
+        p = analyze_cohort(archive, include_scores=True, evaluator=ev)["progress"]
+        self.assertNotIn(("private", codes[1]), ev.calls)
+        self.assertEqual(p["incremental"]["selection_improvements"], 1)
+        self.assertEqual(p["incremental"]["outcome"]["changes"]["equal"], 1)
+        self.assertEqual(p["incremental"]["quality"]["net"]["gain"], 2)
+        self.assertEqual(p["best"]["increment"]["cases"],
+                         {"better": 1, "equal": 1, "worse": 1, "unavailable": 0})
+
+    def test_runtime_only_score_gain_is_separate_from_quality(self):
+        codes = ["x = 0", "x = 1"]
+        archive = self.seal(self.cohort("adrs-llm-sql", codes))
+        ev = FakeEvaluator({(split, code): {"valid": True, "score": 50 + i / 1000,
+                            "details": {"quality_metric": "prefix_hit_pct", "prefix_hit_pct": 48.0}}
+                            for i, code in enumerate(codes) for split in ("dev", "private")})
+        p = analyze_cohort(archive, include_scores=True, evaluator=ev)["progress"]
+        self.assertEqual(p["incremental"]["outcome"]["net"]["gain_exact"], "1/1000")
+        for field in ("quality", "dev_quality"):
+            self.assertEqual(p["incremental"][field]["net"]["gain_sign"], 0)
+            self.assertEqual(p["incremental"][field]["changes"]["equal"], 1)
+
+    def test_feasibility_and_missing_results_are_not_zero_or_improvements(self):
+        codes = [f"x = {i}" for i in range(5)]
+        archive = self.seal(self.cohort("adrs-cloudcast", codes))
+        scores = {("dev", c): {"valid": True, "score": i} for i, c in enumerate(codes)}
+        scores["dev", codes[0]] = {"valid": False}
+        for c, v in zip(codes[1:], [None, 0, None, 10]):
+            scores["private", c] = {"valid": v is not None, "score": v}
+        p = analyze_cohort(archive, include_scores=True, evaluator=FakeEvaluator(scores))["progress"]
+        summary = p["incremental"]
+        self.assertEqual([summary[key]["tokens"] for key in ("first_submission", "first_feasible",
+                                                             "first_scored", "last_record")], [10, 20, 30, 50])
+        self.assertIsNone(at_tokens(p, 10)["incremental"]["selection_improvements"])
+        self.assertEqual(at_tokens(p, 20)["incremental"]["selection_improvements"], 0)
+        self.assertIsNone(at_tokens(p, 20)["incremental"]["first_scored"])
+        self.assertEqual(summary["selection_improvements"], 3)
+        self.assertEqual(summary["outcome"]["changes"]["unavailable"], 3)
+        self.assertIsNone(summary["outcome"]["net"])
+        self.assertIsNone(p["best"]["increment"]["outcome"])
 
     def test_verdict_requires_finite_numeric_score_and_boolean_status(self):
         code = code_samples()["adrs-llm-sql"]
         arc = self.seal(self.cohort("adrs-llm-sql", [code]))
         for bad in ({"valid": True, "score": float("nan")}, {"valid": True, "score": float("inf")},
+                    {"valid": True, "score": 0, "details": {"case_values": [float("nan")]}},
+                    {"valid": True, "score": 0, "details": {"quality_metric": "missing"}},
                     {"valid": True, "score": True}, {"valid": True, "score": "0"},
                     {"valid": True, "score": None}, {"valid": False, "score": 0}, {"valid": 1, "score": 2}):
             for split in ("dev", "private"):

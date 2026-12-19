@@ -5,6 +5,7 @@ import json
 import time
 from typing import Any, BinaryIO
 
+from swarmorg.increments import record_change, summarize
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate
 
@@ -59,7 +60,7 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
     For `exact_math` tasks, every candidate is scored exactly in Python.
     For `docker_eval` tasks (ADRS / ALE-Bench), dev scores establish the
     monotonic selection curve (`best_so_far`) and held-out private evaluation
-    runs on every dev-record setter so every token checkpoint is unbiased.
+    runs on every dev-record setter. Private outcomes can decline.
     """
     header = json.loads(stream.readline())
     task = header.get("task")
@@ -145,6 +146,8 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
                 event.update(value=None, held_out_valid=False, held_out_error=priv.get("error") or "Held-out evaluation failed")
             curve.append(event)
 
+    for before, after in zip(curve, curve[1:]):
+        after["increment"] = record_change(before, after, spec.direction)
     return {
         "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
         **({"benchmark_manifest_sha256": getattr(evaluator, "manifest_sha256", None),
@@ -152,6 +155,7 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
            if evaluator is not None and spec.verification == "docker_eval" else {}),
         "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
         "counts": dict(counts), "candidates": events, "best_so_far": curve,
+        "incremental": summarize(events, curve, spec.direction),
         "best": curve[-1] if curve else None,
     }
 
@@ -167,11 +171,14 @@ def at_tokens(progress: dict, budget: int) -> dict:
             return {**checkpoint, "status": "unknown_usage"}
     elif total < budget:
         return {**checkpoint, "status": "not_reached"}
-    pending = any(c["tokens"] is not None and c["tokens"] <= budget and c["status"] == "pending_eval"
-                  for c in progress["candidates"])
-    best = next((c for c in reversed(progress["best_so_far"])
-                 if c["tokens"] is not None and c["tokens"] <= budget), None)
-    if pending:
+    def prefix(rows):
+        return [r for r in rows if r["tokens"] is not None and r["tokens"] <= budget]
+
+    events, records = prefix(progress["candidates"]), prefix(progress["best_so_far"])
+    if "incremental" in progress:
+        checkpoint["incremental"] = summarize(events, records, progress["direction"])
+    best = records[-1] if records else None
+    if any(c["status"] == "pending_eval" for c in events):
         return {**checkpoint, "status": "pending_eval"}
     if best and best.get("held_out_valid") is False:
         return {**checkpoint, "best": best, "status": "invalid_score"}

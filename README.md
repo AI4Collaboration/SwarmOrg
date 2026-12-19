@@ -222,7 +222,18 @@ Agents run concurrently with private workspaces, shared storage and messaging. [
 
 ## Offline scoring protocol
 
-The [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs inside a disposable `--network=none --read-only` Docker container: dev scores determine the monotonic selection curve (`best_so_far`), and held-out private tests score every dev-record setter so every `--at-tokens` checkpoint reports an unbiased held-out score without peeking at private tests.
+The [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs in disposable `--network=none --read-only` containers. Only strict dev records enter `best_so_far`. Each is scored on private data offline. At a checkpoint the selected program can perform worse on private data than its predecessor.
+
+### Measuring incremental progress
+
+Run the usual `swarmorg.analyze --score` command with `--benchmarks` for code and `--json-out` for the full curves. `progress.incremental` summarizes the swarm in observation order. Each milestone includes cumulative responses, reported tokens across all participants and elapsed milliseconds. An actor's local turn is not a shared clock.
+
+- `first_submission`, `first_feasible` and `first_scored` distinguish the first observed attempt, first valid math or dev result, and first available objective or held-out outcome. No feasible result leaves `selection_improvements` null. The first feasible record establishes the baseline. Ties, duplicates and rejected candidates never advance it.
+- Each later `best_so_far` record has an `increment`. Positive gains indicate improvement even for minimization. Use `gain_exact` and `gain_sign` for tiny changes. The summary reports first-to-last net gains and counts of better, equal, worse and unavailable adjacent outcomes. A missing private result breaks both adjacent comparisons. Never count the next valid score as a gain over zero.
+- `selection` describes dev scores and `outcome` describes the reported held-out or exact math objective. Inspect `quality` and `dev_quality` where available. ALE raw totals can change within a rating tie. SQL prefix reuse can be constant while the time bonus fluctuates. The per-step `cases` counts compare private instances in fixed order using these raw metrics, or the ordinary per-instance objective for the remaining tasks.
+- `--at-tokens N` rebuilds this summary from the observed prefix. The paired report includes both arms' summaries at the common budget and at completion. Compare within a task, use the size of changes alongside their counts, and keep unavailable outcomes separate. These diagnostics do not affect candidate selection or provide feedback during collection.
+
+The offline regression suite replays three increasingly strong legal submissions for each task. Fixed programs establish that the grader can distinguish successive improvements. Estimate how often swarms achieve them from actual trajectories.
 
 </details>
 

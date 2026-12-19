@@ -211,7 +211,8 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
                 raise BenchmarkError(f"Unexpected trace in {split} split: {tf.name}")
             scores.append(_spot_savings(cls(), raw, (54, 62, 72, 84)[idx % 4]))
         return {"valid": True, "score": float(np.mean(scores)),
-                "details": {"n_traces": len(scores), "elapsed_s": round(time.perf_counter() - t0, 3)}}
+                "details": {"n_traces": len(scores), "case_values": scores,
+                            "elapsed_s": round(time.perf_counter() - t0, 3)}}
 
     if task == "adrs-cloudcast":
         cc_pub = PUBLIC_ROOT / "adrs/cloudcast"
@@ -258,7 +259,8 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
                 raise BenchmarkError(f"Invalid reference broadcast cost: {cost}")
             scores.append(1000.0 / float(cost))
         return {"valid": True, "score": float(np.mean(scores)),
-                "details": {"n_configs": len(scores), "elapsed_s": round(time.perf_counter() - t0, 3)}}
+                "details": {"n_configs": len(scores), "case_values": scores,
+                            "elapsed_s": round(time.perf_counter() - t0, 3)}}
 
     if task == "adrs-llm-sql":
         with _adrs_resources("pandas"):
@@ -274,6 +276,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
         if not callable(fn):
             return {"valid": False, "score": None, "error": "Missing function reorder_dataframe"}
         scores = []
+        prefix_hits = []
         runtimes = []
         for cf in csv_files:
             with _adrs_resources(cf.name):
@@ -290,9 +293,12 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
             if sorted(clean[cols].to_numpy().tolist()) != ref_rows:
                 raise ValueError(f"Row multiset mismatch on {cf.name}")
             hit = _exact_prefix_hit_pct(clean.to_numpy().tolist())
+            prefix_hits.append(hit)
             scores.append(0.95 * hit + 0.05 * (100.0 / (1.0 + dt)))
         return {"valid": True, "score": float(np.mean(scores)),
-                "details": {"n_tables": len(scores), "runtimes_s": runtimes, "elapsed_s": round(time.perf_counter() - t_all, 3)}}
+                "details": {"n_tables": len(scores), "runtimes_s": runtimes,
+                            "quality_metric": "prefix_hit_pct", "prefix_hit_pct": float(np.mean(prefix_hits)),
+                            "case_values": prefix_hits, "elapsed_s": round(time.perf_counter() - t_all, 3)}}
 
     if task == "adrs-txn-scheduling":
         txn_pub = PUBLIC_ROOT / "adrs/txn_scheduling"
@@ -322,7 +328,8 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
             makespan = _transaction_makespan(reference, seq)
             scores.append(100000.0 / (1.0 + makespan))
         return {"valid": True, "score": float(np.mean(scores)),
-                "details": {"n_workloads": len(scores), "runtimes_s": runtimes, "elapsed_s": round(time.perf_counter() - t_all, 3)}}
+                "details": {"n_workloads": len(scores), "runtimes_s": runtimes, "case_values": scores,
+                            "elapsed_s": round(time.perf_counter() - t_all, 3)}}
 
     return {"valid": False, "score": None, "error": f"Unknown ADRS task: {task}"}
 
@@ -515,6 +522,7 @@ def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> 
         total_score = sum(scores)
         mean_score = total_score / len(scores)
         details = {"ac_count": len(scores), "n_cases": len(cases), "max_rss_bytes": max_rss,
+                   "quality_metric": "total_score", "case_values": scores,
                    "total_score": total_score, "mean_score": mean_score, "max_elapsed_s": round(max_dt, 3)}
         if split == "private":
             priv_dir = PRIVATE_ROOT / "ale" / pid

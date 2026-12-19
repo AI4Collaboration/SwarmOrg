@@ -80,10 +80,31 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(pair["final"]["gain"], 2)
         self.assertEqual(pair["at_tokens"]["tokens"], 100)
         self.assertEqual(pair["at_tokens"]["gain"], -4)
+        self.assertEqual(pair["final"]["incremental"]["60"]["selection_improvements"], 1)
+        self.assertEqual(pair["at_tokens"]["incremental"]["60"]["selection_improvements"], 0)
+        self.assertEqual(pair["at_tokens"]["incremental"]["50"]["selection_improvements"], 1)
         self.assertIsNone(pair["observed"]["50"]["completion_tokens"])
         cp = compare(self.root, token_budget=125)["pairs"][0]["at_tokens"]
         self.assertEqual(cp["statuses"]["50"], "not_reached")
         self.assertIsNone(cp["gain"])
+        self.assertIsNone(cp["incremental"]["50"])
+
+    def test_equal_rating_preserves_different_raw_scores(self):
+        task = "ale-ahc004"
+        self.register(task)
+        self.seal()
+        code = code_samples()[task]
+        for arm in self.matrix:
+            ev = FakeEvaluator({("dev", code): {"valid": True, "score": 5},
+                                ("private", code): {"valid": True, "score": -21,
+                                    "details": {"quality_metric": "total_score", "total_score": int(arm)}}})
+            ev.manifest_sha256 = self.matrix["50"]
+            ev.image_id = "fixture"
+            write_json(self.root / f"t{arm}/scored.json", [self.row(arm, ev)])
+        result, = compare(self.root)["pairs"]
+        for key in ("final", "at_tokens"):
+            self.assertEqual(result[key]["gain"], 0)
+            self.assertEqual(result[key]["quality"]["gain"], 10)
 
     def test_deadline_in_earlier_invocation_and_missing_partner(self):
         old = self.root / "t50/invocations"

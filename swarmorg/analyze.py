@@ -272,7 +272,7 @@ def main() -> None:
             write_json(output, rows)
     except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError) as exc:
         ap.error(str(exc))
-    extra = " Complete | Best | Pending |" if args.score else ""
+    extra = " Complete | Score | First feasible (tokens) | Selection gains | Outcome +/=/-/? | Pending |" if args.score else ""
     if args.at_tokens is not None:
         extra += f" At {args.at_tokens} tokens |"
     if args.audit_turns:
@@ -285,7 +285,14 @@ def main() -> None:
             p = r["progress"]
             best_val = p["best"]["value"] if p["best"] else None
             value = best_val if best_val is not None else "—"
-            values = f" {r['complete']} | {value} | {p['counts'].get('pending_eval', 0)} |"
+            summary = p["incremental"]
+            gains = summary["selection_improvements"]
+            counts = summary.get("outcome", {}).get("changes")
+            first = (summary["first_feasible"] or {}).get("tokens")
+            changes = "/".join(str(counts[k]) for k in ("better", "equal", "worse", "unavailable")) if counts else "—"
+            values = (f" {r['complete']} | {value} | {first if first is not None else '—'} |"
+                      f" {gains if gains is not None else '—'} | {changes} |"
+                      f" {p['counts'].get('pending_eval', 0)} |")
             if args.at_tokens is not None:
                 cp = p["at_tokens"]
                 cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
