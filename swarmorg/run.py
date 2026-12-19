@@ -3,7 +3,7 @@ import argparse
 import asyncio
 from collections import Counter, defaultdict, deque
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fcntl
 import hashlib
 import json
@@ -17,7 +17,7 @@ from typing import Any
 
 from swarmorg import evidence, prompt_cache, settings
 from swarmorg.analyze import analyze_cohort
-from swarmorg.client import ChatClient, FatalProviderError
+from swarmorg.client import ChatClient, FatalProviderError, RequestWindow, RunBudget
 from swarmorg.cohort import finish_io, run_agents
 from swarmorg.comms import comms_tools
 from swarmorg.evidence import archive_cohort, file_sha256, verified_archive_digest, write_json as _write_json
@@ -52,6 +52,8 @@ def _matrix_digest(cfg):
     if cfg.get("pilot_stage"):
         # Both pilot stages reuse the first checks, never formal-study cells.
         study_settings["pilot"] = cfg["pilot"]
+    if cfg.get("ablation_mode"):
+        study_settings["turn_ablation"] = [cfg["ablation_mode"], cfg["turn_ablation"]["arms"]]
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
     inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
@@ -139,6 +141,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
     return {
         "schema": PROTOCOL, "clock": CLOCK, "task": inputs["task_id"], "domain": inputs["domain"],
         "pilot_stage": cfg.get("pilot_stage"),
+        **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -237,12 +240,14 @@ def _preflight(rows, cfg, out_root, *, image_id: str | None = None):
     return iter(_prepare(rows, cfg, out_root, image_id=image_id).states)
 
 
-def _analyze_archives(root: Path):
+def _analyze_archives(root: Path, *, audit_turns: bool = False):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "benchmarks.py", "eval_worker.py",
                   "identity.py", "telemetry.py", "evidence.py", "turns.py", "timeline.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
+    if audit_turns:
+        version += "-turns"
     previous = json.loads(output.read_text()) if output.exists() else []
     cached = {r["archive_sha256"]: r for r in previous if r.get("analyzer_sha256") == version}
     rows = []
@@ -253,7 +258,7 @@ def _analyze_archives(root: Path):
             rows.append(cached[verified_archive_digest(arc)])
         else:
             # analyze_cohort verifies the archive before reading any of its evidence.
-            rows.append({**analyze_cohort(arc, include_scores=True), "analyzer_sha256": version})
+            rows.append({**analyze_cohort(arc, include_scores=True, audit_turns=audit_turns), "analyzer_sha256": version})
     evidence.validate_report(rows)
     if rows != previous:
         _write_json(output, rows)
@@ -308,8 +313,21 @@ def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
         raise ValueError("Missing successful --pilot check ledger; restore it before expanding")
 
 
+@dataclass
+class Invocation:
+    """Pacing and spend persist across matrices. Model histories and usage reports stay separate."""
+    budget: RunBudget
+    windows: dict[str, RequestWindow] = field(default_factory=dict)
+
+    def client(self, cfg, model, api_key):
+        client = settings.make_client(cfg, model, api_key, self.budget)
+        client.pacing = self.windows.setdefault(model["alias"], client.pacing)
+        client.stats["concurrency"] = client.pacing.stats
+        return client
+
+
 async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api_key: str, out_root: Path,
-                         analyze: bool = False, allow_paid: bool = False) -> dict[str, Any]:
+                         analyze: bool = False, allow_paid: bool = False, invocation: Invocation | None = None) -> dict[str, Any]:
     if not cfg["api_base"]:
         raise ValueError("Set OPENAI_BASE_URL or pass --base-url before execution")
     if not allow_paid and settings.requires_opt_in(cfg, (row["model_cfg"] for row in rows)):
@@ -340,9 +358,9 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
                 if image_id and image_id != resolved:
                     raise ValueError(f"Sandbox image changed ({image_id} != {resolved}); use a separate --out")
                 image_id = resolved
-        result = await _execute(rows, plan, cfg, api_key, out_root, image_id=image_id)
+        result = await _execute(rows, plan, cfg, api_key, out_root, image_id=image_id, invocation=invocation)
         if analyze:
-            await finish_io(asyncio.to_thread(_analyze_archives, out_root))
+            await finish_io(asyncio.to_thread(_analyze_archives, out_root, audit_turns=bool(cfg.get("ablation_mode"))))
         return result
     finally:
         os.close(fd)
@@ -360,9 +378,10 @@ def _memory_plan(cfg, populations, *, docker=False):
     return {"budget_mb": budget_mb, "per_cohort_mb": per_cohort}
 
 
-async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str | None = None):
+async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str | None = None, invocation=None):
     sched, arch = cfg["scheduler"], cfg["archiving"]
-    budget = settings.make_budget(cfg)
+    invocation = invocation or Invocation(settings.make_budget(cfg))
+    budget = invocation.budget
     clients: dict[str, ChatClient] = {}
     queues = defaultdict(deque)
     to_seal = deque()
@@ -414,7 +433,7 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
     async def _run_row(r, rdir, attempt):
         al, pop, cid = r["alias"], r["population"], r["cohort_id"]
         if al not in clients:
-            clients[al] = settings.make_client(cfg, r["model_cfg"], api_key, budget)
+            clients[al] = invocation.client(cfg, r["model_cfg"], api_key)
             index["usage"][al] = clients[al].stats
         print(f"START {al} {rdir.name}", flush=True)
         try:
@@ -513,7 +532,8 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
                         continue
                     # Don't start a swarm's clock or occupy a sandbox when even
                     # a one-token request is blocked by a known RPM/TPM reset.
-                    delay = max(budget.gateway.delay(1), clients[al].pacing.delay(1) if al in clients else 0)
+                    window = invocation.windows.get(al)
+                    delay = max(budget.gateway.delay(1), window.delay(1) if window else 0)
                     if delay:
                         resume = time.monotonic() + delay
                         wake_at = min(wake_at, resume) if wake_at is not None else resume

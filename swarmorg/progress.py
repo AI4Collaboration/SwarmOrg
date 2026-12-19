@@ -147,6 +147,8 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
 
     return {
         "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
+        **({"benchmark_manifest_sha256": getattr(evaluator, "manifest_sha256", None)}
+           if evaluator is not None and spec.verification == "docker_eval" else {}),
         "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
         "counts": dict(counts), "candidates": events, "best_so_far": curve,
         "best": curve[-1] if curve else None,

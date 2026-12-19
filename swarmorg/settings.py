@@ -41,7 +41,7 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
                             or settings.get("model_id", entry["model_id"]) != entry["model_id"]):
                         raise ValueError("Only pacing can be overridden per model; use --model-map for deployment IDs")
                     entry.update(settings)
-            elif key in ("default_suite", "pilot", "focused", "repeats", "oss_only", "comms"):
+            elif key in ("default_suite", "pilot", "turn_ablation", "focused", "repeats", "oss_only", "comms"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
             elif isinstance(cfg[key], dict):

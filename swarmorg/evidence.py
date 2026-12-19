@@ -200,7 +200,7 @@ def report_path(path: Path) -> Path:
     """Only aggregate reports may be replaced, never run evidence or receipts."""
     path = path.expanduser()
     target = path.resolve()
-    if (path.is_symlink() or target.name in {"index.json", "registration.json", JOURNAL, TIMELINE, _SCRATCH_LEDGER}
+    if (path.is_symlink() or target.name in {"index.json", "plan.json", "registration.json", JOURNAL, TIMELINE, _SCRATCH_LEDGER}
             or target.name.endswith((".archive.json", ".gz", ".partial", ".tmp"))
             or re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.json", target.name)
             or any(parent.name == "invocations" or _ATTEMPT.fullmatch(parent.name)

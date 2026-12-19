@@ -223,3 +223,48 @@ Agents run concurrently with private workspaces, shared storage and messaging. [
 The [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs inside a disposable `--network=none --read-only` Docker container: dev scores determine the monotonic selection curve (`best_so_far`), and held-out private tests score every dev-record setter so every `--at-tokens` checkpoint reports an unbiased held-out score without peeking at private tests.
 
 </details>
+
+## Paired turn ablation
+
+The main catalog and both pilot stages stay at **50 turns**. The separate ablation uses the two limits in `config.json` under `turn_ablation.arms`. Each pair holds model, task, population and repetition fixed. Both arms start independently with their own stated limit, private histories, messages, files and cache keys. There is no continuation from turn 50. The ablation has separate matrix fingerprints and cannot reuse pilot or formal archives.
+
+Choose any registered study aliases or explicitly select the ablation-only aliases `terra` (`openai/gpt-6.1-terra`) and `sol` (`openai/gpt-6.1-sol`). These two aliases do not expand the 11-model pilot or formal matrix. Configure the gateway and key as in Step 2. Keep the key and all output outside Git.
+
+### Two-person connectivity and tool check
+
+`--smoke` uses one repetition, the configured small population and the first pilot task unless one `--tasks` value is supplied. It accepts up to two models. This checks the protocol and may end before either turn limit. It does not measure the effect at study populations.
+
+```sh
+python3.12 -m swarmorg.ablation --smoke --models terra sol --prompt-cache axonhub --out ../smoke-turns
+```
+
+Review the preview and gateway ID mappings. The two models produce two pairs, four cohorts and at most 440 agent turns before retries. A preview sends no requests and writes no files. For an approved live run add `--execute --allow-paid` to that same command. Use a positive `--max-run-tokens` or `--max-run-cost-usd` to limit spending. Both arms share the invocation budget and gateway and per-model rate limits. In-flight requests can overshoot a stop threshold. A cost cap requires valid usage costs.
+
+### Study populations
+
+```sh
+python3.12 -m swarmorg.ablation --models terra sol --populations 16 64 --repeats 1 --prompt-cache axonhub --out ../paired-turns
+```
+
+This preview has 48 pairs across all 12 tasks. Use `--tasks` to narrow the selection. N=128 follows the configured stress subset. Execution requires explicit populations, the same two execution flags and a fresh root for any changed selection. Study arms run in registered order. Small smoke arms can overlap when resources permit. Record the order and gateway conditions when interpreting timing. A repeat number matches conditions and does not force identical random samples.
+
+The output root stores the exact matched cells and cohort IDs in `plan.json`. Each of `t50/` and `t60/` has separate archives, ledgers and analysis. Reuse the same root and command for recovery. Verified completions are skipped and swarm deadlines remain terminal. A new invocation gets a new spend budget.
+
+### Offline comparison
+
+```sh
+python3.12 -m swarmorg.paired ../smoke-turns --json-out ../smoke-turns/comparison.json
+```
+
+For studies with held-out evaluators, first produce an audited score report inside each arm using the approved private benchmark directory.
+
+```sh
+for arm in t50 t60; do
+  python3.12 -m swarmorg.analyze "../paired-turns/$arm" --audit-turns --score --benchmarks ../swarmorg-benchmarks-private --json-out "../paired-turns/$arm/scored.json"
+done
+python3.12 -m swarmorg.paired ../paired-turns --json-out ../paired-turns/comparison.json
+```
+
+The comparison checks the selected cell, arm limit, deployment, response identity, image, archive digest and objective. Held-out scores require the same private benchmark manifest. It prefers `scored.json` over `analysis.json`. Recompute score reports after recovery. A positive gain favors the longer arm, including for minimization. Compare both final scores and the smaller fully reported token total within each pair, or supply `--at-tokens N` for a fixed checkpoint. Missing partners, deadlines, absent scores and unknown usage remain explicit. Check the per-arm status before interpreting any gain.
+
+`turns_above_baseline` sums responses beyond the shorter limit across participants. `best_candidate_turn` is the submitting participant's local turn, which can differ from the order on the shared clock. Communication counts describe within-cohort activity. Usage in this comparison covers delivered responses from the matched cohorts. For all billed attempts, including retries, consult the invocation ledgers and the provider.

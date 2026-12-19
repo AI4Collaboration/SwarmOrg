@@ -3,6 +3,14 @@
   "prompt_cache": "auto",
   "default_suite": "focused",
   "repeats": 3,
+  "turn_ablation": {
+    "arms": [50, 60],
+    "smoke_population": 2,
+    "extra_models": {
+      "terra": { "model_id": "openai/gpt-6.1-terra" },
+      "sol": { "model_id": "openai/gpt-6.1-sol" }
+    }
+  },
   "pilot": {
     "populations": [64, 128],
     "tasks": ["open-heilbronn-triangle", "adrs-cant-be-late", "ale-ahc002"]

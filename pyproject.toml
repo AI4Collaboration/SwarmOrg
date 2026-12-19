@@ -12,6 +12,8 @@ dependencies = ["httpx>=0.27"]
 [project.scripts]
 swarmorg-run = "swarmorg.run:main"
 swarmorg-analyze = "swarmorg.analyze:main"
+swarmorg-ablation = "swarmorg.ablation:main"
+swarmorg-paired = "swarmorg.paired:main"
 
 [tool.setuptools.packages.find]
 include = ["swarmorg*"]
