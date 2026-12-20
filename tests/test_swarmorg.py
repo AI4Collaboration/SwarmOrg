@@ -16,7 +16,7 @@ from swarmorg.client import ChatClient, FatalProviderError
 from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
-from swarmorg.tasks import TASKS, build_cohort_inputs
+from swarmorg.tasks import PROJECT, TASKS, build_cohort_inputs
 from tests.test_objectives import constructions
 
 
@@ -30,13 +30,16 @@ class SwarmOrgUnitTests(unittest.TestCase):
                     for actor, (prompt,) in inputs["prompts"].items():
                         common, identity = prompt.rsplit("You are ", 1)
                         self.assertEqual(identity, f"{actor}, one of 4 participants.")
-                        self.assertIn("Work together as one research team.", common)
-                        self.assertIn("Your shared objective", common)
-                        self.assertIn("The team receives a single score.", common)
-                        self.assertIn("How you collaborate is up to your team.", common)
-                        self.assertNotIn("Work autonomously", common)
+                        self.assertEqual(common.split("\n\n", 1)[0], (
+                            "Work together to solve the problem in /workspace/task.md. "
+                            "Your team receives a single score."
+                        ))
+                        self.assertNotRegex(common.lower(), (
+                            r"how you collaborate|work autonomously|speciali[sz]|\broles?\b|\bleaders?\b"
+                        ))
                         self.assertIn(inputs["candidate_path"], common)
                         self.assertIn(f"up to {limit} turns", common)
+                        self.assertIn(PROJECT, common)
                         openings.add(common.replace(inputs["candidate_path"], "<file>")
                                      .replace(f"{limit} turns", "<limit> turns"))
         self.assertEqual(len(openings), 1)

@@ -16,7 +16,7 @@ all pushed ready2run
 
 **[Audit and stop](#should-the-formal-study-include-n128).** Require 198 archived and zero pending. Run `--audit-turns --score --benchmarks ../swarmorg-benchmarks-private`, return the 99 matched comparisons and evidence privately, then **stop and wait for approval**. The study owner decides whether to keep N=128.
 
-SwarmOrg studies how agents organize on open-ended optimization problems. Each rollout is one swarm working on one task with one model. The [opening prompt](swarmorg/tasks.py) explicitly asks members to work together for a single team score. The team decides how to collaborate. The environment assigns no roles, leader, communication schedule or workflow.
+SwarmOrg studies whether and how agents spontaneously specialize on open-ended optimization problems. Each rollout is one swarm working on one task with one model. The [opening prompt](swarmorg/tasks.py) asks members to work together for a single team score. It gives no guidance on roles or coordination.
 
 Each member has a private submission file. The evaluator considers valid submissions from all members, including earlier versions. It selects the best mathematical construction by the exact objective and selects programs by development score before reporting held-out performance. Use a fresh output directory for this prompt revision and analyze earlier rollouts separately.
 

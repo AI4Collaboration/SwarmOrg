@@ -20,7 +20,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
     project = {"manuscript.md": f"# {spec.title}\n", "project-readme.txt": "Project storage for working files.\n"}
 
-    turn_line = f"Turn budget: up to {int(max_turns)} turns per participant.\n" if max_turns else ""
+    turn_line = f"You have up to {int(max_turns)} turns.\n" if max_turns else ""
     timeout_line = f"Each bash command times out after {command_timeout:g} seconds.\n" if command_timeout else ""
     bench_line = (
         f"Read-only public dev data and local dev evaluator: {spec.benchmark_dir}\n"
@@ -31,6 +31,8 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         f"All team members can read and write files in the shared project directory at {PROJECT}.\n"
         f"{bench_line}"
         "Internet and package installation are unavailable.\n"
+        "Each command runs in a fresh shell. Background processes end with the command.\n"
+        "No user is available for questions or approvals.\n"
         f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
         f"{turn_line}{timeout_line}"
     )
@@ -50,19 +52,13 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     startup = {a: files.copy() for a in actors}
     # Keep the instructions identical up to the participant-specific suffix.
     common = (
-        "Work together as one research team. Your shared objective is to achieve the best possible "
-        "result on the problem in /workspace/task.md. How you collaborate is up to your team.\n\n"
-        "The team receives a single score. The evaluator considers every member's valid submissions, "
-        "including earlier versions. It selects the team's best entry using development scores "
-        "when a development set is provided and the task objective otherwise.\n\n"
-        f"To submit a candidate, write it to {spec.candidate_path} as specified in /workspace/task.md. "
-        "Changes to this file are captured privately when a bash command returns.\n\n"
+        "Work together to solve the problem in /workspace/task.md. Your team receives a single score.\n\n"
+        f"The evaluator selects the best valid version of {spec.candidate_path} "
+        "from any team member, using dev scores when available.\n\n"
         f"{turn_line}{timeout_line}"
-        "Each command runs in a fresh shell. Background processes are cleaned up when commands finish. "
-        "A final answer ends your participation, including message access. "
-        "Do not ask the user for clarification or approval.\n\n"
-        f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
-        f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
+        "A final answer ends your participation and message access.\n\n"
+        f"/workspace is private. {PROJECT} is shared. "
+        f"You can message {actors[0]} through {actors[-1]}.\n"
     )
     prompts = {a: [common + f"You are {a}, one of {population} participants."] for a in actors}
     return {

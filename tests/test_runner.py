@@ -1347,8 +1347,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_team_score_can_come_from_an_earlier_version_by_another_member(self):
         async def respond(req):
             opening = req["messages"][0]["content"]
-            self.assertIn("The team receives a single score.", opening)
-            self.assertIn("including earlier versions", opening)
+            self.assertIn("Your team receives a single score.", opening)
+            self.assertIn("best valid version", opening)
             if len(req["messages"]) == 1:
                 return answer(command="first")
             if len(req["messages"]) == 3:
