@@ -17,6 +17,8 @@ swarmorg-paired = "swarmorg.paired:main"
 
 [tool.setuptools.packages.find]
 include = ["swarmorg*"]
+exclude = ["swarmorg.claude_sdk.node_modules*"]
 
 [tool.setuptools.package-data]
 swarmorg = ["config.json", "baselines.json"]
+"swarmorg.claude_sdk" = ["*.mjs", "package*.json"]

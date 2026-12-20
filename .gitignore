@@ -8,3 +8,4 @@ dist/
 *.tar.gz
 *.archive.json
 .DS_Store
+node_modules/

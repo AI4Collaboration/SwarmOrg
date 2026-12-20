@@ -166,7 +166,9 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
 
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
                      api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1,
-                     sandbox_budget: int | None = None) -> dict[str, Any]:
+                     sandbox_budget: int | None = None, session_factory=None) -> dict[str, Any]:
+    if client is not None and session_factory is not None:
+        raise ValueError("Specify only one client or session factory")
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0 or cfg["cohort_idle_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     inputs = build_cohort_inputs(
@@ -176,7 +178,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     )
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
-        if client is None:
+        if client is None and session_factory is None:
             client = settings.make_client(cfg, model_cfg, api_key, settings.make_budget(cfg))
             cleanup.push_async_callback(client.close)
         sandbox = await asyncio.to_thread(SwarmOrgSandbox, inputs, cfg, budget_mb=sandbox_budget)
@@ -186,6 +188,9 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
             bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
             tools = [{"type": "function", "function": t} for t in [bash, *comms_tools()]]
             registration = _registration(inputs, cfg, model_cfg, sb_info, tools, repeat)
+            if session_factory is not None:
+                # Stateful clients bind the registered tools and actors before the shared clock starts.
+                client = await cleanup.enter_async_context(session_factory(inputs, registration, tools, out_dir))
             return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, Timeline(events))
 
 

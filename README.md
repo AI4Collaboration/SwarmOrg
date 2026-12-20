@@ -318,3 +318,29 @@ The comparison checks the selected cell, arm limit, deployment, response identit
 For scored pairs, `gain_sign` is −1, 0 or 1. It uses exact math scores or the reported decimal values for code tasks. `gain_exact` records the difference as a rational string in the same direction. A nonzero difference too small for a float has `gain: null` and a nonzero `gain_sign`. Only a true tie has `gain: 0`.
 
 `turns_above_baseline` sums responses beyond the shorter limit across participants. `best_candidate_turn` is the submitting participant's local turn, which can differ from the order on the shared clock. Communication counts describe within-cohort activity. Usage in this comparison covers delivered responses from the matched cohorts. For all billed attempts, including retries, consult the invocation ledgers and the provider.
+
+## Optional Claude Code subscription rollouts
+
+Use `swarmorg.claude` for one independent rollout with `haiku` or `opus` at a regular focused population (16 or 64). This command has its own registration and output directory. It cannot fill pilot or formal study cells. The gateway commands above have no Node.js dependency.
+
+Preview from the checkout with Python 3.12. This reads the catalog without starting Docker, contacting Claude or creating output.
+
+```sh
+python3.12 -m swarmorg.claude --model haiku --task open-heilbronn-triangle --population 16 --out ../claude-example
+```
+
+For execution, prepare the standard sandbox image and benchmarks as above. Install Node.js 22+ and Claude Code on the host. Sign in through Claude.ai with a Pro or Max subscription and disable extra usage and spending. Install the pinned Agent SDK from the checkout.
+
+```sh
+npm --prefix swarmorg/claude_sdk ci --ignore-scripts --omit=optional
+claude auth status
+node --test tests/claude.test.mjs
+```
+
+Append both `--execute --allow-subscription` to the preview to consume subscription capacity. Choose a fresh directory outside Git for every attempt. Allow host memory for one Claude Code process per agent in addition to the Docker sandbox.
+
+The adapter checks the account, plan limits, requested model and tool list before releasing the opening prompts together. The usage check depends on an experimental SDK interface and stops if the required fields are missing. A rejected limit, reported overage or unexpected model stops the rollout. There is no gateway fallback or automatic replacement rollout.
+
+Each private Claude Code session sees only the SwarmOrg MCP tools `bash`, `send_message`, `read_messages` and `list_channels`. SwarmOrg executes commands in the usual sandbox and records messages and tool results. Claude Code controls its own caching, thinking and transport retries. Treat this as a separate harness when comparing scores or token counts.
+
+Keep the entire output private. It contains native events under `raw/`, transcripts, sealed evidence under `archives/` and a turn audit in `review.json` on success. Math tasks include exact scores. For ADRS and ALE, score the archive offline with `python3.12 -m swarmorg.analyze <output>/archives --audit-turns --score --benchmarks ../swarmorg-benchmarks-private`.
