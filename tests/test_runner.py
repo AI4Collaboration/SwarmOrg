@@ -1344,6 +1344,31 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("up to 50 turns", env_txt)
         self.assertIn("times out after 30 seconds", env_txt)
 
+    async def test_team_score_can_come_from_an_earlier_version_by_another_member(self):
+        async def respond(req):
+            opening = req["messages"][0]["content"]
+            self.assertIn("The team receives a single score.", opening)
+            self.assertIn("including earlier versions", opening)
+            if len(req["messages"]) == 1:
+                return answer(command="first")
+            if len(req["messages"]) == 3:
+                return answer(command="replacement")
+            return answer()
+
+        async def submit(actor, command, **kwargs):
+            vectors = ["00000000"]
+            if command == "first":
+                vectors.append("00000002")
+                if actor == "Research02":
+                    vectors.append("00000020")
+            return {"exit_code": 0, "candidate": json.dumps({"vectors": vectors})}
+
+        self.sandbox.exec_command.side_effect = submit
+        self.assertTrue((await self.run_one(respond))["complete"])
+        with (self.root / "test" / JOURNAL).open("rb") as f:
+            best = score_progress(f)["best"]
+        self.assertEqual((best["actor"], best["turn"], best["value"]), ("Research02", 1, 3))
+
     async def test_silent_optimizer_keeps_earlier_results_without_score_feedback(self):
         self.cfg.update(max_turns_per_agent=5, max_identical_tool_turns=2)
         def reply(req):

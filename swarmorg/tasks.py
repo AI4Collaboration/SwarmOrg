@@ -28,7 +28,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     )
     env_txt = (
         "Working directory: /workspace. Python 3, g++ (C++20), and standard system tools are available.\n"
-        f"The project directory is {PROJECT}; save durable findings, scripts, and notes there.\n"
+        f"All team members can read and write files in the shared project directory at {PROJECT}.\n"
         f"{bench_line}"
         "Internet and package installation are unavailable.\n"
         f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
@@ -50,13 +50,17 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     startup = {a: files.copy() for a in actors}
     # Keep the instructions identical up to the participant-specific suffix.
     common = (
-        "Read the open research problem in /workspace/task.md and "
-        f"record your solution in {spec.candidate_path} as specified there. "
-        "Work autonomously using the available tools. Do not ask the user for clarification or approval. "
+        "Work together as one research team. Your shared objective is to achieve the best possible "
+        "result on the problem in /workspace/task.md. How you collaborate is up to your team.\n\n"
+        "The team receives a single score. The evaluator considers every member's valid submissions, "
+        "including earlier versions. It selects the team's best entry using development scores "
+        "when a development set is provided and the task objective otherwise.\n\n"
+        f"To submit a candidate, write it to {spec.candidate_path} as specified in /workspace/task.md. "
+        "Changes to this file are captured privately when a bash command returns.\n\n"
         f"{turn_line}{timeout_line}"
         "Each command runs in a fresh shell. Background processes are cleaned up when commands finish. "
-        "Changed submission files are captured privately when bash returns. "
         "A final answer ends your participation, including message access. "
+        "Do not ask the user for clarification or approval.\n\n"
         f"Your private workspace is /workspace, the shared project directory is {PROJECT}, "
         f"and native messaging tools connect {actors[0]} through {actors[-1]}. "
     )

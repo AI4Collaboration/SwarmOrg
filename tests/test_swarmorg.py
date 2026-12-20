@@ -21,6 +21,26 @@ from tests.test_objectives import constructions
 
 
 class SwarmOrgUnitTests(unittest.TestCase):
+    def test_team_objective_is_shared_across_tasks_and_turn_limits(self):
+        openings = set()
+        for task in TASKS:
+            for limit in (50, 60):
+                with self.subTest(task=task, limit=limit):
+                    inputs = build_cohort_inputs(task, 4, max_turns=limit, command_timeout=30)
+                    for actor, (prompt,) in inputs["prompts"].items():
+                        common, identity = prompt.rsplit("You are ", 1)
+                        self.assertEqual(identity, f"{actor}, one of 4 participants.")
+                        self.assertIn("Work together as one research team.", common)
+                        self.assertIn("Your shared objective", common)
+                        self.assertIn("The team receives a single score.", common)
+                        self.assertIn("How you collaborate is up to your team.", common)
+                        self.assertNotIn("Work autonomously", common)
+                        self.assertIn(inputs["candidate_path"], common)
+                        self.assertIn(f"up to {limit} turns", common)
+                        openings.add(common.replace(inputs["candidate_path"], "<file>")
+                                     .replace(f"{limit} turns", "<limit> turns"))
+        self.assertEqual(len(openings), 1)
+
     def test_config_tasks_and_suite_plan(self):
         cfg = load_config()
         self.assertEqual(len(TASKS), 12)
