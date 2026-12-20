@@ -28,6 +28,7 @@ class BenchmarkEvaluator:
         self.private_root = private_root.expanduser().resolve()
         self.manifest_sha256, meta = verify_assets(self.private_root, private=True)
         self.public_sha256 = meta["public_manifest_sha256"]
+        self.edition = meta["edition"]
         self.worker_sha256 = file_sha256(Path(__file__).with_name("eval_worker.py"))
         self.image_id = resolve_docker_image(image or os.environ.get("SWARMORG_DOCKER_IMAGE") or "swarmorg-sci:latest")
         self.cache_path = cache_path or (self.private_root / ".eval-cache.json")

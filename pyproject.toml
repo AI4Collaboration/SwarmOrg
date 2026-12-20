@@ -19,4 +19,4 @@ swarmorg-paired = "swarmorg.paired:main"
 include = ["swarmorg*"]
 
 [tool.setuptools.package-data]
-swarmorg = ["config.json"]
+swarmorg = ["config.json", "baselines.json"]

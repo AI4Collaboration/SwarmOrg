@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import stat
 import subprocess
@@ -23,7 +24,9 @@ import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from swarmorg.eval_worker import BenchmarkError, verify_assets
+from swarmorg.cloud_cases import extra_configs
+from swarmorg.eval_worker import BENCHMARK_SCHEMA, BenchmarkError, _adrs_cases, verify_assets
+from swarmorg.txn_cases import extra_workloads
 
 ADRS_REPO = "https://github.com/lynnliu030/ADRS.git"
 ADRS_COMMIT = "2139fd86c0be3fb41c75768033fa8af5e4872c1a"
@@ -49,7 +52,7 @@ def _manifest(root: Path, extra: dict | None = None) -> dict:
     for p in sorted(root.rglob("*")):
         if p.is_file() and p.name != "manifest.json":
             files[p.relative_to(root).as_posix()] = _sha256(p)
-    data = {"schema": "swarmorg-benchmarks-v1", "files": files}
+    data = {"schema": BENCHMARK_SCHEMA, "files": files}
     if extra:
         data.update(extra)
     (root / "manifest.json").write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -146,14 +149,50 @@ def _prepare_adrs(tmp: Path, pub: Path, priv: Path) -> None:
     shutil.copy2(txn_src / "txn_simulator.py", txn_pub / "txn_simulator.py")
     ns: dict[str, object] = {}
     exec((txn_src / "workloads.py").read_text(encoding="utf-8"), ns)
-    (txn_pub / "dev_workloads.py").write_text(
-        f"WORKLOAD_1 = {ns['WORKLOAD_1']!r}\nWORKLOAD_2 = {ns['WORKLOAD_2']!r}\n",
-        encoding="utf-8",
-    )
-    (txn_priv / "test_workloads.py").write_text(
-        f"WORKLOAD_3 = {ns['WORKLOAD_3']!r}\n",
-        encoding="utf-8",
-    )
+    _extend_adrs(pub, pub, "dev", 0, {k: ns[k] for k in ("WORKLOAD_1", "WORKLOAD_2")})
+    _extend_adrs(pub, priv, "test", 1, {"WORKLOAD_3": ns["WORKLOAD_3"]})
+
+
+def _extend_adrs(pub: Path, root: Path, split: str, seed: int, legacy: dict) -> None:
+    """Generate scenarios outside the image. Only the fixed dev examples ship."""
+    cloud = root / "adrs/cloudcast" / split
+    cloud.mkdir(parents=True, exist_ok=True)
+    profiles = pub / "adrs/cloudcast/profiles"
+    for name, cfg in extra_configs(profiles, split, seed).items():
+        (cloud / name).write_text(json.dumps(cfg, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    workloads = {**legacy, **extra_workloads(split, seed)}
+    target = root / "adrs/txn_scheduling" / f"{split}_workloads.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join(f"{k} = {v!r}\n" for k, v in workloads.items()), encoding="utf-8")
+    mode = "dev" if split == "dev" else "private"
+    if (tuple(sorted(p.name for p in cloud.glob("*.json"))) != _adrs_cases(
+            "adrs-cloudcast", mode, sealed=not legacy)
+            or tuple(sorted(workloads)) != _adrs_cases("adrs-txn-scheduling", mode, sealed=not legacy)):
+        raise BenchmarkError("Unexpected generated ADRS inventory")
+
+
+def _seal(pub: Path, source: Path, dest: Path) -> None:
+    """Create a fresh private edition. Never copy calibration caches or overwrite a split."""
+    _verify_pair(pub, source)
+    parent_sha, meta = verify_assets(source, private=True)
+    if meta["edition"] != "calibration" or dest.exists() or dest.is_relative_to(source):
+        raise BenchmarkError("Seal from a calibration split to a new, separate directory")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as td:
+        stage = Path(td) / "private"
+        for name in meta["files"]:
+            if name.startswith(("adrs/cloudcast/", "adrs/txn_scheduling/")):
+                continue
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, target)
+        seed = secrets.randbits(128) | (1 << 127)
+        _extend_adrs(pub, stage, "test", seed, {})
+        _manifest(stage, {"edition": "sealed", "scenario_seed": seed,
+                          "calibration_sha256": parent_sha,
+                          "public_manifest_sha256": meta["public_manifest_sha256"]})
+        _verify_pair(pub, stage)
+        stage.rename(dest)
 
 
 def _build_ale_tools(work_dir: Path, pids: tuple[str, ...]) -> None:
@@ -259,6 +298,8 @@ def main() -> int:
                     help="Public dev assets copied into swarmorg-sci:latest (gitignored)")
     ap.add_argument("--private-out", type=Path, default=REPO.parent / "swarmorg-benchmarks-private",
                     help="Private held-out tests kept outside the repository and sandbox image")
+    ap.add_argument("--seal-from", type=Path, metavar="CALIBRATION",
+                    help="Generate fresh private CloudCast and transaction cases in a new --private-out")
     ap.add_argument("--force", action="store_true", help="Rebuild existing benchmark directories")
     args = ap.parse_args()
 
@@ -267,6 +308,18 @@ def main() -> int:
     if (priv.is_relative_to(REPO) or REPO.is_relative_to(priv) or REPO.is_relative_to(pub)
             or priv.is_relative_to(pub) or pub.is_relative_to(priv)):
         ap.error("Choose separate output directories and keep private tests outside the repository")
+    if args.seal_from:
+        if args.force:
+            ap.error("--seal-from never overwrites a benchmark directory")
+        try:
+            _seal(pub, args.seal_from.expanduser().resolve(), priv)
+        except (OSError, ValueError, BenchmarkError) as exc:
+            ap.error(str(exc))
+        print(f"Sealed CloudCast and transaction cases at {priv} (manifest {_sha256(priv / 'manifest.json')})")
+        return 0
+    if args.force and (priv / "manifest.json").is_file():
+        if json.loads((priv / "manifest.json").read_bytes()).get("edition") == "sealed":
+            ap.error("Choose a different private directory. Rebuilding would replace a sealed edition.")
     if (pub.exists() or priv.exists()) and not args.force:
         try:
             _verify_pair(pub, priv)
@@ -288,7 +341,7 @@ def main() -> int:
         _write_dev_helpers(pub_stage)
         pub_man = _manifest(pub_stage, extra={"adrs_commit": ADRS_COMMIT, "ale_sha256": ALE_SHA256})
         pub_sha = _sha256(pub_stage / "manifest.json")
-        priv_man = _manifest(priv_stage, extra={"public_manifest_sha256": pub_sha})
+        priv_man = _manifest(priv_stage, extra={"public_manifest_sha256": pub_sha, "edition": "calibration"})
         _verify_pair(pub_stage, priv_stage)
         for target, staged in ((pub, pub_stage), (priv, priv_stage)):
             if target.exists():

@@ -206,6 +206,10 @@ def compare(root: Path, *, token_budget: int | None = None) -> dict:
                 manifests.add(prog.get("benchmark_manifest_sha256"))
                 images.add(prog.get("benchmark_image_id"))
             observed[a]["best_candidate_turn"] = (prog.get("best") or {}).get("turn")
+        references = [prog.get("baseline") for prog in progress.values()]
+        if references[0] != references[1]:
+            raise ValueError(f"Mismatched baseline references for {pair['pair_id']}")
+        result["baseline"] = references[0]
         if manifests:
             if len(manifests) != 1 or not re.fullmatch(r"[0-9a-f]{64}", next(iter(manifests)) or ""):
                 raise ValueError(f"Missing or mismatched benchmark manifest for {pair['pair_id']}")

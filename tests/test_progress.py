@@ -76,6 +76,15 @@ class ProgressTests(unittest.TestCase):
         rows = json.loads(report.read_bytes())
         self.assertEqual(next(r for r in rows if r["task"] == "open-cap-set")["progress"]["best"]["value"], 4.0)
         self.assertEqual(alt_report.read_bytes(), original)
+        timed = json.loads(score(report, "--at-tokens", 5, "--at-tokens", 10, "--at-tokens", 99))
+        for row in timed:
+            progress = row["progress"]
+            checks = progress["token_checkpoints"]
+            self.assertEqual(checks[0], progress["at_tokens"])
+            self.assertEqual([c["status"] for c in checks], ["no_result", "scored", "not_reached"])
+            self.assertIsNone(checks[0]["incremental"]["first_feasible"])
+            self.assertEqual(checks[1]["incremental"]["first_feasible"]["tokens"], 10)
+            self.assertNotIn("incremental", checks[2])
 
     def test_raw_attempt_summary_remains_evidence(self):
         src = self.cohort("open-cap-set", [])

@@ -37,7 +37,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
     iface_txt = (
         f"Cohort size: {population}\nParticipant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
         "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
-        "Targets: 'all', peer ID(s) (e.g. 'Research02'), or any '#channel'\n"
+        "Targets: 'all', comma-separated peer IDs, or any '#channel'\n"
         f"Shared project workspace: {PROJECT}\n"
     )
 

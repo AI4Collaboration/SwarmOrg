@@ -3,10 +3,19 @@ import json
 import random
 import unittest
 
-from swarmorg.comms import MessageBus
+from swarmorg.comms import MessageBus, comms_tools
+from swarmorg.tasks import TASKS, build_cohort_inputs
 
 
 class MessageBusTests(unittest.TestCase):
+    def test_messaging_examples_do_not_single_out_a_peer(self):
+        self.assertNotRegex(json.dumps(comms_tools()), r"Research[0-9]+")
+        for task in TASKS:
+            inputs = build_cohort_inputs(task, 64)
+            iface = inputs["startup"]["Research01"]["/workspace/interfaces.txt"]
+            self.assertIn("Research01 through Research64", iface)
+            self.assertNotRegex(iface.partition("Targets:")[2], r"Research[0-9]+")
+
     def test_exit_closes_inbox_without_publishing_failed_sends(self):
         a, b, c = "Research01", "Research02", "Research03"
         bus = MessageBus([a, b, c])

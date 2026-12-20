@@ -242,13 +242,14 @@ def main() -> None:
     ap.add_argument("--score", action="store_true", help="Compute exact math scores and evaluate ADRS/ALE code")
     ap.add_argument("--benchmarks", type=Path, default=None,
                     help="Path to private held-out benchmarks (e.g. ../swarmorg-benchmarks-private) for ADRS/ALE scoring")
-    ap.add_argument("--at-tokens", type=int, help="Also compare at a common reported response-token budget")
+    ap.add_argument("--at-tokens", type=int, action="append", metavar="N",
+                    help="Report a group token checkpoint. Repeat for additional budgets.")
     ap.add_argument("--audit-turns", action="store_true",
                     help="Check v5 transcripts for peer reads and opportunities to respond before the turn cap")
     args = ap.parse_args()
     if not args.score and (args.benchmarks is not None or args.at_tokens is not None):
         ap.error("--benchmarks and --at-tokens require --score")
-    if args.at_tokens is not None and args.at_tokens <= 0:
+    if args.at_tokens and any(b <= 0 for b in args.at_tokens):
         ap.error("--at-tokens must be positive")
     root = args.root.expanduser().resolve()
     raw_attempt = root.is_dir() and (root / "registration.json").is_file()
@@ -267,14 +268,19 @@ def main() -> None:
             validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:
-                row["progress"]["at_tokens"] = at_tokens(row["progress"], args.at_tokens)
+                progress = row["progress"]
+                checkpoints = [at_tokens(progress, n) for n in dict.fromkeys(args.at_tokens)]
+                # Keep the single-budget field for existing downstream readers.
+                progress["at_tokens"] = checkpoints[0]
+                if len(checkpoints) > 1:
+                    progress["token_checkpoints"] = checkpoints
         if output:
             write_json(output, rows)
     except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError) as exc:
         ap.error(str(exc))
     extra = " Complete | Score | First feasible (tokens) | Selection gains | Outcome +/=/-/? | Pending |" if args.score else ""
     if args.at_tokens is not None:
-        extra += f" At {args.at_tokens} tokens |"
+        extra += "".join(f" At {n} tokens |" for n in dict.fromkeys(args.at_tokens))
     if args.audit_turns:
         extra += " Reason | Median/cap | Stopped by cap | Capped on fresh read | New peer message after send + next turn |"
     print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | DM LCC | Files | Code | Audits |" + extra)
@@ -294,9 +300,9 @@ def main() -> None:
                       f" {gains if gains is not None else '—'} | {changes} |"
                       f" {p['counts'].get('pending_eval', 0)} |")
             if args.at_tokens is not None:
-                cp = p["at_tokens"]
-                cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
-                values += f" {cp_val if cp_val is not None else cp['status']} |"
+                for cp in p.get("token_checkpoints", [p["at_tokens"]]):
+                    cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
+                    values += f" {cp_val if cp_val is not None else cp['status']} |"
         if args.audit_turns:
             b = r["turn_budget"]
             c = b["communication"] or {}

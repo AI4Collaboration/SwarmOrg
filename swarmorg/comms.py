@@ -238,7 +238,7 @@ class MessageBus:
 def comms_tools() -> list[dict[str, Any]]:
     return [
         {"name": "send_message",
-         "description": f"Send up to {MAX_BODY_CHARS} characters to comma-separated peer IDs (e.g. Research02), "
+         "description": f"Send up to {MAX_BODY_CHARS} characters to comma-separated peer IDs, "
                         "all, or public #topics. posted counts messages. direct_enqueued lists inboxes, "
                         "direct_exited lists unavailable recipients. Inbox placement does not confirm reading.",
          "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"},

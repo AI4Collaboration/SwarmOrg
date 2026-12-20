@@ -1,0 +1,89 @@
+{
+  "references": {
+    "adrs-cant-be-late": {
+      "candidate_sha256": "75deea30d66b62e3381bcb0e4c185a20940cc317259fbd3e3c4660f37e85bff9",
+      "metric": "dev_score",
+      "source": "Spot policy with six-hour buffer and single availability confirmation",
+      "target": "52.38492031206213",
+      "task_sha256": "252c17022755d758908c3f88c877a3b335369775de2c2ff3aa7e9c7d34e725aa"
+    },
+    "adrs-cloudcast": {
+      "candidate_sha256": "bc0b540a797bbe58ea34743050273823744b39f35c1c0f1134ad7c4e72087e2b",
+      "metric": "dev_score",
+      "source": "Five-penalty Steiner portfolio",
+      "target": "9.83108294985912",
+      "task_sha256": "62d62fdc556651edccd3978a19eff0d07a674a15285fd48c4101d68b0c608998"
+    },
+    "adrs-llm-sql": {
+      "candidate_sha256": "a738da582172c61e4d36f5910d2216736b671613b60a969e21b6f6f5fe897f80",
+      "metric": "prefix_hit_pct",
+      "source": "Greedy prefix ordering",
+      "target": "73.41803627959547",
+      "task_sha256": "255d75590df79678405d33b790bc356d006c006ef9c60c330137f2275ac7e889"
+    },
+    "adrs-txn-scheduling": {
+      "candidate_sha256": "848b80644deb910098ef540e0ed8b2ad00d83bfb5345b2dc09594224aa4f423b",
+      "metric": "dev_score",
+      "source": "48-replica swap search, 960 iterations",
+      "target": "1135.9726695536147",
+      "task_sha256": "4bffa3e0628f501e4381f58db48eb77008a7a2b05128088099c04a2d7947b921"
+    },
+    "ale-ahc002": {
+      "candidate_sha256": "a3829619b593bffaa837c243918464e7b94f2eaa3201bd3fad78aab315c4f784",
+      "metric": "total_score",
+      "source": "Path reconstruction, 3600 iterations",
+      "target": "1134562",
+      "task_sha256": "b0a3a9c701454a1851e6119e44238058f5080b4b04538780134a19efd3a39039"
+    },
+    "ale-ahc004": {
+      "candidate_sha256": "30b7e071ff0b69deb9d217ec42134dbd1a840beece7397a81479c7a41cf7fde0",
+      "metric": "total_score",
+      "source": "String annealing, 24000 steps",
+      "target": "1186782619",
+      "task_sha256": "7464b29d976f8c3f604dd0a104a43e33ce9e33d2fdcdbc497a06359d25e75302"
+    },
+    "ale-ahc006": {
+      "candidate_sha256": "1f40aa519e94490505397d8fdeec77e4e5dc543ece65e0a89bc487851ac73d91",
+      "metric": "total_score",
+      "source": "Greedy insertion with 60 reinsertions",
+      "target": "377432",
+      "task_sha256": "ffef79129158c1b5a4b224896c4b4b3ec4d76ee04af1773eb64ca8cc0f4d66d0"
+    },
+    "ale-ahc009": {
+      "candidate_sha256": "2796946532cb6f11ef130a902166024769a7e83021c048e4d7a5b95fedb48a03",
+      "metric": "total_score",
+      "source": "Absorption-probability optimization, 10 restarts",
+      "target": "1427513674",
+      "task_sha256": "c188f9b607b3efe80cc39da5ad00ce8ff4d9fca1537be3f9ace7f9b52ac55c28"
+    },
+    "open-cap-set": {
+      "candidate_sha256": "9bf33333774e785340fdec308c1aa68fba05e7fd6e7bc8446fc94f9be1a9be8f",
+      "metric": "exact",
+      "source": "20 by 20 elliptic quadric product",
+      "target": "400",
+      "task_sha256": "c521ca98bc9aa30c62362fa71a117b316a960f397ad261c7024a404a21c69471"
+    },
+    "open-erdos-autocorrelation": {
+      "candidate_sha256": "530fcb8a5f722f5deebfcb387330d22c7057e11871745c7c04dd85c59717efa9",
+      "metric": "exact",
+      "source": "200-bin multistart, seed 101, start 8",
+      "target": "8708339543033317069161401677314216320/5768053946665471577242980715636822369",
+      "task_sha256": "f9b9068dd6fa5f961d53168a41f5446928ba09cf853da2b075756c3ea4927f68"
+    },
+    "open-extremal-girth5": {
+      "candidate_sha256": "740b7d8d4e3498690a9d35a83b47d00e15ccae79aac58ea76fee6a3b15b9355c",
+      "metric": "exact",
+      "source": "8-regular 80-vertex construction",
+      "target": "320",
+      "task_sha256": "0556c321cbc0a86611765e1d38ddd2852b9cab6bac417ae2b6cae5dafd2d2c0b"
+    },
+    "open-heilbronn-triangle": {
+      "candidate_sha256": "0c294fd6f6c38d0172711b9e1049199072784436f0f8da826cc771634654aac2",
+      "metric": "exact",
+      "source": "N2 Sol T50 verified construction",
+      "target": "29052613407108635838647116747037/2000000000000000000000000000000000",
+      "task_sha256": "d7c993cca3ec57c60151d635605854edb0b767acb953dba61df4808cad3018a4"
+    }
+  },
+  "schema": "swarmorg-baselines-v1"
+}

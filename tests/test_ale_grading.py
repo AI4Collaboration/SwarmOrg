@@ -114,18 +114,80 @@ class AleScoringTests(unittest.TestCase):
         with self.assertRaises(worker.BenchmarkError):
             check(101, "tester panic")
 
+    def test_monotonic_time_is_independent_of_clock_steps_and_closes_pidfd(self):
+        process = Mock(pid=100, args=["sol"])
+        with (patch.object(worker.os, "pidfd_open", return_value=42, create=True),
+              patch.object(worker.os, "close") as close, patch.object(worker.select, "poll") as poll,
+              patch.object(worker.time, "time", side_effect=AssertionError("civil time")),
+              patch.object(worker.time, "monotonic_ns", side_effect=[900_000_000, 1_031_000_000])):
+            poll.return_value.poll.return_value = [(42, worker.select.POLLIN)]
+            elapsed = worker._ale_wait(process, 3.2)
+            poll.return_value.register.assert_called_once_with(42, worker.select.POLLIN)
+            poll.return_value.poll.assert_called_once_with(3200)
+            close.assert_called_once_with(42)
+            self.assertEqual(worker._ale_usage("0.01 0.02 1536", elapsed), (0.13, 1536 * 1024))
+        with (patch.object(worker.os, "pidfd_open", return_value=43, create=True),
+              patch.object(worker.os, "close") as close, patch.object(worker.select, "poll") as poll):
+            poll.return_value.poll.return_value = []
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker._ale_wait(process, 3.2)
+            close.assert_called_once_with(43)
+
+    def test_monotonic_fallback_when_pidfds_are_missing_or_blocked(self):
+        for cause in (AttributeError(), PermissionError()):
+            process = Mock(pid=100, args=["sol"])
+            process.poll.side_effect = [None, 0]
+            with (self.subTest(cause=cause), patch.object(worker.os, "pidfd_open", side_effect=cause, create=True),
+                  patch.object(worker.time, "time", side_effect=AssertionError("civil time")),
+                  patch.object(worker.time, "monotonic_ns", side_effect=[0, 5_000, 131_000_000]),
+                  patch.object(worker.time, "sleep") as sleep):
+                self.assertEqual(worker._ale_wait(process, 3.2), 131_000_000)
+                sleep.assert_called_once_with(0.001)
+
+    def test_timeout_kills_process_group_and_reaps_child_without_scoring(self):
+        case = self.root / "0000.txt"
+        case.write_text("fixture")
+        meta = {"time_limit": 2, "memory_limit": 1 << 30}
+        proc = Mock(pid=100, args=["sol"])
+        proc.poll.return_value = None
+        with (patch.object(worker, "_ale_inputs", return_value=(meta, case, [case])),
+              patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
+              patch.object(subprocess, "Popen", return_value=proc),
+              patch.object(worker.os, "pidfd_open", side_effect=PermissionError(), create=True),
+              patch.object(worker.time, "monotonic_ns", side_effect=[0, 3_200_000_000]),
+              patch.object(worker.os, "killpg") as kill, patch.object(worker, "_ale_judge") as judge):
+            result = worker._eval_ale("ale-ahc002", case, "dev")
+        self.assertFalse(result["valid"])
+        self.assertIn("TLE on 0000.txt", result["error"])
+        kill.assert_called_once_with(proc.pid, worker.signal.SIGKILL)
+        proc.wait.assert_called_once_with(timeout=2)
+        judge.assert_not_called()
+
+    def test_ale_usage_truncates_monotonic_wall_only_after_measuring_in_nanoseconds(self):
+        self.assertEqual(worker._ale_usage("0.00 0.00 1", 2_009_999_999), (2.0, 1024))
+        self.assertEqual(worker._ale_usage("0.00 0.00 1", 2_010_000_000), (2.01, 1024))
+        self.assertEqual(worker._ale_usage("1.98 0.03 1", 2_000_000_000), (2.01, 1024))
+        for profile, elapsed in (("0.01 0.02 1", -1), ("nan 0.00 5", 0), ("-1.90 0.00 0.00 1536", 0)):
+            with self.subTest(profile=profile), self.assertRaises(worker.BenchmarkError):
+                worker._ale_usage(profile, elapsed)
+
     def test_resource_limits_are_strict_for_wall_cpu_and_resident_memory(self):
         case = self.root / "0000.txt"
         case.write_text("fixture")
         meta = {"time_limit": 2.0, "memory_limit": 1 << 30}
         for profile, error in (("2.00 1.97 0.03 1048576", None), ("2.01 0.00 0.00 4", "TLE"),
                                ("1.70 1.98 0.03 4", "TLE"), ("0.00 0.00 0.00 1048577", "MLE")):
+            wall, cpu = profile.split(" ", 1)
+
             def process(args, **kwargs):
-                Path(args[args.index("-o") + 1]).write_text(profile)
+                self.assertEqual(args[args.index("-f") + 1], "%U %S %M")
+                Path(args[args.index("-o") + 1]).write_text(cpu)
                 return Mock(returncode=0, pid=123)
+
             with (self.subTest(profile=profile), patch.object(worker, "_ale_inputs", return_value=(meta, case, [case])),
                   patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
                   patch.object(subprocess, "Popen", side_effect=process), patch.object(worker.os, "killpg"),
+                  patch.object(worker, "_ale_wait", return_value=round(float(wall) * 1e9)),
                   patch.object(worker, "_ale_judge", return_value=(0, "")) as judge):
                 result = worker._eval_ale("ale-ahc002", case, "dev")
                 self.assertEqual(result["valid"], error is None)
@@ -135,8 +197,6 @@ class AleScoringTests(unittest.TestCase):
                 else:
                     self.assertEqual(result["score"], 0)
                     self.assertEqual(result["details"]["max_rss_bytes"], 1 << 30)
-        with self.assertRaises(worker.BenchmarkError):
-            worker._ale_usage("nan 0.00 0.00 5")
 
 
 def _reference_score(pid, path):
@@ -155,6 +215,16 @@ def _reference_score(pid, path):
 
 
 class AleDockerTests(unittest.TestCase):
+    def test_sleeping_program_exceeds_wall_limit_without_burning_cpu(self):
+        private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"
+        # Between AHC002's 2 s contest limit and the 3.2 s emergency cutoff.
+        code = "#include <unistd.h>\nint main() { usleep(2200000); }\n"
+        with (tempfile.TemporaryDirectory() as td,
+              BenchmarkEvaluator(private, cache_path=Path(td) / "cache.json") as evaluator):
+            result = evaluator.evaluate("ale-ahc002", "dev", code)
+        self.assertFalse(result["valid"], result)
+        self.assertIn("TLE on 0000.txt", result["error"])
+
     def test_four_real_judges_on_dev_private_and_invalid_outputs(self):
         repo = Path(__file__).resolve().parents[1]
         private = repo.parent / "swarmorg-benchmarks-private"

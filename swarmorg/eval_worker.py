@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import select
 import shutil
 import signal
 import subprocess
@@ -27,6 +28,9 @@ PUBLIC_ROOT = Path(os.environ.get("SWARMORG_PUBLIC_BENCHMARKS", "/opt/swarmorg/b
 PRIVATE_ROOT = Path(os.environ.get("SWARMORG_PRIVATE_BENCHMARKS", "/opt/swarmorg/private"))
 ADRS_TASKS = {"adrs-cant-be-late", "adrs-cloudcast", "adrs-llm-sql", "adrs-txn-scheduling"}
 ALE_TASKS = {"ale-ahc002", "ale-ahc004", "ale-ahc006", "ale-ahc009"}
+
+
+BENCHMARK_SCHEMA = "swarmorg-benchmarks-v2"
 
 
 class BenchmarkError(RuntimeError):
@@ -44,7 +48,7 @@ def verify_assets(root: Path, *, private: bool = False) -> tuple[str, dict]:
         raise BenchmarkError(f"Missing benchmark manifest: {manifest}")
     data = json.loads(manifest.read_bytes())
     files = data.get("files")
-    if data.get("schema") != "swarmorg-benchmarks-v1" or not isinstance(files, dict) or not files:
+    if data.get("schema") != BENCHMARK_SCHEMA or not isinstance(files, dict) or not files:
         raise BenchmarkError(f"Invalid benchmark manifest: {manifest}")
     actual = set()
     for path in root.rglob("*"):
@@ -60,6 +64,8 @@ def verify_assets(root: Path, *, private: bool = False) -> tuple[str, dict]:
         raise BenchmarkError(f"Missing benchmark files under {root}")
     if private and not re.fullmatch(r"[0-9a-f]{64}", data.get("public_manifest_sha256", "")):
         raise BenchmarkError("Private benchmarks lack a valid public manifest digest")
+    if private and data.get("edition") not in ("calibration", "sealed"):
+        raise BenchmarkError("Missing benchmark edition")
     return digest(manifest), data
 
 
@@ -143,6 +149,37 @@ def _spot_savings(policy, trace: dict, deadline_h: int) -> float:
     raise ValueError(f"Missed hard deadline of {deadline_h}h")
 
 
+def _adrs_cases(task: str, split: str, *, sealed: bool = False) -> tuple[str, ...]:
+    """Return the exact case order used for the two extended ADRS tasks."""
+    if split not in ("dev", "private") or (sealed and split == "dev"):
+        raise BenchmarkError("Invalid ADRS split")
+    dev = split == "dev"
+    if task == "adrs-cloudcast":
+        legacy = ("intra_aws.json", "intra_azure.json", "intra_gcp.json") if dev else (
+            "inter_agz.json", "inter_gaz2.json")
+        extra = tuple(f"extra_{i:02d}.json" for i in range(9 if dev else 12))
+    elif task == "adrs-txn-scheduling":
+        legacy = ("WORKLOAD_1", "WORKLOAD_2") if dev else ("WORKLOAD_3",)
+        label = "DEV" if dev else "TEST"
+        extra = tuple(f"WORKLOAD_{label}_{i + 1:02d}" for i in range(6 if dev else 12))
+    else:
+        raise BenchmarkError("Unknown extended ADRS task")
+    return extra if sealed else tuple(sorted(legacy + extra))
+
+
+def _cloud_graph(base, cfg):
+    """Apply residual capacity once to the solver input and trusted simulation."""
+    fraction = cfg.get("throughput_fraction", 1.0)
+    if type(fraction) not in (int, float) or not 0 < fraction <= 1:
+        raise BenchmarkError("Invalid available throughput fraction")
+    if fraction == 1:
+        return base
+    graph = base.copy()
+    for _, _, edge in graph.edges(data=True):
+        edge["throughput"] *= fraction
+    return graph
+
+
 def _broadcast_topology(candidate, graph, cfg, topology_cls):
     """Accept only complete directed routes. The simulator trusts supplied edge weights."""
     src, dsts, count = cfg["source_node"], cfg["dest_nodes"], cfg["num_partitions"]
@@ -214,6 +251,16 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
                 "details": {"n_traces": len(scores), "case_values": scores,
                             "elapsed_s": round(time.perf_counter() - t0, 3)}}
 
+    if task in ("adrs-cloudcast", "adrs-txn-scheduling"):
+        sealed = False
+        if split == "private":
+            with _adrs_resources("benchmark edition"):
+                edition = json.loads((data_root / "manifest.json").read_bytes())["edition"]
+                if edition not in ("calibration", "sealed"):
+                    raise BenchmarkError("Unknown benchmark edition")
+                sealed = edition == "sealed"
+        expected = _adrs_cases(task, split, sealed=sealed)
+
     if task == "adrs-cloudcast":
         cc_pub = PUBLIC_ROOT / "adrs/cloudcast"
         sys.path.insert(0, str(cc_pub))
@@ -225,8 +272,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
 
         cfg_dir = data_root / "adrs/cloudcast" / split_dir
         cfg_files = sorted(cfg_dir.glob("*.json"))
-        expected = ("intra_aws", "intra_azure", "intra_gcp") if split == "dev" else ("inter_agz", "inter_gaz2")
-        if tuple(cf.stem for cf in cfg_files) != expected:
+        if tuple(cf.name for cf in cfg_files) != expected:
             raise BenchmarkError(f"Expected {expected} in {cfg_dir}")
         ns = {"nx": nx, "np": np, "BroadCastTopology": BroadCastTopology, "math": math}
         exec(compile(code, str(code_path), "exec"), ns)
@@ -245,7 +291,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
                 with _adrs_resources("CloudCast profiles"), contextlib.redirect_stdout(io.StringIO()):
                     graphs[vms] = make_nx_graph(str(cc_pub / "profiles/cost.csv"),
                                                str(cc_pub / "profiles/throughput.csv"), num_vms=vms)
-            graph = graphs[vms]
+            graph = _cloud_graph(graphs[vms], cfg)
             candidate = fn(src, list(dsts), graph.copy(), count)
             topo = _broadcast_topology(candidate, graph, cfg, BroadCastTopology)
             # The upstream simulator enumerates all simple paths in the union
@@ -259,7 +305,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
                 raise BenchmarkError(f"Invalid reference broadcast cost: {cost}")
             scores.append(1000.0 / float(cost))
         return {"valid": True, "score": float(np.mean(scores)),
-                "details": {"n_configs": len(scores), "case_values": scores,
+                "details": {"n_configs": len(scores), "case_values": scores, "case_ids": expected,
                             "elapsed_s": round(time.perf_counter() - t0, 3)}}
 
     if task == "adrs-llm-sql":
@@ -309,8 +355,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
             from txn_simulator import Workload
             exec(wl_file.read_text(encoding="utf-8"), wl_ns)
         workloads = [(k, v) for k, v in sorted(wl_ns.items()) if k.startswith("WORKLOAD_")]
-        expected = ["WORKLOAD_1", "WORKLOAD_2"] if split == "dev" else ["WORKLOAD_3"]
-        if [k for k, _ in workloads] != expected:
+        if tuple(k for k, _ in workloads) != expected:
             raise BenchmarkError(f"Expected {expected} in {wl_file}")
         ns = {"np": np, "math": math, "Workload": Workload}
         exec(compile(code, str(code_path), "exec"), ns)
@@ -319,6 +364,7 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
             return {"valid": False, "score": None, "error": "Missing function schedule_transactions"}
         scores = []
         runtimes = []
+        makespans = []
         for wname, raw_wl in workloads:
             with _adrs_resources(wname):
                 # A scheduler may mutate the Workload it receives.
@@ -326,9 +372,11 @@ def _eval_adrs_inprocess(task: str, code_path: Path, split: str) -> dict:
             seq, dt = _adrs_timed_call(fn, wl, wname)
             runtimes.append(round(dt, 4))
             makespan = _transaction_makespan(reference, seq)
+            makespans.append(makespan)
             scores.append(100000.0 / (1.0 + makespan))
         return {"valid": True, "score": float(np.mean(scores)),
                 "details": {"n_workloads": len(scores), "runtimes_s": runtimes, "case_values": scores,
+                            "makespans": makespans, "case_ids": expected,
                             "elapsed_s": round(time.perf_counter() - t_all, 3)}}
 
     return {"valid": False, "score": None, "error": f"Unknown ADRS task: {task}"}
@@ -421,15 +469,45 @@ def _ale_inputs(pid: str, split: str, case_limit: int | None) -> tuple[dict, Pat
     return meta, tester, cases[:case_limit]
 
 
-def _ale_usage(profile: str) -> tuple[float, int]:
-    # Match ALE-Bench's GNU time profile: max(wall, user + system) and peak RSS in bytes.
+def _ale_wait(proc: subprocess.Popen, timeout: float) -> int:
+    """Measure wall nanoseconds without Popen.wait(timeout)'s 50 ms backoff."""
+    start = time.monotonic_ns()
+    try:
+        fd = os.pidfd_open(proc.pid)
+    except (AttributeError, OSError):
+        # Older kernels and restricted containers may not provide pidfds.
+        # Keep the polling interval well below the grader's 10 ms time unit.
+        deadline = start + math.ceil(timeout * 1_000_000_000)
+        while proc.poll() is None:
+            if time.monotonic_ns() >= deadline:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(0.001)
+        return time.monotonic_ns() - start
+    try:
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        events = poller.poll(math.ceil(timeout * 1000))
+        if not events:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        if not (events[0][1] & select.POLLIN):
+            raise BenchmarkError("Cannot monitor ALE process")
+        # The caller kills any remaining descendants and reaps the process.
+        return time.monotonic_ns() - start
+    finally:
+        os.close(fd)
+
+
+def _ale_usage(profile: str, elapsed_ns: int) -> tuple[float, int]:
+    # GNU time uses civil time for %e, which can jump in either direction on
+    # guest clock sync. Keep its centisecond resolution, CPU accounting and RSS.
     from decimal import Decimal
 
-    match = re.fullmatch(r"([0-9]+\.[0-9]+) ([0-9]+\.[0-9]+) ([0-9]+\.[0-9]+) ([0-9]+)", profile.strip())
-    if not match:
+    match = re.fullmatch(r"([0-9]+\.[0-9]+) ([0-9]+\.[0-9]+) ([0-9]+)", profile.strip())
+    if not match or elapsed_ns < 0:
         raise BenchmarkError("Invalid ALE resource profile")
-    wall, user, system = map(Decimal, match.groups()[:3])
-    return float(max(wall, user + system)), int(match[4]) * 1024
+    user, system = map(Decimal, match.groups()[:2])
+    wall = Decimal(elapsed_ns // 10_000_000) / 100
+    return float(max(wall, user + system)), int(match[3]) * 1024
 
 
 def _ale_judge(pid: str, tester: Path, case: Path, out_file: Path) -> tuple[int | None, str]:
@@ -490,13 +568,13 @@ def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> 
             profile = tmp / "usage.txt"
             with case.open("rb") as fin, out_file.open("wb") as fout, tempfile.TemporaryFile() as err:
                 proc = subprocess.Popen(
-                    ["/usr/bin/time", "-f", "%e %U %S %M", "-o", str(profile), str(sol_bin)],
+                    ["/usr/bin/time", "-f", "%U %S %M", "-o", str(profile), str(sol_bin)],
                     stdin=fin, stdout=fout, stderr=err,
                     start_new_session=True, preexec_fn=_limits,
                 )
                 try:
-                    # This outer timeout only terminates hung processes. The profile decides TLE.
-                    proc.wait(timeout=math.ceil(tl + 0.1) + 0.2)
+                    # Leave margin for cleanup. Apply the contest limit to measured wall/CPU below.
+                    elapsed_ns = _ale_wait(proc, math.ceil(tl + 0.1) + 0.2)
                 except subprocess.TimeoutExpired:
                     return {"valid": False, "score": None, "error": f"TLE on {case.name} (>{tl:.1f}s)"}
                 finally:
@@ -507,7 +585,7 @@ def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> 
                     err.seek(max(0, err.tell() - 320))
                     tail = err.read(320).decode("utf-8", "replace")[-160:].strip()
                     return {"valid": False, "score": None, "error": f"RE ({proc.returncode}) on {case.name}: {tail}"}
-            dt, rss = _ale_usage(profile.read_text(encoding="ascii"))
+            dt, rss = _ale_usage(profile.read_text(encoding="ascii"), elapsed_ns)
             max_dt = max(max_dt, dt)
             max_rss = max(max_rss, rss)
             if dt > tl:
@@ -540,7 +618,8 @@ def evaluate_isolated(task: str, code_path: Path, split: str, *, case_limit: int
         return _eval_ale(task, code_path, split, case_limit=case_limit)
     if task not in ADRS_TASKS or case_limit is not None:
         raise ValueError("Unsupported task or sample limit")
-    timeout = 45 if task == "adrs-cant-be-late" else 30
+    # Allow all 13 schedulers their full per-workload budget plus setup.
+    timeout = 45 if task in ("adrs-cant-be-late", "adrs-txn-scheduling") else 30
     # Keep candidate prints, native-library diagnostics and atexit handlers off
     # the score channel. An early program exit cannot substitute a printed score.
     with tempfile.TemporaryFile() as result:

@@ -5,7 +5,7 @@ import json
 import time
 from typing import Any, BinaryIO
 
-from swarmorg.increments import record_change, summarize
+from swarmorg.increments import baseline_for, record_change, summarize
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate
 
@@ -148,14 +148,19 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
 
     for before, after in zip(curve, curve[1:]):
         after["increment"] = record_change(before, after, spec.direction)
+    reference = baseline_for(task, header["objective"]["task_sha256"])
+    incremental = summarize(events, curve, spec.direction, reference)
+    if counts["pending_eval"] and reference:
+        incremental["after_baseline"]["status"] = "pending_eval"
     return {
-        "task": task, **spec.metadata(), "responses": responses, "tokens": tokens,
+        "task": task, **spec.metadata(), "baseline": reference, "responses": responses, "tokens": tokens,
         **({"benchmark_manifest_sha256": getattr(evaluator, "manifest_sha256", None),
-            "benchmark_image_id": getattr(evaluator, "image_id", None)}
+            "benchmark_image_id": getattr(evaluator, "image_id", None),
+            "benchmark_edition": getattr(evaluator, "edition", None)}
            if evaluator is not None and spec.verification == "docker_eval" else {}),
         "known_tokens": known_tokens, "missing_usage_responses": missing_usage,
         "counts": dict(counts), "candidates": events, "best_so_far": curve,
-        "incremental": summarize(events, curve, spec.direction),
+        "incremental": incremental,
         "best": curve[-1] if curve else None,
     }
 
@@ -176,9 +181,11 @@ def at_tokens(progress: dict, budget: int) -> dict:
 
     events, records = prefix(progress["candidates"]), prefix(progress["best_so_far"])
     if "incremental" in progress:
-        checkpoint["incremental"] = summarize(events, records, progress["direction"])
+        checkpoint["incremental"] = summarize(events, records, progress["direction"], progress.get("baseline"))
     best = records[-1] if records else None
     if any(c["status"] == "pending_eval" for c in events):
+        if "after_baseline" in checkpoint.get("incremental", {}):
+            checkpoint["incremental"]["after_baseline"]["status"] = "pending_eval"
         return {**checkpoint, "status": "pending_eval"}
     if best and best.get("held_out_valid") is False:
         return {**checkpoint, "best": best, "status": "invalid_score"}

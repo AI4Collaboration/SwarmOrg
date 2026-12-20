@@ -40,7 +40,7 @@ Verify both DeepSeek deployments: **V4.1 Flash 1017** and **V4 Flash** (listed a
 
 ## Instructions for the executing agent
 
-Check whether doubling the swarm brings measurable gains and meaningful differences in self-organization across all three domains. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
+Compare how swarms organize without assigned roles, which specializations emerge and persist, and whether other members use the work. Keep organizational measures separate from the subsequent change in solution quality. Independent swarms permit matched comparisons. Their logs alone cannot identify effects of one swarm acting on another. Run from the repository root on Linux with Python 3.12, Docker and `tmux` or `screen`.
 
 - Start in a fresh `../swarmorg-pilot-n64-n128-t50`. Keep keys, mappings, logs, scratch, private held-out benchmarks and outputs outside Git. Never overwrite attempts or edit ledgers.
 - Keep the code, tasks, image and [budgets](config.json) fixed: native reasoning, `max_turns_per_agent=50`, 65,536 output tokens per request, 30 seconds per command, 600-second adaptive progress watchdog (`cohort_idle_seconds=600`), and 7,200-second hard ceiling (`cohort_seconds=7200`). No overrides or mid-run extensions.
@@ -63,6 +63,14 @@ python3.12 scripts/check-ci
 **Upgrading the scorer for a new study.** Keep the previous checkout, image, benchmark directories and run evidence together for replay. The preparation script checks the pinned ADRS commit, four ALE-Bench archive digests, both file inventories and the bundled evaluator. With previous materials present, move both directories aside before preparing fresh ones. Only use `--force` to replace disposable benchmark directories. Rebuild the Docker image, run CI, and use a fresh output root. The clarified task contracts have new fingerprints. Scores from older task versions should be reported separately.
 
 The image pins the direct Python dependencies and defaults SciPy's bundled HiGHS solver to one thread per process. The wrapper still applies explicit solver options. CI checks LP and MILP calls with 1, 64 and 128 concurrent users under sandbox limits. Rebuild for a new study and use a fresh output directory. The updated prompts, client and sandbox change the matrix fingerprint. Older archives remain available for offline analysis.
+
+#### Benchmark editions
+
+Benchmark v2 uses fixed public examples and a **calibration** split for CI and pilot scoring. Keep editions and manifests separate in analysis.
+
+- CloudCast keeps the original 3/2 examples and adds 9/12 development/calibration scenarios. Three providers, four to six destinations, four to twelve partitions and different residual link capacities create choices between transfer price and time. Both the solver and the simulator use the same adjusted capacities. Sources are disjoint between splits.
+- Transaction scheduling keeps the original 2/1 workloads and adds 6/12 development/calibration batches with different sizes, key concentrations, read/write ratios and transaction lengths. Each scheduling call still has three seconds. The isolated evaluator allows 45 seconds for the batch. Reports retain workload IDs, individual makespans and per-instance scores.
+- The ALE evaluator measures elapsed time with a monotonic clock, retaining centisecond resolution, combined user and system CPU accounting and peak RSS. It uses Linux pidfds when available and short polling otherwise. Host load still matters near time limits.
 
 ### Step 2: Configure the gateway and check all 11 model IDs
 
@@ -110,7 +118,7 @@ python3.12 -m swarmorg.run --pilot complete --out ../swarmorg-pilot-n64-n128-t50
 Apply Step 3 checks with `completed == total == 198` and nine rows per model at each size. Re-run the Step 4 preview: require `pending_cohorts == 0` and 198 `skipped_archived`. Audit and score offline (evaluating ADRS and ALE-Bench inside disposable `--network=none` Docker containers against `../swarmorg-benchmarks-private`):
 
 ```sh
-python3.12 -m swarmorg.analyze ../swarmorg-pilot-n64-n128-t50 --audit-turns --score --benchmarks ../swarmorg-benchmarks-private --at-tokens 1000000 --json-out ../swarmorg-pilot-n64-n128-t50/turn-audit.json
+python3.12 -m swarmorg.analyze ../swarmorg-pilot-n64-n128-t50 --audit-turns --score --benchmarks ../swarmorg-benchmarks-private --at-tokens 1000000 --at-tokens 5000000 --at-tokens 20000000 --json-out ../swarmorg-pilot-n64-n128-t50/turn-audit.json
 ```
 
 ### Should the formal study include N=128?
@@ -123,7 +131,7 @@ Pair N=64 with N=128 by **model, task and repetition**. Report both sizes side b
 - **Coordination.** Use `peer_readers_pct` for participants who received peer content through a read. `readers_pct` includes empty polls. Inspect `empty_read_calls`, `direct_exited_targets`, `dm_lcc`, `channel_lcc` and `public_lcc` separately. Legacy `targeted_lcc` combines DMs and channels. `channel_first_reads_by_scope` counts each message and peer reader once, distinguishing the combined inbox, channel filters and unknown scope.
 - **Sequence.** Divide `turn_budget.communication.read_send_new_read_with_followup` by N. This requires a read, a later send, a later first read of a peer message published after that send, and another model response. Check content before calling this a reply or a correction. Compare with `capped_on_fresh_read`.
 - **Shared files.** `timeline.jsonl` and transcript `_clock` stamps share one monotonic clock per swarm. `project_open` records the first open per actor, turn, path and inode. `project_close_write` observes a writable descriptor closing asynchronously, possibly with no edit. Stable snapshots up to 128 KiB include SHA-256, and other observations record the reason for a missing digest. Compare versions by path, inode and digest. Neither event alone establishes authorship or reuse. Legacy archives omit close tracking.
-- **Outcome:** exact math score (`open-heilbronn-triangle`), held-out trace score (`adrs-cant-be-late`), and official private Human Elo (`ale-ahc002`) at one million reported tokens and at completion. Preserve `not_reached` and `unknown_usage`.
+- **Outcome:** exact math score (`open-heilbronn-triangle`), held-out trace score (`adrs-cant-be-late`), and both raw private total and Human Elo (`ale-ahc002`) at 1, 5 and 20 million reported tokens and at completion. Report first feasibility, first public reference crossing and subsequent gains. Keep `not_reached`, `no_result`, `pending_eval`, `invalid_score` and `unknown_usage` distinct.
 
 Flag where N=128 changes coordination or measurable gains across repetitions and where extra cost, queuing or forced stops make the comparison hard to interpret. Never extend a running swarm based on communication or score.
 
@@ -137,6 +145,20 @@ Flag where N=128 changes coordination or measurable gains across repetitions and
 ### Step 5: Formal collection only after explicit approval
 
 Formal execution requires `--formal` and explicit `--populations`. Freeze one budget across sizes and repetitions. Use a fresh sibling directory. Pilot and formal fingerprints differ; never mix the archives.
+
+**Optional six-task preview.** This balanced subset keeps two tasks per domain, including all three pilot tasks. It uses the same task IDs as the optional stress subset, here at the main sizes only. Expect 396 cohorts and 792,000 agent-turns. The full catalog remains available. A preview does not authorize collection.
+
+```sh
+python3.12 -m swarmorg.run --formal --populations 16 64 --tasks open-heilbronn-triangle open-cap-set adrs-cant-be-late adrs-txn-scheduling ale-ahc002 ale-ahc004 --out ../swarmorg-six
+```
+
+**Fresh evaluation cases.** After freezing the study design, seal once outside the repository. Use the resulting directory for all formal arms and record its manifest SHA-256. Keep CI on the default calibration directory.
+
+```sh
+python3.12 scripts/prepare-benchmarks --seal-from ../swarmorg-benchmarks-private --private-out ../swarmorg-sealed
+```
+
+The new directory contains 12 fresh CloudCast scenarios with unseen senders and 12 new transaction batches. Neither includes legacy or calibration cases. The seed and parent digest stay in the private manifest. Store that directory for reproducibility. Public materials and all other tasks stay fixed, so other tasks' previous test exposure must still be disclosed. The command refuses to overwrite a destination. Select the sealed edition with `--benchmarks ../swarmorg-sealed` when scoring and use a new report path.
 
 Preview the maximum matrix, including the optional extension:
 
@@ -212,9 +234,9 @@ Agents run concurrently with private workspaces, shared storage and messaging. [
 | Math & Combinatorics | `open-cap-set` | Maximize the size of a 3-AP-free cap set in $\mathbb{F}_3^8$ | `/workspace/candidate.json` | Exact integer 3-AP check |
 | Math & Combinatorics | `open-extremal-girth5` | Maximize edges of a $C_3$- and $C_4$-free graph on 80 vertices | `/workspace/candidate.json` | Exact bitmask girth check |
 | Systems & Scheduling | `adrs-cant-be-late` | Maximize AWS Spot vs. On-Demand cost savings without missing deadline ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out `us-west-2b` traces (Docker) |
-| Systems & Scheduling | `adrs-cloudcast` | Maximize `1000 / total_broadcast_cost` on multi-cloud broadcast topologies ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out inter-cloud topologies (Docker) |
+| Systems & Scheduling | `adrs-cloudcast` | Maximize `1000 / total_broadcast_cost` on multi-cloud broadcast topologies ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out inter-cloud topologies with varying link capacity (Docker) |
 | Systems & Scheduling | `adrs-llm-sql` | Maximize KV-cache prefix hit rate + speed on 2,000-row table reordering ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out tables `products`/`PDMX` (Docker) |
-| Systems & Scheduling | `adrs-txn-scheduling` | Maximize `100000 / (1 + makespan)` on database transaction scheduling ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out `WORKLOAD_3` (Docker) |
+| Systems & Scheduling | `adrs-txn-scheduling` | Maximize `100000 / (1 + makespan)` on database transaction scheduling ([ADRS](https://arxiv.org/abs/2512.14806)) | `/workspace/solution.py` | Held-out transaction batches (Docker) |
 | Heuristic Algorithms | `ale-ahc002` | AtCoder Heuristic Contest 002: Walking on Tiles ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
 | Heuristic Algorithms | `ale-ahc004` | AtCoder Heuristic Contest 004: Alien's Genome Assembly ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
 | Heuristic Algorithms | `ale-ahc006` | AtCoder Heuristic Contest 006: Food Delivery ([ALE-Bench](https://arxiv.org/abs/2506.09050)) | `/workspace/solution.cpp` | 100 private cases → Human Elo (Docker) |
@@ -232,6 +254,12 @@ Run the usual `swarmorg.analyze --score` command with `--benchmarks` for code an
 - Each later `best_so_far` record has an `increment`. Positive gains indicate improvement even for minimization. Use `gain_exact` and `gain_sign` for tiny changes. The summary reports first-to-last net gains and counts of better, equal, worse and unavailable adjacent outcomes. A missing private result breaks both adjacent comparisons. Never count the next valid score as a gain over zero.
 - `selection` describes dev scores and `outcome` describes the reported held-out or exact math objective. Inspect `quality` and `dev_quality` where available. ALE raw totals can change within a rating tie. SQL prefix reuse can be constant while the time bonus fluctuates. The per-step `cases` counts compare private instances in fixed order using these raw metrics, or the ordinary per-instance objective for the remaining tasks.
 - `--at-tokens N` rebuilds this summary from the observed prefix. The paired report includes both arms' summaries at the common budget and at completion. Compare within a task, use the size of changes alongside their counts, and keep unavailable outcomes separate. These diagnostics do not affect candidate selection or provide feedback during collection.
+
+The [frozen baseline table](swarmorg/baselines.json) identifies a verified construction or development program by SHA-256 for every task. These are empirical reference points, not upper bounds. No reference, solution, specialization or score is supplied to participants. For each strict public record, compare the exact mathematical objective, a named raw development metric (ALE total or SQL prefix reuse), or the ordinary development score, in the objective's direction. Private results never determine crossing or selection.
+
+- `progress.baseline` identifies the threshold and table digest. `incremental.after_baseline.first` is the first observed record meeting it. `later_records` excludes the crossing. `net` compares the crossing with the selected endpoint, preserving negative transfer, exact gains, raw quality, and paired case counts. Percent changes require a positive denominator. No crossing, missing measurements and ungraded submissions have explicit statuses.
+- Repeat `--at-tokens`, for example `--at-tokens 1000000 --at-tokens 5000000 --at-tokens 20000000`, for multiple fixed prefixes. `at_tokens` retains the first checkpoint and `token_checkpoints` contains the requested distinct checkpoints when there is more than one. Always report coverage and first feasibility alongside conditional changes. Report early and late organizational measures in fixed windows for every swarm, including those that never cross.
+- Treat communication and file access as evidence of exposure. Establish specialization with repeated contributions of the same kind across windows and verify downstream use from content or version history. Compare with activity- and opportunity-matched controls before relating structure to later progress.
 
 The offline regression suite replays three increasingly strong legal submissions for each task. Fixed programs establish that the grader can distinguish successive improvements. Estimate how often swarms achieve them from actual trajectories.
 

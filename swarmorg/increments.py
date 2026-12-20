@@ -1,5 +1,22 @@
 """Offline measurements along a swarm's selected records. Never select on these diagnostics."""
 from fractions import Fraction
+from hashlib import sha256
+import json
+from pathlib import Path
+
+
+def baseline_for(task, task_sha256):
+    """Offline calibration only. A different objective cannot reuse a threshold."""
+    raw = Path(__file__).with_name("baselines.json").read_bytes()
+    table = json.loads(raw)
+    if table.get("schema") != "swarmorg-baselines-v1":
+        raise ValueError("Unknown baseline schema")
+    ref = table["references"].get(task)
+    if ref is None:
+        return None
+    if ref["task_sha256"] != task_sha256:
+        raise ValueError(f"Baseline does not match {task}")
+    return {**ref, "table_sha256": sha256(raw).hexdigest()}
 
 
 def signed_gain(before, after, direction):
@@ -43,6 +60,8 @@ def record_change(before, after, direction):
     if metric:
         change["quality"] = signed_gain(left[metric], right[metric], direction)
     # Both case lists follow the same fixed order in the pinned private manifest.
+    if left.get("case_ids") != right.get("case_ids"):
+        raise ValueError("Different case ordering across records")
     if "case_values" in right or "case_values" in left:
         pairs = zip(left.get("case_values", []), right.get("case_values", []), strict=True)
         sign = 1 if direction == "maximize" else -1
@@ -56,7 +75,40 @@ def _position(row):
     return None
 
 
-def summarize(events, records, direction):
+def _relative(gain, start):
+    if gain and Fraction(str(start)) > 0:
+        relative = 100 * Fraction(gain["gain_exact"]) / Fraction(str(start))
+        return None if relative and not float(relative) else float(relative)
+    return None
+
+
+def _after_baseline(records, direction, reference):
+    """Locate a public crossing, then follow that incumbent through all later records."""
+    metric, target = reference["metric"], Fraction(reference["target"])
+    result = {"status": "not_reached", "first": None, "later_records": None}
+    for i, record in enumerate(records):
+        if metric in ("dev_score", "exact"):
+            value = record.get(metric)
+        else:
+            details = record.get("dev_details") or {}
+            value = details.get(metric) if details.get("quality_metric") == metric else None
+        if value is None:
+            return {**result, "status": "unavailable"}
+        score = Fraction(str(value))
+        if (score >= target if direction == "maximize" else score <= target):
+            end = records[-1]
+            change = record_change(record, end, direction)
+            change["outcome_pct"] = _relative(change["outcome"], _score(record))
+            if "quality" in change:
+                left = _details(record)
+                change["quality_pct"] = _relative(change["quality"], left[left["quality_metric"]])
+            return {"status": "reached", "first": _position(record),
+                    "candidate_sha256": record.get("candidate_sha256"),
+                    "later_records": len(records) - i - 1, "net": change}
+    return result
+
+
+def summarize(events, records, direction, reference=None):
     """Separate entry into feasibility, strict selection records and generalization."""
     first = records[0] if records else None
     scored = next((r for r in records if _score(r) is not None), None)
@@ -67,6 +119,8 @@ def summarize(events, records, direction):
         "last_record": _position(records[-1]) if records else None,
         "selection_improvements": len(records) - 1 if records else None,
     }
+    if reference:
+        result["after_baseline"] = _after_baseline(records, direction, reference)
     if not records:
         return result
     last = records[-1]

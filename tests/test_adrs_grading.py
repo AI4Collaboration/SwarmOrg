@@ -121,11 +121,11 @@ def search_algorithm(src, dsts, G, num_partitions):
             "adrs-cant-be-late": ("n_traces", (20, 20),
                 "class SpotPolicy:\n    def step(self, *args): return 'ON_DEMAND'\n",
                 "class SpotPolicy:\n    def step(self, *args): return 'NONE' if args[5] == 62 else 'ON_DEMAND'\n"),
-            "adrs-cloudcast": ("n_configs", (3, 2), direct, direct.replace("[[src, dst, G[src][dst]]]", "[]")),
+            "adrs-cloudcast": ("n_configs", (12, 14), direct, direct.replace("[[src, dst, G[src][dst]]]", "[]")),
             "adrs-llm-sql": ("n_tables", (2, 2),
                 "def reorder_dataframe(df): return df.iloc[::-1, ::-1]\n",
                 "def reorder_dataframe(df): df.iloc[0, 0] = 'changed'; return df\n"),
-            "adrs-txn-scheduling": ("n_workloads", (2, 1),
+            "adrs-txn-scheduling": ("n_workloads", (8, 13),
                 "def schedule_transactions(w): return list(range(w.num_txns))\n",
                 "def schedule_transactions(w): w.num_txns = 1; return [0]\n"),
         }

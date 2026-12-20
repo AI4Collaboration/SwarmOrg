@@ -1,4 +1,4 @@
-"""Twelve measurable, unbounded-optimization tasks balanced across three domains (4 + 4 + 4)."""
+"""Twelve measurable optimization tasks balanced across three domains (4 + 4 + 4)."""
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Literal
@@ -172,7 +172,8 @@ def search_algorithm(src: str, dsts: list[str], G: nx.DiGraph,
 Maximize `1000.0 / total_broadcast_cost` (`egress_cost + vm_instance_cost`)
 over the packet-flow simulator (`BCSimulator`) and generalize to inter-cloud
 topologies. Supply a continuous directed route from src to each destination
-for each partition. The simulator uses the benchmark graph's edge attributes.
+for each partition. Link capacity varies with background traffic. Each graph's
+throughput already reflects the available bandwidth used by the simulator.
 Test locally on the dev topologies with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cloudcast --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cloudcast",
@@ -204,7 +205,8 @@ deterministic conflict-makespan evaluator `workload.get_opt_seq_cost(seq)`.
 Implement `def schedule_transactions(workload) -> list[int]:` in `/workspace/solution.py`
 returning a valid permutation of `range(workload.num_txns)` in at most 3.0 seconds
 per workload. Maximize `100000.0 / (1.0 + total_makespan)`.
-Test locally on the dev workloads (`WORKLOAD_1`, `WORKLOAD_2`) with:
+Batch size, transaction length, read/write mix and key popularity vary.
+Test locally on the workloads in dev_workloads.py with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-txn-scheduling --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/txn_scheduling",
     ),

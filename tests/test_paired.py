@@ -72,6 +72,15 @@ class PairedTests(unittest.TestCase):
                 self.assertEqual(result["gain_sign"], sign)
                 self.assertEqual(result["gain"], None if sign else 0.0)
 
+    def test_different_reference_tables_cannot_be_paired(self):
+        self.reports()
+        path = self.root / "t60/analysis.json"
+        rows = json.loads(path.read_bytes())
+        rows[0]["progress"]["baseline"]["target"] = "1"
+        write_json(path, rows)
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            compare(self.root)
+
     def test_minimization_can_reverse_at_equal_reported_tokens(self):
         self.register("open-erdos-autocorrelation")
         self.reports()

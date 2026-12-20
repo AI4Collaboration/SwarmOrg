@@ -58,6 +58,12 @@ def checked_verdict(result: dict) -> dict:
                 values = details["case_values"]
                 if not isinstance(values, list) or not values or not all(map(_finite_number, values)):
                     raise ValueError("Expected finite per-case measurements")
+            if "case_ids" in details:
+                ids = details["case_ids"]
+                if (not isinstance(ids, list) or not all(isinstance(k, str) and k for k in ids)
+                        or len(set(ids)) != len(ids) or len(ids) != len(details.get("case_values", []))
+                        or not ids):
+                    raise ValueError("Expected one unique identifier per case")
     elif score is not None:
         raise ValueError("Invalid candidate has a numeric score")
     return result

@@ -81,6 +81,7 @@ class HandoffTests(unittest.TestCase):
         expected = [
             (checks, False),       # One check per model and size
             (pilot_total, False),  # Pilot including the gateway check
+            (extension * len(suite["populations"]), False),  # Optional six-task preview
             (total, False),        # Full matrix preview
             (total - extension, True),
             (extension, True),
@@ -96,7 +97,9 @@ class HandoffTests(unittest.TestCase):
                 args = shlex.split(command)[1:]
                 is_pilot = command in pilot_commands
                 self.assertEqual("--formal" in args, not is_pilot)
-                self.assertEqual(args[args.index("--out") + 1], pilot_root if is_pilot else "../swarmorg-v5")
+                short = "--tasks" in args
+                target = "../swarmorg-six" if short else "../swarmorg-v5"
+                self.assertEqual(args[args.index("--out") + 1], pilot_root if is_pilot else target)
                 if is_exec:
                     self.assertIn("--populations", args)
                     self.assertIn("--execute", args)
@@ -147,7 +150,10 @@ class HandoffTests(unittest.TestCase):
                         self.assertRegex(text, rf"(?m)^\| {n} \| [^|]+ \| {runs} \|$")
             self.assertEqual([len(v) for v in fingerprints.values()], [1, 1])
             self.assertTrue(fingerprints[True].isdisjoint(fingerprints[False]))
-            smoke, calibration, full, main, stress = selections
+            smoke, calibration, six, full, main, stress = selections
+            self.assertEqual(len(six), 396)
+            self.assertTrue(six < main)
+            self.assertTrue(all(any(cid.startswith(t + "-n") for t in suite["stress_tasks"]) for cid in six))
             self.assertTrue(smoke < calibration)
             self.assertTrue(calibration.isdisjoint(full))
             self.assertIn(f"{len(smoke)} `skipped_archived` and {len(calibration - smoke)} pending", pilot)
