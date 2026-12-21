@@ -41,6 +41,19 @@ BASH_TOOL = {
 }
 
 
+def _interaction_arm(cfg):
+    arm = cfg.get("interaction_arm")
+    mode = cfg["comms"]["mode"]
+    if arm is None:
+        if mode != "native":
+            raise ValueError("The focused matrix requires native messaging")
+    elif (arm not in ("interactive", "independent") or cfg.get("pilot_stage") or cfg.get("ablation_mode")
+          or mode != ("native" if arm == "interactive" else "independent")
+          or (arm == "independent" and cfg["comms"]["unread_badge"])):
+        raise ValueError("Inconsistent interaction study condition")
+    return arm
+
+
 def _matrix_digest(cfg):
     """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     study_settings = {k: cfg[k] for k in (
@@ -49,6 +62,8 @@ def _matrix_digest(cfg):
         "cohort_idle_seconds", "max_tool_output_chars", "command_timeout_seconds", "request_timeout_seconds",
         "max_identical_tool_turns", "sandbox",
     )}
+    if arm := _interaction_arm(cfg):
+        study_settings["interaction_arm"] = arm
     if cfg.get("pilot_stage"):
         # Both pilot stages reuse the first checks, never formal-study cells.
         study_settings["pilot"] = cfg["pilot"]
@@ -107,8 +122,6 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
     if tasks and set(tasks).difference(TASKS):
         raise ValueError("Unknown task in selection")
     mode = cfg["comms"]["mode"]
-    if mode != "native":
-        raise ValueError("The focused matrix requires native messaging")
     matrix_digest = _matrix_digest(cfg)
     rows = []
     for repeat in range(1, repeats + 1):
@@ -142,6 +155,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "schema": PROTOCOL, "clock": CLOCK, "task": inputs["task_id"], "domain": inputs["domain"],
         "pilot_stage": cfg.get("pilot_stage"),
         **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
+        **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -164,15 +178,24 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
     }
 
 
+def cohort_tools(cfg):
+    _interaction_arm(cfg)
+    bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
+    messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
+    return [{"type": "function", "function": t} for t in [bash, *messaging]]
+
+
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
                      api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1,
                      sandbox_budget: int | None = None) -> dict[str, Any]:
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0 or cfg["cohort_idle_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
+    tools = cohort_tools(cfg)
     inputs = build_cohort_inputs(
         task_id, population,
         max_turns=int(cfg["max_turns_per_agent"]),
         command_timeout=cfg["command_timeout_seconds"],
+        comms_mode=cfg["comms"]["mode"],
     )
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
@@ -183,8 +206,6 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         cleanup.push_async_callback(asyncio.to_thread, sandbox.close)
         sb_info = await finish_io(asyncio.to_thread(sandbox.start))
         with (out_dir / JOURNAL).open("xb") as journal, (out_dir / TIMELINE).open("xb") as events:
-            bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
-            tools = [{"type": "function", "function": t} for t in [bash, *comms_tools()]]
             registration = _registration(inputs, cfg, model_cfg, sb_info, tools, repeat)
             return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, Timeline(events))
 

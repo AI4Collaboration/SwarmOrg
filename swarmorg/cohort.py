@@ -113,9 +113,11 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                         pay["output_truncated"] = True
             if res.get("output_truncated"):
                 pay["output_truncated"] = True
-            if ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
+            if ccfg["mode"] == "native" and ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
             return pay
+        if ccfg["mode"] != "native":
+            return {"ok": False, "error": "Only bash is available"}
         if name == "send_message":
             return bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
         if name == "read_messages":

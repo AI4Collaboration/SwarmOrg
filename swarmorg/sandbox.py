@@ -31,6 +31,7 @@ ACTIVE_BY_ACTOR: dict[str, int] = {}
 ACTOR_LOCKS: dict[str, threading.Lock] = {}
 ACTOR_TURNS = {}
 STOPPING = threading.Event()
+PAIRED = False
 
 def emit(obj: dict) -> None:
     line = json.dumps(obj, ensure_ascii=obj.get("id") == 0, separators=(",", ":")) + "\n"
@@ -199,13 +200,29 @@ class ProjectOpens:
 
 OPENS = ProjectOpens()
 
-def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int) -> tuple[str, int, int]:
+def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int,
+               arm: str | None = None) -> tuple[str, int, int]:
     home = Path(f"/run/swarmorg/{uid}")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     err_file = home / "err.log"
     sh = f"set -eu; mkdir -p /workspace /tmp; mount -t tmpfs -o size={ws_mb}m,nosuid,nodev,mode=1777 tmpfs /workspace; mount -t tmpfs -o size={tmp_mb}m,nosuid,nodev,mode=1777 tmpfs /tmp; echo $$; exec sleep 172900 >/dev/null"
+    # In the paired study both arms get private scratch, sockets and IPC. Keep
+    # the daemon's export volume outside the actor view except for the shared
+    # project in the interactive condition.
+    namespaces = ["--mount", "--propagation", "private"]
+    if arm:
+        namespaces.extend(["--net", "--ipc"])
+        private = "set -eu; "
+        if arm == "interactive":
+            private += f"mkdir {home}/project; mount --bind {PROJECT} {home}/project; "
+        for path, size in (("/var/tmp", tmp_mb), ("/dev/shm", 64)):
+            private += f"mount -t tmpfs -o size={size}m,nosuid,nodev,mode=1777 tmpfs {path}; "
+        private += "mount -t mqueue mqueue /dev/mqueue; "
+        if arm == "interactive":
+            private += f"mkdir -p {PROJECT}; mount --bind {home}/project {PROJECT}; "
+        sh = private + sh
     with err_file.open("wb") as ef:
-        anchor = subprocess.Popen(["unshare", "--mount", "--propagation", "private", "sh", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=ef, start_new_session=True)
+        anchor = subprocess.Popen(["unshare", *namespaces, "sh", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=ef, start_new_session=True)
     # Keep live anchors out of subprocess's orphan list (scanned on every Popen).
     ANCHORS.append(anchor)
     with anchor.stdout as ready:
@@ -275,6 +292,9 @@ def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.
         time.sleep(0.005)
 
 def handle_bootstrap(msg: dict) -> dict:
+    global PAIRED
+    arm = msg.get("interaction_arm")
+    PAIRED = bool(arm)
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
     subprocess.run(["mount", "-o", "remount,hidepid=2", "/proc"], capture_output=True)
     PROJECT.mkdir(parents=True, exist_ok=True)
@@ -288,7 +308,7 @@ def handle_bootstrap(msg: dict) -> dict:
     ws_mb, tmp_mb = int(msg.get("workspace_tmpfs_mb", 128)), int(msg.get("tmp_tmpfs_mb", 128))
     def setup(it):
         files = it["files"] if "files" in it else msg["shared_files"]
-        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb)
+        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb, arm)
     with ThreadPoolExecutor(max_workers=min(16, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
@@ -351,7 +371,9 @@ def handle_exec(msg: dict) -> dict:
         os.lseek(sfd, 0, os.SEEK_SET)
         os.fchown(sfd, uid, uid); os.fchmod(sfd, 0o400)
         argv = [
-            "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--wdns=/workspace", "--",
+            "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt",
+            *([f"--net=/proc/{ns_pid}/ns/net", f"--ipc=/proc/{ns_pid}/ns/ipc"] if PAIRED else []),
+            "--wdns=/workspace", "--",
             "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
             "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "TERM=xterm", "LANG=C.UTF-8", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
@@ -674,12 +696,18 @@ class SwarmOrgSandbox:
 
     def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
+        arm = self.cfg.get("interaction_arm")
+        if arm not in (None, "interactive", "independent") or (
+            (arm == "independent") != (self.inputs.get("comms_mode") == "independent")
+        ):
+            raise ValueError("Mismatched workspace isolation")
         mem_mb = compute_account_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         container_mem_mb = compute_container_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
             "--label", "org.swarmorg.managed=true", "--label", f"org.swarmorg.owner-pid={os.getpid()}",
             "--network=none", "--init", "--cap-drop=ALL",
+            *(["--read-only"] if arm else []),
             "--cap-add=SYS_ADMIN", "--cap-add=SYS_CHROOT", "--cap-add=SYS_PTRACE",
             "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--cap-add=FOWNER",
             "--cap-add=DAC_OVERRIDE", "--cap-add=DAC_READ_SEARCH", "--cap-add=KILL",
@@ -719,6 +747,7 @@ class SwarmOrgSandbox:
             actors.append(entry)
         boot = self._call_sync({
             "op": "bootstrap",
+            "interaction_arm": arm,
             "actors": actors, "shared_files": shared,
             "project": self.inputs["project_artifacts"],
             "workspace_tmpfs_mb": int(sb.get("workspace_tmpfs_mb", 128)),

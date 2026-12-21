@@ -320,3 +320,29 @@ The comparison checks the selected cell, arm limit, deployment, response identit
 For scored pairs, `gain_sign` is −1, 0 or 1. It uses exact math scores or the reported decimal values for code tasks. `gain_exact` records the difference as a rational string in the same direction. A nonzero difference too small for a float has `gain: null` and a nonzero `gain_sign`. Only a true tie has `gain: 0`.
 
 `turns_above_baseline` sums responses beyond the shorter limit across participants. `best_candidate_turn` is the submitting participant's local turn, which can differ from the order on the shared clock. Communication counts describe within-cohort activity. Usage in this comparison covers delivered responses from the matched cohorts. For all billed attempts, including retries, consult the invocation ledgers and the provider.
+
+## Interaction study
+
+This optional experiment uses a separate root, matrix IDs and plan. It does not change the pilot, formal collection, or turn ablation. Each pair uses the same deployment, task, population, turn and time limits, private workspaces, and pooled selection rule. The team objective is identical. Both conditions isolate scratch and IPC per participant. The interactive condition has messaging and the shared project. The independent condition has only bash, with no shared project, messaging dispatch or unread badges. The two swarms cannot exchange information with each other.
+
+Preview from a clean checkout with the explicit gateway set in OPENAI_BASE_URL. The default selection below uses the three pilot tasks, eight participants, three repeats and two models. The seed randomizes which arm runs first in each pair and the order of pairs. It does not seed model outputs. Use a new seed and root for a new experiment.
+
+```sh
+python3.12 -m swarmorg.interaction --models terra sol --seed 173488 --out ../interaction-study
+```
+
+Only an authorized run should append `--execute --allow-paid`. Optional `--workers` bounds simultaneous pairs. The two arms of each pair run sequentially. One invocation shares gateway, model pacing and spend limits across all pairs. Check the budgets on each invocation including resumes. Reuse the same plan and root to resume. Never move an arm into a different pair. Verify sealed inputs before analysis.
+
+```sh
+python3.12 -m swarmorg.episodes ../interaction-study --json-out ../interaction-study/episodes.json
+```
+
+### Measurement
+
+Classify local bash responses from command syntax and changes to private candidates. Ignore pure messages and command lines naming the project. The five observable tags cover inspection, implementation, execution, explicit checks and changed candidates. They are proxies for functions. A command can contain several of these. They do not establish a person's intentions or team role.
+
+Collapse consecutive identical commands without a new candidate within three personal turns. Join up to three local work steps, ending at a changed candidate or successful execution or check. Count a failed step when followed by a successful one in the same episode, or when it leaves an observed candidate. Retain all-failed episodes separately. Each episode contributes one unit split equally over its tags. The extractor never executes the recorded commands or uses solution quality.
+
+Split at quarters of the swarm's response clock. Omit episodes crossing a boundary. Compare the same people in all four quarters, requiring at least two usable episodes per person per quarter and at least three eligible people. For each consecutive training and test window, smooth the pooled training distribution with 0.5 per category and shrink each person's distribution towards it with eight pooled observations. Compute the equal-person mean test log2 likelihood gain over the pool. Subtract the expected gain under all permutations of whole test histories. Compute this reference exactly from the average of the normalized per-person test distributions.
+
+The primary swarm statistic is the corrected gain from Q3 to Q4 minus that from Q1 to Q2. Subtract the independent value from the interactive value within each pair. Report coverage and a two-sided sign-flip test of the mean paired contrast. Enumerate all assignments for up to 20 pairs. Treat missing contrasts as unavailable. Incomplete coverage can depend on treatment, so the available-pair estimate alone cannot identify an effect on all assigned swarms. The half-to-half persistence estimate is a separate outcome. Secondary definitions vary eligibility, personal windows, the first 12 completed episodes, candidate labels, failures and merging. Report reuse, functional contributions and held-out quality separately. Use the standard offline scorer on sealed archives for outcomes.
