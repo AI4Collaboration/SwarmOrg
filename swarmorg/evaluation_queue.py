@@ -13,13 +13,20 @@ from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 
 
+def _optional_id(value):
+    """Providers may populate optional string arguments even when no ID is intended."""
+    return None if isinstance(value, str) and not value.strip() else value
+
+
 def queue_tools(objective):
-    job = {"type": "string", "description": "Job identifier returned by submit_evaluation."}
+    job = {"type": "string", "description": "A specific job ID. Omit or leave empty for general updates."}
     project = {"type": "string", "enum": list(objective["projects"])}
+    replace = {"type": "string", "description": "Leave empty by default. To replace the current version on "
+               "an exact tie, give its job ID when first submitting a new version."}
     return [
         {"name": "submit_evaluation",
          "description": "Submit an immutable copy of your project file for asynchronous public evaluation.",
-         "parameters": {"type": "object", "properties": {"task": project},
+         "parameters": {"type": "object", "properties": {"task": project, "replace_if_tied_with": replace},
                         "required": ["task"]}},
         {"name": "project_status",
          "description": "See the team's results. Specify a task for its brief or a job_id for its result.",
@@ -71,12 +78,13 @@ class EvaluationQueue:
 
     def __init__(self, registration, sandbox, progress, bus):
         self.cfg = registration["objective"]["settings"]
-        self.board = Board(registration["objective"]["projects"], freeze=self.cfg["freeze_on_acceptance"])
+        self.board = Board.from_objective(registration["objective"])
         self.info = registration["sandbox"]
         self.sandbox, self.progress, self.bus = sandbox, progress, bus
         self.group = None
         self.workers = asyncio.Semaphore(self.cfg["workers"])
         self.jobs, self.versions = {}, {}
+        self.owners = {}
         self.pending = Counter()
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
@@ -125,6 +133,7 @@ class EvaluationQueue:
         # A task can be cancelled before its coroutine even reaches its finally block.
         for job in self.jobs.values():
             if job["state"] in ("queued", "running"):
+                self.board.settle(job["job_id"])
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=job["job_id"])
         self.pending.clear()
@@ -135,7 +144,16 @@ class EvaluationQueue:
         if time.monotonic() - self.started < self.board.projects[task]["release_seconds"]:
             return {"ok": False, "error": "Project has not opened yet"}
 
-    async def submit(self, actor, turn, task):
+    def _job_view(self, actor, jid):
+        job = self.jobs[jid].copy()
+        if self.owners[jid] != actor:
+            # Evaluator errors may quote arbitrary output from the submitted
+            # program. The common scoreboard must not double as a message bus.
+            job.pop("error", None)
+            job.pop("candidate_sha256", None)
+        return job
+
+    async def submit(self, actor, turn, task, *, replace_if_tied_with=None):
         if error := self._availability_error(task):
             return error
         snap = await self.sandbox.snapshot(actor, task)
@@ -145,15 +163,26 @@ class EvaluationQueue:
             return {"ok": False, "error": snap.get("candidate_error", "Project file not found")}
         text = snap["candidate"]
         digest = sha256(text.encode()).hexdigest()
+        target = _optional_id(replace_if_tied_with)
         if existing := self.versions.get((task, digest)):
-            return {"ok": True, "reused": True, **self.jobs[existing]}
+            if target is not None and self.jobs[existing].get("replace_if_tied_with") != target:
+                return {"ok": False, "job_id": existing, "error": "This version has already been submitted. "
+                        "Only new versions can specify a tie replacement"}
+            return {"ok": True, "reused": True, **self._job_view(actor, existing)}
+        if target is not None and target != self.board.leaders.get(task):
+            return {"ok": False, "error": "Expected this project's current job ID in replace_if_tied_with, "
+                    "or an empty string for a standard submission"}
+        revision = {"replace_if_tied_with": target} if target is not None else {}
         if self.pending[actor] >= self.cfg["max_pending_per_member"]:
             return {"ok": False, "error": "Pending job limit reached"}
         jid = f"j{len(self.jobs) + 1}"
         self.versions[task, digest] = jid
-        job = self.jobs[jid] = {"job_id": jid, "task": task, "state": "queued", "candidate_sha256": digest}
+        self.owners[jid] = actor
+        self.board.enqueue(jid)
+        job = self.jobs[jid] = {"job_id": jid, "task": task, "state": "queued", "candidate_sha256": digest,
+                                "score_eligible": self.board.eligible(jid), **revision}
         self.progress.event("queued", job_id=jid, actor=actor, turn=turn, project=task,
-                            candidate_sha256=digest, text=text)
+                            candidate_sha256=digest, text=text, **revision)
         self.pending[actor] += 1
         self.group.create_task(self._evaluate(job, actor, text))
         return {"ok": True, **job}
@@ -169,12 +198,15 @@ class EvaluationQueue:
             # Occupy a worker only for computation, not the controlled delivery delay.
             await asyncio.sleep(self.cfg["delivery_delay_seconds"])
             value = measure(self.board.projects[task], result) if result["valid"] else None
+            if time.monotonic() - self.started >= self.horizon:
+                return
             when = self.progress.event("delivered", job_id=jid, verdict=result)
             job.update(state="delivered", valid=result["valid"])
             if value is not None:
                 job.update(quality=float(value), quality_exact=str(value))
-                self.board.deliver(task, jid, value, when)
+                self.board.deliver(task, jid, value, when, replace_if_tied_with=job.get("replace_if_tied_with"))
             else:
+                self.board.settle(jid)
                 job["error"] = str(result.get("error", "Invalid submission"))[:500]
             for signal in self.wake.values():
                 signal.set()
@@ -184,15 +216,18 @@ class EvaluationQueue:
             self.last_activity = time.monotonic()
             self.pending[actor] -= 1
             if job["state"] != "delivered":
+                self.board.settle(jid)
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=jid)
 
     async def dispatch(self, actor, turn, name, args):
         if name == "submit_evaluation":
-            return await self.submit(actor, turn, args.get("task"))
-        jid = args.get("job_id")
+            return await self.submit(actor, turn, args.get("task"),
+                                     replace_if_tied_with=args.get("replace_if_tied_with"))
+        jid = _optional_id(args.get("job_id"))
         if jid is not None and (not isinstance(jid, str) or jid not in self.jobs):
-            return {"ok": False, "error": "Unknown job_id"}
+            return {"ok": False, "error": "Unknown job_id",
+                    "hint": "Omit job_id or leave it empty for general updates."}
         result = {"ok": True}
         if name == "project_status" and "task" in args:
             task = args["task"]
@@ -205,9 +240,9 @@ class EvaluationQueue:
                 return {"ok": False, "error": f"Expected seconds in (0, {self.horizon}]"}
             result["wake_reason"] = await self._wait(actor, seconds, jid)
         if jid:
-            result["job"] = self.jobs[jid].copy()
+            result["job"] = self._job_view(actor, jid)
         else:
-            result["recent_jobs"] = [j.copy() for j in list(self.jobs.values())[-8:]]
+            result["recent_jobs"] = [self._job_view(actor, key) for key in list(self.jobs)[-8:]]
         self.wake[actor].clear()
         return result
 

@@ -48,9 +48,11 @@ def _interaction_arm(cfg):
     if arm is None:
         if mode != "native":
             raise ValueError("The focused matrix requires native messaging")
-    elif (arm not in ("interactive", "independent") or cfg.get("pilot_stage") or cfg.get("ablation_mode")
-          or mode != ("native" if arm == "interactive" else "independent")
-          or (arm == "independent" and cfg["comms"]["unread_badge"])):
+    elif (arm not in ("interactive", "independent", "artifacts")
+          or cfg.get("pilot_stage") or cfg.get("ablation_mode")
+          or (arm == "artifacts" and "portfolio_tasks" not in cfg)
+          or mode != ("native" if arm == "interactive" else arm)
+          or (arm != "interactive" and cfg["comms"]["unread_badge"])):
         raise ValueError("Inconsistent interaction study condition")
     return arm
 
@@ -58,9 +60,9 @@ def _interaction_arm(cfg):
 def _portfolio(cfg):
     if "portfolio_tasks" not in cfg:
         return None
-    if (cfg.get("pilot_stage") or cfg.get("ablation_mode") or cfg.get("interaction_arm")
-            or cfg["comms"]["mode"] != "native"):
-        raise ValueError("A portfolio requires a separate native study")
+    _interaction_arm(cfg)
+    if cfg.get("pilot_stage") or cfg.get("ablation_mode"):
+        raise ValueError("A portfolio requires a separate study")
     joint = portfolio.manifest(cfg["portfolio_tasks"], cfg["portfolio"])
     if any(p["release_seconds"] >= cfg["cohort_seconds"] for p in joint["projects"].values()):
         raise ValueError("All projects must open before the deadline")
@@ -87,7 +89,12 @@ def _matrix_digest(cfg):
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
     )]
     if objective := _portfolio(cfg):
+        # The order is an experimental treatment. JSON sort_keys otherwise
+        # canonicalizes the project mapping independently of its presentation.
+        study_settings["project_order"] = list(objective["projects"])
         study_settings["portfolio"] = objective
+        if cfg.get("interaction_arm"):
+            study_settings["service_tier"] = "default"
         study_settings["queue_tools"] = queue_tools(objective)
         inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
             "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
@@ -184,6 +191,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "pilot_stage": cfg.get("pilot_stage"),
         **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
         **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
+        **({"service_tier": "default"} if inputs["task_id"] == portfolio.KEY and cfg.get("interaction_arm") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -224,7 +232,8 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     if (task_id == portfolio.KEY) != bool(joint):
         raise ValueError("Cohort does not match portfolio configuration")
     if joint:
-        inputs = portfolio.build_inputs(joint, population, turns=cfg["max_turns_per_agent"],
+        inputs = portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
+                                        turns=cfg["max_turns_per_agent"],
                                         timeout=cfg["command_timeout_seconds"], seconds=cfg["cohort_seconds"])
     else:
         inputs = build_cohort_inputs(

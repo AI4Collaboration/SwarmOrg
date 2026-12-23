@@ -13,10 +13,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from swarmorg import sandbox
+from swarmorg import portfolio, sandbox
 from swarmorg.objectives import MAX_CANDIDATE_BYTES
 from swarmorg.run import load_config
-from swarmorg.tasks import build_cohort_inputs
+from swarmorg.tasks import PROJECT, build_cohort_inputs
 
 
 class SandboxTests(unittest.TestCase):
@@ -178,6 +178,78 @@ class SandboxTests(unittest.TestCase):
 
 
 class SandboxDockerTests(unittest.TestCase):
+    def test_portfolio_material_release_and_isolation_in_all_conditions(self):
+        # Two unrelated catalog directories, two opening times. A participant
+        # must not get the statement, tester, examples or dev data by shell.
+        cfg = load_config()
+        cfg["portfolio"]["release_seconds"] = {"ale-ahc002": 120, "adrs-llm-sql": 180}
+        objective = portfolio.manifest(["adrs-cant-be-late", "ale-ahc002", "adrs-llm-sql"], cfg["portfolio"])
+        root = "/opt/swarmorg/benchmarks"
+        early = ("test -r adrs/cant-be-late/dev/00_k80_1_0.json; "
+                 "test -z \"$(ls -A ale/ahc002)\"; test ! -r ale/ahc002/statement_en.md; "
+                 "test ! -r adrs/llm_sql/dev/beer.csv; test ! -w ale/ahc002")
+        midway = ("test -s ale/ahc002/statement_en.md; test -x ale/ahc002/tester; "
+                  "test -s ale/ahc002/dev/0000.txt; test ! -w ale/ahc002/statement_en.md; "
+                  "test ! -r adrs/llm_sql/dev/beer.csv")
+
+        async def exercise(sb, shared):
+            first, second = sb.inputs["actors"]
+
+            async def check(actor, cmd):
+                reply = await sb.exec_command(actor, f"set -e; cd {root}; {cmd}", turn=1, candidate_path=None)
+                self.assertEqual(reply.get("exit_code"), 0, reply)
+
+            # No material opens during sandbox setup, even if startup is slow.
+            await check(first, early)
+            sb.start_releases(1000.)
+            with self.assertRaises(RuntimeError):
+                sb.start_releases(0.)
+            with patch.object(sandbox, "time") as clock:
+                clock.monotonic.return_value = 1119.999
+                await check(second, early)
+                candidate = objective["projects"]["adrs-cant-be-late"]["path"]
+                await check(first, f"echo private > {candidate}; ln -s {root}/ale/ahc002 /workspace/alias; "
+                                   "test ! -r /workspace/alias/statement_en.md")
+                self.assertEqual((await sb.snapshot(first, "adrs-cant-be-late"))["candidate"], "private\n")
+                self.assertNotIn("candidate", await sb.snapshot(second, "adrs-cant-be-late"))
+                if shared:
+                    await check(first, f"echo shared > {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
+                    await check(second, f"grep -qx shared {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
+                    # An in-flight shell cannot see another user's unmask.
+                    async with asyncio.timeout(10):
+                        watcher = asyncio.create_task(check(first,
+                            f"touch {PROJECT}/ready; until test -e {PROJECT}/go; do sleep .01; done; " + early))
+                        await check(second, f"until test -e {PROJECT}/ready; do sleep .01; done")
+                        clock.monotonic.return_value = 1120.
+                        await check(second, midway + f"; touch {PROJECT}/go")
+                        await watcher
+                else:
+                    await check(first, f"test ! -e {PROJECT}")
+                    await check(second, f"test ! -e {PROJECT}")
+
+                clock.monotonic.return_value = 1120.
+                await check(first, midway + "; test -r /workspace/alias/statement_en.md")
+                await check(first, midway)  # no second unmount of an already open asset
+                clock.monotonic.return_value = 1180.
+                final = "test -s adrs/llm_sql/dev/beer.csv; test -s ale/ahc002/statement_en.md"
+                await asyncio.gather(check(first, final), check(second, final))
+
+        images = set()
+        for arm, mode in (("independent", "independent"), ("artifacts", "artifacts"), ("interactive", "native")):
+            with self.subTest(arm=arm):
+                cfg["interaction_arm"] = arm
+                cfg["comms"]["mode"] = mode
+                inputs = portfolio.build_inputs(objective, 2, turns=50, timeout=30, seconds=7200, comms_mode=mode)
+                sb = sandbox.SwarmOrgSandbox(inputs, cfg)
+                try:
+                    info = sb.start()
+                    self.assertRegex(info["public_sha256"], r"^[a-f0-9]{64}$")
+                    images.add(info["public_sha256"])
+                    asyncio.run(exercise(sb, arm != "independent"))
+                finally:
+                    sb.close()
+        self.assertEqual(len(images), 1)
+
     def test_highs_default_thread_count_at_pilot_concurrency(self):
         # Exercise the installed wrapper as an ordinary sandbox user. No solver
         # options or task data. A host-sized HiGHS pool can exceed RLIMIT_NPROC.

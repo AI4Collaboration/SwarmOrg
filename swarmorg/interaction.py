@@ -28,7 +28,8 @@ def digest(value):
 
 def plan_pairs(cfg, aliases, *, seed, tasks=None, repeats=None):
     """Randomize pair order and draw an independent first-slot coin for each pair."""
-    if not aliases or not cfg["archiving"]["enabled"] or cfg.get("pilot_stage") or cfg.get("ablation_mode"):
+    if (not aliases or not cfg["archiving"]["enabled"] or cfg.get("pilot_stage")
+            or cfg.get("ablation_mode") or "portfolio_tasks" in cfg):
         raise ValueError("Select archived interaction cohorts outside the pilot and turn study")
     if type(seed) is not int or seed < 0:
         raise ValueError("Supply a non-negative randomization seed")

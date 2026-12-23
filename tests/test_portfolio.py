@@ -210,6 +210,24 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(board.accepted, {MIN: 0, CAP: 5})
         self.assertEqual(board.leaders, {MIN: "d", CAP: "f"})
 
+    def test_pending_replacement_cannot_downgrade_the_score_or_bypass_lock(self):
+        cfg = config(CAP, MIN)
+        cfg["portfolio"].update(targets={CAP: 1, MIN: "2/3"}, freeze_on_acceptance=True)
+        board = portfolio.Board.from_objective(run._portfolio(cfg))
+        value = Fraction(2, 3)
+        board.deliver(MIN, "j1", value, 1)
+        board.enqueue("j2")
+        board.enqueue("j3")
+        board.deliver(CAP, "j4", Fraction(1), 2)
+        self.assertFalse(board.locked)
+        self.assertFalse(board.deliver(MIN, "j2", value + Fraction(1, 10**50), 3, replace_if_tied_with="j1"))
+        self.assertTrue(board.deliver(MIN, "j3", value, 3, replace_if_tied_with="j1"))
+        self.assertTrue(board.locked)
+        board.enqueue("j5")
+        self.assertFalse(board.deliver(MIN, "j5", value, 3, replace_if_tied_with="j3"))
+        self.assertEqual(board.completed_ms, 2)
+        self.assertEqual(board.leaders[MIN], "j3")
+
     def test_totals_are_scaled_to_same_number_of_cases(self):
         spec = run._portfolio(config(ALE, CAP))["projects"][ALE]
         def value(n):
@@ -296,12 +314,163 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await self.submit(B, CAP, CAP1)
             self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 2}))["wake_reason"], "result")
 
+    async def test_blank_job_id_means_general_updates_and_real_errors_remain_visible(self):
+        self.setup_service(config())
+        for empty in ("", "  ", None):
+            result = await self.q.dispatch(A, 1, "project_status", {"task": CAP, "job_id": empty})
+            self.assertIn(f"/workspace/{CAP}.json", result["brief"])
+            self.assertEqual(result["recent_jobs"], [])
+            self.bus.send_message(B, A, "Update")
+            wait = await self.q.dispatch(A, 1, "wait", {"seconds": 1, "job_id": empty})
+            self.assertEqual(wait["wake_reason"], "message")
+            self.bus.read_messages(A)
+        for bad in ("j99", "none", 0, [], False):
+            for tool in ("project_status", "wait"):
+                result = await self.q.dispatch(A, 1, tool, {"task": CAP, "seconds": 1, "job_id": bad})
+                self.assertEqual(result["error"], "Unknown job_id")
+        result = await self.q.dispatch(A, 1, "project_status", {"task": "missing", "job_id": ""})
+        self.assertEqual(result["error"], "Unknown project")
+
+    async def test_invalid_worker_output_is_private_even_on_reuse(self):
+        self.setup_service(config(CODE, CAP))
+        failure = {"valid": False, "error": "program-supplied diagnostic"}
+        with patch("swarmorg.evaluation_queue.evaluate_public", return_value=failure):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CODE, "broken")
+        mine = await self.q.dispatch(A, 1, "project_status", {"job_id": "j1"})
+        self.assertEqual(mine["job"]["error"], failure["error"])
+        for peer in (await self.q.dispatch(B, 1, "project_status", {}),
+                     await self.q.dispatch(B, 1, "project_status", {"job_id": "j1"}),
+                     await self.q.dispatch(B, 1, "wait", {"job_id": "j1", "seconds": 1}),
+                     await self.submit(B, CODE, "broken")):
+            self.assertNotIn(failure["error"], str(peer))
+            self.assertNotIn("candidate_sha256", str(peer))
+            self.assertIn("j1", str(peer))
+
+    async def test_lock_drains_prior_submissions_only_even_if_delivery_times_match(self):
+        cfg = config()
+        cfg["portfolio"].update(workers=3, max_pending_per_member=3, freeze_on_acceptance=True,
+                                targets={CAP: 1, GIRTH: 1})
+        self.setup_service(cfg)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+        release = asyncio.Event()
+
+        async def evaluate(task, text, sandbox):
+            if text == CAP2:
+                await release.wait()
+            return await evaluate_public(task, text, sandbox)
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(B, GIRTH, EDGE)
+                early = await self.submit(A, CAP, CAP2)
+                await self.q.dispatch(B, 1, "wait", {"job_id": "j2", "seconds": 2})
+                self.assertTrue(self.q.state()["all_accepted"])
+                self.assertFalse(self.q.state()["delivery_final"])
+                late = await self.submit(B, CAP, '{"vectors":["00000000","00000001","00000010"]}')
+                self.assertTrue(early["score_eligible"])
+                self.assertFalse(late["score_eligible"])
+                info = await self.q.dispatch(B, 1, "wait", {"job_id": "j4", "seconds": 2})
+                self.assertEqual(info["job"]["quality"], 3)
+                self.assertEqual(self.q.board.leaders[CAP], "j1")
+                release.set()
+        self.assertTrue(self.q.state()["delivery_final"])
+        self.assertEqual(self.q.board.leaders[CAP], "j3")
+        self.assertEqual(self.replay()["portfolio"], self.q.summary())
+        rows = [dict(json.loads(x), elapsed_ms=0) for x in self.stream.getvalue().splitlines()]
+
+        def replay():
+            return score_progress(io.BytesIO(b"\n".join(json.dumps(x).encode() for x in rows)))
+
+        v2 = replay()
+        self.assertEqual(v2["best"]["incumbents"][CAP], "j3")
+        self.assertEqual([v["job_id"] for v in v2["best_so_far"]], ["j1", "j2", "j3"])
+        self.assertEqual([v["score_eligible"] for v in v2["candidates"]], [True, True, False, True])
+        rows[0]["objective"]["schema"] = "swarmorg-portfolio-v1"
+        legacy = replay()
+        self.assertEqual(legacy["best"]["incumbents"][CAP], "j1")
+        self.assertTrue(legacy["candidates"][-1]["after_final_delivery"])
+        self.assertNotIn("score_eligible", legacy["candidates"][-1])
+        self.assertNotIn("tie_replacements", legacy["incremental"])
+        rows[0]["objective"]["schema"] = "other"
+        with self.assertRaises(ValueError):
+            replay()
+
+    async def test_lock_finishes_on_invalid_or_cancelled_pending_work(self):
+        cfg = config()
+        cfg["portfolio"].update(freeze_on_acceptance=True, targets={CAP: 1, GIRTH: 1})
+        for expired in (False, True):
+            self.setup_service(cfg)
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+            gate = asyncio.Event()
+
+            async def evaluate(task, text, sandbox):
+                if task == CAP:
+                    await gate.wait()
+                return await evaluate_public(task, text, sandbox)
+
+            with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
+                async with asyncio.TaskGroup() as self.q.group:
+                    await self.submit(A, GIRTH, EDGE)
+                    await self.submit(B, CAP, CAP2 if expired else "{}")
+                    await self.q.dispatch(A, 1, "wait", {"job_id": "j2", "seconds": 2})
+                    self.assertFalse(self.q.state()["delivery_final"])
+                    if expired:
+                        self.q.started -= self.q.horizon
+                    gate.set()
+            replay = self.replay()
+            self.assertEqual(replay["portfolio"], self.q.summary())
+            self.assertEqual(replay["counts"]["cancelled" if expired else "invalid"], 1)
+            self.assertTrue(self.q.state()["delivery_final"])
+            self.assertEqual(self.q.board.leaders[CAP], "j1")
+
+    async def test_tie_replacement_is_explicit_version_bound_and_replayed_privately(self):
+        self.setup_service(config(CODE, CAP))
+
+        async def revision(actor, text, target=""):
+            self.sandbox.snapshot.return_value = {"ok": True, "candidate": text}
+            return await self.q.dispatch(actor, 1, "submit_evaluation",
+                                         {"task": CODE, "replace_if_tied_with": target})
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", return_value={"valid": True, "score": 2}):
+            async with asyncio.TaskGroup() as self.q.group:
+                await revision(A, "original", "  ")
+                await revision(B, "ordinary tie")
+            self.assertEqual(self.q.board.leaders[CODE], "j1")
+            self.assertFalse((await revision(A, "ordinary tie", "j1"))["ok"])
+            self.assertFalse((await revision(B, "new", "j99"))["ok"])
+            async with asyncio.TaskGroup() as self.q.group:
+                await revision(B, "revision", "j1")
+                await revision(A, "stale pending revision", "j1")
+            self.assertEqual(self.q.board.leaders[CODE], "j3")
+            self.assertTrue((await revision(B, "revision", "j1"))["reused"])
+            self.assertFalse((await revision(A, "stale", "j1"))["ok"])
+            self.assertFalse((await self.q.submit(B, 1, CAP, replace_if_tied_with="j3"))["ok"])
+        private = Mock(manifest_sha256="test", image_id="fake", edition="sealed")
+        private.evaluate.side_effect = [{"valid": False, "score": None}, {"valid": True, "score": 1}]
+        report = self.replay(private)
+        self.assertEqual([c.args[2] for c in private.evaluate.call_args_list], ["original", "revision"])
+        self.assertEqual(report["portfolio"], self.q.summary())
+        self.assertEqual(report["best"]["job_id"], "j3")
+        self.assertTrue(report["best"]["replaced_tie"])
+        self.assertEqual(report["best"]["increment"]["selection"]["gain_sign"], 0)
+        self.assertEqual(report["best"]["increment"]["outcome"]["gain_sign"], 1)
+        self.assertEqual(report["incremental"]["selection_improvements"], 0)
+        self.assertEqual(report["incremental"]["tie_replacements"], 1)
+        rows = [json.loads(x) for x in self.stream.getvalue().splitlines()]
+        next(row for row in rows if "replace_if_tied_with" in row)["replace_if_tied_with"] = "j2"
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            score_progress(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in rows)))
+
     async def test_later_brief_opens_for_everyone_in_same_cohort_and_wakes_standby(self):
         cfg = config()
         cfg["portfolio"]["release_seconds"] = {GIRTH: 1}
         self.assertNotIn(f"/workspace/{GIRTH}.md", inputs(cfg)["startup"][A])
         self.setup_service(cfg)
-        self.assertFalse((await self.q.dispatch(B, 1, "project_status", {"task": GIRTH}))["ok"])
+        response = await self.q.dispatch(B, 1, "project_status", {"task": GIRTH, "job_id": ""})
+        self.assertEqual(response["error"], "Project has not opened yet")
         self.assertFalse((await self.submit(A, GIRTH, EDGE))["ok"])
         self.sandbox.snapshot.assert_not_called()
         async with asyncio.TaskGroup() as self.q.group:

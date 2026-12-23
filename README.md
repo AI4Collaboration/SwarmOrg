@@ -243,21 +243,44 @@ The same input builder supports all 12 catalog tasks. Each selected population m
 
 ### Workspace and evaluation
 
-- Read `/workspace/task.md` for project IDs, target values, metrics and distinct submission paths. A delayed brief becomes available through `project_status(task=...)` at its scheduled offset. Every member sees the same schedule.
+- Read `/workspace/task.md` for project IDs, target values, metrics and distinct submission paths. A delayed brief becomes available through `project_status(task=...)` at its scheduled offset. Every member sees the same schedule. Until release, the corresponding public benchmark directory is masked inside each private mount namespace. The first shell started at or after release sees the files. A running command keeps its original view. Project names, metrics, the manifest and common evaluation code remain public.
 - Shared files are under `/var/tmp/exports/project`. The empty bare repository at `/var/tmp/exports/project/shared.git` supports local clones, branches, pushes and pulls. Each account has its own Git identity by default. Commit author strings can be changed. The project archive preserves the repository, reflogs and reachable history. The timeline records account-attributed opens, writable closes and observed loose ref object IDs when available. A writable close alone cannot identify a writer or prove a push succeeded.
 - Only `submit_evaluation(task=...)` submits a version in this mode. It snapshots that member's private file immediately and returns a job ID. Later edits cannot change the bytes under evaluation. Identical content within the same project shares one job. Calls within a reply execute in order. Other members and workers continue concurrently. Local experiments and Git commits do not submit anything.
-- The queue runs exact verifiers or isolated public-only Docker workers. The default is one worker, two pending jobs per member and 15 seconds from computation to delivery. Each code worker reserves 4 GiB in the scheduler. The worker slot is released before the delivery delay. Members can inspect a job via `project_status(job_id=...)`, keep working, or call `wait(seconds=...)` for a message, project opening, result or timeout. Passing a job ID waits specifically for that job. A wait consumes one tool turn with no polling requests. Waiting and pending evaluation suppress the idle watchdog while the hard cohort deadline remains in force.
+- The queue runs exact verifiers or isolated public-only Docker workers. The default is one worker, two pending jobs per member and 15 seconds from computation to delivery. Each code worker reserves 4 GiB in the scheduler. The worker slot is released before the delivery delay. Members can inspect a job via `project_status(job_id=...)`, keep working, or call `wait(seconds=...)` for a message, project opening, result or timeout. Passing a job ID waits specifically for that job. Both status and wait treat an empty or whitespace-only job ID like an omitted ID. An unknown nonempty ID remains an error. Only the submitter sees raw evaluation errors. A wait consumes one tool turn with no polling requests. Waiting and pending evaluation suppress the idle watchdog while the hard cohort deadline remains in force.
 - A final answer closes only that member's participation. Pending jobs can finish after the submitter leaves. A cohort ends after all members exit and jobs drain, subject to the original deadline. Cancelled and undelivered jobs never set records.
 
 ### One score and completion evidence
 
-Each project uses the quality metric and positive target in [the baseline table](swarmorg/baselines.json). A configuration may override a target with a positive number or exact fraction. Code projects use the listed quality field when available, otherwise the split score. Totals are scaled to the reference case count so a larger held-out split does not inflate performance. The first strictly best public quality across **all** members selects a version for each project. Private tests run only offline and never affect selection.
+Each project uses the quality metric and positive target in [the baseline table](swarmorg/baselines.json). A configuration may override a target with a positive number or exact fraction. Code projects use the listed quality field when available, otherwise the split score. Totals are scaled to the reference case count so a larger held-out split does not inflate performance. The best public quality across **all** members selects a version for each project. The first version wins exact ties by default. On the first submission of a new version, any member can pass `replace_if_tied_with` with that project's incumbent job ID. An exact tie replaces only that specific incumbent if it is still selected on delivery. A nomination never admits a worse result or changes a previous submission. Private tests run only offline and never affect selection.
 
 For quality `x` and target `t`, use `d = (x − t) / t` for maximization or `d = (t − x) / t` for minimization. Valid results contribute `50 + 50d / (1 + |d|)` points. Missing and invalid results contribute zero. The team receives the arithmetic mean across every listed project. The public score is provisional. Use `swarmorg-analyze ROOT --score --audit-turns --benchmarks ../swarmorg-benchmarks-private --json-out REPORT.json` for code portfolios with the matching image. A missing private evaluation leaves the affected score pending.
 
-The default [configuration](config.json) opens all projects immediately and keeps scoring after acceptance. Each project is accepted on its first delivered result meeting its public target. The [example](examples/portfolio.json) sets `freeze_on_acceptance` to true. Once all projects are accepted, the selected versions are locked. Further work, messages and tests remain available within the original budget. No follow-up instruction, extra turns or mandatory activity are added.
+The default [configuration](config.json) opens all projects immediately and keeps scoring after acceptance. Each project is accepted on its first delivered result meeting its public target. The [example](examples/portfolio.json) sets `freeze_on_acceptance` to true. When all projects are accepted the eligible submission set closes. Already queued versions can still update the selection if delivered by the common deadline. The board marks delivery final when those jobs settle. Journal order resolves events with the same millisecond timestamp. Legacy v1 replay preserves immediate locking. Further work, messages and tests remain available within the original budget. No follow-up instruction, extra turns or mandatory activity are added.
 
 `progress.jsonl` records submission hashes, immutable text, queueing, computation, delivery and cancellation. The analyzed `portfolio` block separates per-project acceptance times, all-project acceptance, each member's first tool reply containing that notice, and responses after that notice. A response already in flight may finish after acceptance without prior exposure. Runs ending before acceptance have no post-completion opportunity. Distinguish voluntary exit, a turn cap and the cohort deadline when comparing these observations.
+
+### Matched portfolio resource study
+
+Use one group objective, identical project materials, the same public board, queue and budgets. The three conditions vary only the available resources.
+
+| Condition | Common board and evaluation | Shared files and offline Git | Messaging |
+|---|---|---|---|
+| independent | yes | no | no |
+| artifacts | yes | yes | no |
+| interactive | yes | yes | yes |
+
+The independent condition retains indirect information through public results and shared queue delays. The artifacts condition permits communication through files, including notes. Compare artifacts to independent for the effect of access to shared storage, and interactive to artifacts for the additional messaging interface. The environment supplies no roles or subgroup assignments.
+
+Preview the [unlocked example](examples/portfolio-study.json) with three repeats per model. It retains the previous field study's geometry target and 120-second delay for the third listed task, regardless of its presentation position.
+
+```bash
+python3.12 -m swarmorg.portfolio_study --config examples/portfolio-study.json \
+  --models terra sol --populations 16 --repeats 3 --seed 12973 \
+  --tasks open-heilbronn-triangle adrs-cant-be-late ale-ahc002 \
+  --out ../portfolio-study
+```
+
+The seed controls the shuffled blocks, launch order and rotated presentation within each model. It does not replay model samples. All three arms in one block see the same order. Each arm has its own sandbox, queue, clock, and archive. Across two models and three repeats each, the three-project example uses every presentation order once. Select any supported project set with matching release and target keys. Execution requires an explicit gateway, credentials, `--formal --execute --allow-paid` and an external output root. The study requests `service_tier=default`. It verifies each sealed archive against its plan, audits turns and rejects unplanned messaging or shared workspace activity in the isolated condition. Resume only from an unchanged plan with the same image. Compare completed blocks at the team level.
 
 ## Twelve measurable tasks (4 + 4 + 4)
 

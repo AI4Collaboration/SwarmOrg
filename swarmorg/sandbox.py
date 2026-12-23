@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES
+from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES, OBJECTIVES
 
 
 EXECD_PY = r'''#!/usr/bin/env python3
@@ -30,6 +30,7 @@ ACTIVE_PROCS: set[subprocess.Popen] = set()
 ACTIVE_BY_ACTOR: dict[str, int] = {}
 ACTOR_LOCKS: dict[str, threading.Lock] = {}
 ACTOR_TURNS = {}
+MASKED: dict[str, dict[str, int]] = {}
 STOPPING = threading.Event()
 PAIRED = False
 REMOTE = None
@@ -207,7 +208,7 @@ class ProjectOpens:
 OPENS = ProjectOpens()
 
 def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int,
-               arm: str | None = None) -> tuple[str, int, int]:
+               arm: str | None, masked: dict[str, int]) -> tuple[str, int, int]:
     home = Path(f"/run/swarmorg/{uid}")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     err_file = home / "err.log"
@@ -219,16 +220,23 @@ def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: 
     if arm:
         namespaces.extend(["--net", "--ipc"])
         private = "set -eu; "
-        if arm == "interactive":
+        if arm in ("interactive", "artifacts"):
             private += f"mkdir {home}/project; mount --bind {PROJECT} {home}/project; "
         for path, size in (("/var/tmp", tmp_mb), ("/dev/shm", 64)):
             private += f"mount -t tmpfs -o size={size}m,nosuid,nodev,mode=1777 tmpfs {path}; "
         private += "mount -t mqueue mqueue /dev/mqueue; "
-        if arm == "interactive":
+        if arm in ("interactive", "artifacts"):
             private += f"mkdir -p {PROJECT}; mount --bind {home}/project {PROJECT}; "
         sh = private + sh
+    # Cover the entire task-specific subtree before the first actor can run.
+    # Private mounts leave the evaluator's immutable image unchanged. Paths
+    # are trusted catalog entries passed as arguments, never shell snippets.
+    if masked:
+        sh = ('set -e; for dir do mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=0555 '
+              'tmpfs "$dir"; done; ' + sh)
     with err_file.open("wb") as ef:
-        anchor = subprocess.Popen(["unshare", *namespaces, "sh", "-c", sh], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=ef, start_new_session=True)
+        anchor = subprocess.Popen(["unshare", *namespaces, "sh", "-c", sh, "setup", *masked],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=ef, start_new_session=True)
     # Keep live anchors out of subprocess's orphan list (scanned on every Popen).
     ANCHORS.append(anchor)
     with anchor.stdout as ready:
@@ -310,7 +318,7 @@ def handle_bootstrap(msg: dict) -> dict:
         # Bootstrap an empty bare remote before any participant runs. No host
         # checkout, hook or credential is exposed to the shared workspace.
         REMOTE = str(PROJECT / "shared.git")
-        if msg["repository"] != REMOTE or arm != "interactive":
+        if msg["repository"] != REMOTE or arm not in ("interactive", "artifacts"):
             raise ValueError("Invalid shared repository")
         git = ["git", "-C", REMOTE]
         subprocess.run(["git", "init", "--bare", "--initial-branch=main", "--template=", REMOTE],
@@ -325,18 +333,19 @@ def handle_bootstrap(msg: dict) -> dict:
         p = PROJECT / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8"); os.chmod(p, 0o666)
-    actors = msg["actors"]
+    actors, masked = msg["actors"], msg["masked"]
     ws_mb, tmp_mb = int(msg.get("workspace_tmpfs_mb", 128)), int(msg.get("tmp_tmpfs_mb", 128))
     def setup(it):
         files = it["files"] if "files" in it else msg["shared_files"]
-        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb, arm)
+        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb, arm, masked)
     with ThreadPoolExecutor(max_workers=min(16, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
+            MASKED[actor] = masked.copy()
     OPENS.start()
     result = {"ok": True, "accounts": len(NS_PIDS)}
-    if REMOTE:
+    if msg["portfolio"]:
         manifest = Path("/opt/swarmorg/benchmarks/manifest.json")
         result["public_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
     return result
@@ -411,6 +420,15 @@ def handle_exec(msg: dict) -> dict:
         ]
         t0 = time.monotonic()
         with actor_lock:
+            # Eligibility uses the runner's queue clock. A command launched
+            # before opening sees the old view until its next shell call.
+            masked = MASKED[actor]
+            for path, release in list(masked.items()):
+                if msg["cohort_elapsed"] >= release:
+                    subprocess.run(["nsenter", f"--mount=/proc/{ns_pid}/ns/mnt", "--",
+                                    "umount", "-inl", "--", path], check=True,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                    del masked[path]
             ACTOR_TURNS[actor] = msg["turn"]
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
             with PROCS_LOCK:
@@ -702,6 +720,8 @@ class SwarmOrgSandbox:
 
     def __init__(self, cohort_inputs: dict[str, Any], cfg: dict[str, Any], *, budget_mb: int | None = None):
         self.inputs, self.cfg = cohort_inputs, cfg
+        self._portfolio = cohort_inputs["task_id"] == "portfolio"
+        self._release_start: float | None = None
         self.budget_mb = budget_mb
         self.population = int(cohort_inputs["population"])
         self.name = f"swarmorg-{secrets.token_hex(6)}"
@@ -727,11 +747,19 @@ class SwarmOrgSandbox:
 
     def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
-        arm = "interactive" if self.inputs.get("repository") else self.cfg.get("interaction_arm")
-        if arm not in (None, "interactive", "independent") or (
-            (arm == "independent") != (self.inputs.get("comms_mode") == "independent")
-        ):
+        arm = self.cfg.get("interaction_arm") or ("interactive" if self._portfolio else None)
+        modes = {None: "native", "interactive": "native", "independent": "independent"}
+        if self._portfolio:
+            modes["artifacts"] = "artifacts"
+        if (arm not in modes or self.inputs["comms_mode"] != modes[arm]
+                or bool(self.inputs.get("repository")) != (self._portfolio and arm != "independent")):
             raise ValueError("Mismatched workspace isolation")
+        masked = {}
+        if self._portfolio:
+            for task, project in self.inputs["objective"]["projects"].items():
+                directory = OBJECTIVES[task].benchmark_dir
+                if directory and project["release_seconds"]:
+                    masked[directory] = project["release_seconds"]
         mem_mb = compute_account_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         container_mem_mb = compute_container_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         cmd = [
@@ -779,6 +807,7 @@ class SwarmOrgSandbox:
         boot = self._call_sync({
             "op": "bootstrap",
             "interaction_arm": arm,
+            "portfolio": self._portfolio, "masked": masked,
             "actors": actors, "shared_files": shared,
             "project": self.inputs["project_artifacts"],
             "repository": self.inputs.get("repository"),
@@ -790,7 +819,7 @@ class SwarmOrgSandbox:
         self.startup_seconds = round(time.monotonic() - t0, 3)
         return {"container": self.name, "image_id": self.image_id, "population": self.population,
                 "account_memory_mb": mem_mb, "container_memory_mb": container_mem_mb,
-                **({"public_sha256": boot["public_sha256"]} if self.inputs.get("repository") else {}),
+                **({"public_sha256": boot["public_sha256"]} if self._portfolio else {}),
                 "startup_seconds": self.startup_seconds}
 
     @staticmethod
@@ -896,6 +925,12 @@ class SwarmOrgSandbox:
             with self._plock:
                 self._pending.pop(rid, None)
 
+    def start_releases(self, started: float) -> None:
+        """Use the same monotonic epoch as EvaluationQueue, excluding sandbox setup."""
+        if self._release_start is not None:
+            raise RuntimeError("Release clock already started")
+        self._release_start = started
+
     async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0, turn: int = 0,
                            candidate_path: str | None = CANDIDATE_PATH) -> dict[str, Any]:
         if "\x00" in command:
@@ -903,6 +938,7 @@ class SwarmOrgSandbox:
         sb = self.cfg["sandbox"]
         return await self._call({
             "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
+            "cohort_elapsed": 0 if self._release_start is None else time.monotonic() - self._release_start,
             "candidate_path": candidate_path, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
@@ -911,7 +947,7 @@ class SwarmOrgSandbox:
     async def snapshot(self, actor: str, task: str) -> dict:
         """Use only a registered top-level private path, never an agent path."""
         path = self.inputs["objective"]["projects"][task]["path"]
-        if not self.inputs.get("repository") or Path(path).parent != Path("/workspace"):
+        if not self._portfolio or Path(path).parent != Path("/workspace"):
             raise ValueError("Invalid submission path")
         return await self._call({"op": "snapshot", "actor": actor, "candidate_path": path,
                                  "candidate_bytes": MAX_CANDIDATE_BYTES}, 30)

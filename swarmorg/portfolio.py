@@ -11,6 +11,8 @@ from swarmorg.scoring import checked_verdict
 from swarmorg.tasks import PROJECT
 
 KEY = "portfolio"
+SCHEMA = "swarmorg-portfolio-v2"
+LEGACY_SCHEMA = "swarmorg-portfolio-v1"
 REPOSITORY = f"{PROJECT}/shared.git"
 WORKER_MB = 4096
 
@@ -57,24 +59,32 @@ def manifest(tasks, config):
             "target": str(target), "metric": ref["metric"], "reference_cases": ref.get("reference_cases"),
             "release_seconds": releases.get(task, 0),
         }
-    return {"schema": "swarmorg-portfolio-v1", "direction": "maximize", "metric": "mean_normalized_quality",
+    return {"schema": SCHEMA, "direction": "maximize", "metric": "mean_normalized_quality",
             "settings": {**config, "targets": targets.copy(), "release_seconds": releases.copy()}, "projects": projects}
 
 
-def build_inputs(objective, population, *, turns, timeout, seconds):
+def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native"):
     if type(population) is not int or population < 2:
         raise ValueError("A swarm requires at least two participants")
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
     cfg = objective["settings"]
+    if comms_mode not in ("native", "artifacts", "independent"):
+        raise ValueError("Invalid portfolio resource condition")
+    shared = comms_mode != "independent"
+    remote = REPOSITORY if shared else None
     # Local transports start new Git processes and strip command-scoped settings.
     # Trust only the provisioned remote, even when several UIDs write to it.
     files = {"/workspace/.gitconfig": f"[safe]\n\tdirectory = {REPOSITORY}\n[core]\n\thooksPath = /dev/null\n"}
+    if not shared:
+        files.clear()
     brief = [
         "Deliver the projects below by the common deadline. Each contributes equally to the team score.",
         "Submit a version with submit_evaluation(task). It copies your file now, even if you edit it later.",
         "Only evaluations delivered by the deadline count. The best public quality per project is retained.",
+        "Ties keep the current version. To replace it on a tie, name its job ID in replace_if_tied_with",
+        "when first submitting a new version. It must still be current when the result arrives.",
         "A project is accepted when its public result reaches its target.",
-        ("When all projects are accepted the delivery is final. Later tests cannot change the score."
+        ("When all projects are accepted, only jobs already submitted can still change the score."
          if cfg["freeze_on_acceptance"] else "Accepted work can still improve the score until the deadline."),
         "The public team score uses the listed metrics. For code, the selected version is tested again",
         "on unseen cases offline and that quality replaces its public result for final scoring.",
@@ -102,15 +112,23 @@ def build_inputs(objective, population, *, turns, timeout, seconds):
         if not release:
             files[f"/workspace/{task}.md"] = spec.instructions(submit_path=path)
     files["/workspace/task.md"] = "\n".join(brief) + "\n"
-    files["/workspace/environment.txt"] = (
-        f"Private working directory /workspace. All members can read and write {PROJECT}.\n"
-        f"Shared offline Git remote {REPOSITORY}. Clone with git clone --no-local {REPOSITORY} work.\n"
+    resources = (
+        f"All members can read and write {PROJECT}.\n"
+        f"Shared offline Git remote {remote}. Clone with git clone --no-local {remote} work.\n"
+        if shared else "Working files are private to each participant.\n"
+    )
+    contacts = (
         f"Participant addresses {actors[0]} through {actors[-1]}. Messaging supports peers, all and #channels.\n"
+        if comms_mode == "native" else "Messaging is unavailable.\n"
+    )
+    files["/workspace/environment.txt"] = (
+        f"Private working directory /workspace. {resources}{contacts}"
         "Python 3, g++ (C++20) and standard shell tools are installed. Each command runs in a fresh shell.\n"
         "Background processes end with the command. No internet, package installation or live user.\n"
         f"The public evaluation queue has {cfg['workers']} worker(s). Each member can have "
         f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
-        "after computation. Identical versions share a job. project_status shows progress and job results.\n"
+        "after computation. Identical versions share a job. project_status shows progress and job results. "
+        "Omit job_id or leave it empty for general updates.\n"
         "Tool calls in one response run in order. Waiting uses one turn and no further inference until it returns. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )
@@ -118,14 +136,14 @@ def build_inputs(objective, population, *, turns, timeout, seconds):
         "Work together to deliver the projects in /workspace/task.md. Your team receives one score.\n"
         f"The deadline is {seconds:g} seconds from the start. You have up to {turns} turns. "
         f"Each bash command times out after {timeout:g} seconds.\n"
-        f"/workspace is private. {PROJECT} is shared. See /workspace/environment.txt for available resources.\n"
+        "/workspace is private. See /workspace/environment.txt for available resources.\n"
         "A final answer ends your participation.\n\n"
     )
-    opening = {"startup": files, "repository": REPOSITORY, "objective": objective, "comms_mode": "native"}
+    opening = {"startup": files, "repository": remote, "objective": objective, "comms_mode": comms_mode}
     return {"task_id": KEY, "domain": "Multiple projects", "objective": objective, "population": population,
-            "actors": actors, "comms_mode": "native", "startup": {a: files.copy() for a in actors},
+            "actors": actors, "comms_mode": comms_mode, "startup": {a: files.copy() for a in actors},
             "prompts": {a: [common + f"You are {a}, one of {population} participants."] for a in actors},
-            "project_artifacts": {}, "initial_project_sha256": {}, "repository": REPOSITORY,
+            "project_artifacts": {}, "initial_project_sha256": {}, "repository": remote,
             "opening_sha256": sha256(json.dumps(opening, sort_keys=True).encode()).hexdigest()}
 
 
@@ -166,21 +184,43 @@ def team_score(projects, results):
 
 class Board:
     """Shared public state. Entries advance only at result delivery."""
-    def __init__(self, projects, *, freeze=False):
+    def __init__(self, projects, *, freeze=False, drain=True):
         self.projects = projects
         self.freeze = freeze
+        self.drain = drain
+        self.pending = set()
         self.best = {}
         self.leaders = {}
         self.accepted = {}
         self.completed_ms = None
 
-    def deliver(self, task, job, value, when):
-        if self.locked:
+    @classmethod
+    def from_objective(cls, objective):
+        return cls(objective["projects"], freeze=objective["settings"]["freeze_on_acceptance"],
+                   drain=objective["schema"] == SCHEMA)
+
+    def enqueue(self, job):
+        # Journal order, including events in the same millisecond, defines
+        # which versions were submitted before the last acceptance.
+        if self.freeze and self.drain and self.completed_ms is None:
+            self.pending.add(job)
+
+    def eligible(self, job):
+        return not self.freeze or self.completed_ms is None or job in self.pending
+
+    def settle(self, job):
+        self.pending.discard(job)
+
+    def deliver(self, task, job, value, when, *, replace_if_tied_with=None):
+        if not self.eligible(job):
             return False
+        self.settle(job)
         spec = self.projects[task]
         gain = improvement(spec, value)
-        if task in self.best and gain <= improvement(spec, self.best[task]):
-            return False
+        if task in self.best:
+            current = improvement(spec, self.best[task])
+            if gain < current or (gain == current and replace_if_tied_with != self.leaders[task]):
+                return False
         self.best[task] = value
         self.leaders[task] = job
         if gain >= 0 and task not in self.accepted:
@@ -191,7 +231,7 @@ class Board:
 
     @property
     def locked(self):
-        return self.freeze and self.completed_ms is not None
+        return self.freeze and self.completed_ms is not None and not self.pending
 
     def status(self):
         return {"projects": {t: {"best": float(self.best[t]) if t in self.best else None,
@@ -213,9 +253,15 @@ def replay(objective, stream, evaluator):
     from swarmorg.scoring import parse_candidate
 
     projects = objective["projects"]
-    if manifest(list(projects), objective["settings"]) != objective:
+    expected_objective = manifest(list(projects), objective["settings"])
+    legacy = objective.get("schema") == LEGACY_SCHEMA
+    if legacy:
+        # V1 sealed the first complete delivery immediately, ignoring even
+        # queued results. Regrading old archives must preserve that policy.
+        expected_objective["schema"] = LEGACY_SCHEMA
+    if expected_objective != objective:
         raise ValueError("Portfolio does not match registered objectives")
-    board = Board(projects, freeze=objective["settings"]["freeze_on_acceptance"])
+    board = Board.from_objective(objective)
     jobs, phases, candidates, curve = {}, {}, [], []
     seen, outcomes, missing = set(), {}, set()
     turns, counts, after, informed = Counter(), Counter(), Counter(), {}
@@ -249,6 +295,10 @@ def replay(objective, stream, evaluator):
         phase, jid = row["phase"], row["job_id"]
         if phase == "queued":
             task, digest = row["project"], row["candidate_sha256"]
+            if "replace_if_tied_with" in row and (
+                    legacy or not isinstance(row["replace_if_tied_with"], str)
+                    or row["replace_if_tied_with"] != board.leaders.get(task)):
+                raise ValueError("Invalid incumbent for tie replacement")
             if (jid != f"j{len(jobs) + 1}" or task not in projects or not row["turn"]
                     or turns[row["actor"]] != row["turn"] or (task, digest) in seen
                     or elapsed < 1000 * projects[task]["release_seconds"]
@@ -257,6 +307,7 @@ def replay(objective, stream, evaluator):
             seen.add((task, digest))
             phases[jid] = phase
             jobs[jid] = row
+            board.enqueue(jid)
             continue
         prior = phases.get(jid)
         expected = {"queued": "started", "started": "computed", "computed": "delivered"}
@@ -265,6 +316,7 @@ def replay(objective, stream, evaluator):
         phases[jid] = phase
         job = jobs[jid]
         if phase == "cancelled":
+            board.settle(jid)
             counts["cancelled"] += 1
             continue
         if phase != "delivered":
@@ -287,17 +339,25 @@ def replay(objective, stream, evaluator):
         event = {k: job[k] for k in ("actor", "turn", "candidate_sha256", "project", "job_id",
                                      "started_ms", "computed_ms")}
         event.update(queued_ms=job["elapsed_ms"], elapsed_ms=elapsed, responses=responses, tokens=tokens)
+        if not legacy:
+            event["score_eligible"] = board.eligible(jid)
+            if "replace_if_tied_with" in job:
+                event["replace_if_tied_with"] = job["replace_if_tied_with"]
         candidates.append(event)
         text = job.pop("text")
         if not public["valid"]:
+            board.settle(jid)
             event.update(status="invalid", reason=public.get("error"))
             counts["invalid"] += 1
             continue
         value = measure(project, public)
         event.update(status="evaluated", public_quality=str(value), after_final_delivery=board.locked)
         counts["evaluated"] += 1
-        if not board.deliver(task, jid, value, elapsed):
+        tied = value == board.best.get(task)
+        if not board.deliver(task, jid, value, elapsed, replace_if_tied_with=job.get("replace_if_tied_with")):
             continue
+        if tied:
+            event["replaced_tie"] = True
         if exact:
             outcomes[task] = value
         elif evaluator is None:
@@ -322,11 +382,16 @@ def replay(objective, stream, evaluator):
         curve.append(record)
     if any(p not in ("delivered", "cancelled") for p in phases.values()):
         raise ValueError("Unfinished evaluation lifecycle")
+    incremental = summarize(candidates, curve, "maximize")
+    if not legacy:
+        incremental["tie_replacements"] = sum(bool(r.get("replaced_tie")) for r in curve)
+        if curve:
+            incremental["selection_improvements"] -= incremental["tie_replacements"]
     return {"task": KEY, "objective": objective, "direction": "maximize", "responses": responses, "tokens": tokens,
             "team_score": curve[-1]["value"] if curve else 0,
             "known_tokens": known_tokens, "missing_usage_responses": missing_usage, "counts": dict(counts),
             "candidates": candidates, "best_so_far": curve, "best": curve[-1] if curve else None,
-            "incremental": summarize(candidates, curve, "maximize"),
+            "incremental": incremental,
             "portfolio": board.summary(after, informed, turns, Counter(phases.values())),
             **({"benchmark_manifest_sha256": evaluator.manifest_sha256,
                 "benchmark_image_id": evaluator.image_id, "benchmark_edition": evaluator.edition}

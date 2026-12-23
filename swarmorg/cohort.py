@@ -65,6 +65,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     idle_triggered = False
     joint = inputs["task_id"] == "portfolio"
     progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint else None)
+    if joint:
+        sandbox.start_releases(t0)
     service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
     max_turns = registration["max_turns_per_agent"]
     cmd_to = float(registration["command_timeout_seconds"])
@@ -120,10 +122,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if ccfg["mode"] == "native" and ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
             return pay
-        if ccfg["mode"] != "native":
-            return {"ok": False, "error": "Only bash is available"}
         if service and name in ("submit_evaluation", "wait", "project_status"):
             return await service.dispatch(actor, usage[actor]["responses"], name, args)
+        if ccfg["mode"] != "native":
+            return {"ok": False, "error": "Messaging is unavailable" if service else "Only bash is available"}
         if name == "send_message":
             receipt = bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
             if service and receipt.get("ok"):
@@ -171,6 +173,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                            on_stream_output=on_stream_output,
                            stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
                            **prompt_cache.new_conversation(cache_fields))
+        if registration.get("service_tier") == "default":
+            req["service_tier"] = "default"
         if effort:
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
         previous, streak, finish = None, 0, None
