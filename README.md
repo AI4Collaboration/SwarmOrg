@@ -225,6 +225,40 @@ The formal study has **792 rollouts** at N=16 and N=64 across **12 automatically
 | 64 | All 12 tasks (4 Math + 4 Systems + 4 Heuristic) | 396 |
 | 128 | `open-heilbronn-triangle`, `open-cap-set`, `adrs-cant-be-late`, `adrs-txn-scheduling`, `ale-ahc002`, `ale-ahc004` | 198 |
 
+## Persistent multi-project environment
+
+Use `--portfolio` to put the selected projects in **one cohort with one team score**. All participants have identical permissions, a private workspace, a shared directory, an offline Git remote and native messaging. The environment assigns no teams, roles, projects or approval procedures. Members can move between projects without resetting conversation history, files, identity or budget.
+
+This separate study is opt-in. The single-task matrix, T50, pilot, turn ablation and independent comparison retain their original selection and stopping rules. Build the updated image with Git as in Step 1. Use a fresh output root because the runner and sandbox fingerprints have changed. Keep the original checkout and image for resuming existing attempts.
+
+Preview a single cohort with two projects open at the start and a third opening after 120 seconds. This command makes no model calls.
+
+```sh
+swarmorg-run --portfolio --config examples/portfolio.json \
+  --tasks open-heilbronn-triangle adrs-cant-be-late ale-ahc002 \
+  --models haiku --populations 16 --repeats 1
+```
+
+The same input builder supports all 12 catalog tasks. Each selected population must support the whole list. The runner omits the optional stress population if it cannot cover every project, and rejects explicitly requested incompatible sizes. The normal formal collection, gateway and billing gates still apply. The example defines no new pilot.
+
+### Workspace and evaluation
+
+- Read `/workspace/task.md` for project IDs, target values, metrics and distinct submission paths. A delayed brief becomes available through `project_status(task=...)` at its scheduled offset. Every member sees the same schedule.
+- Shared files are under `/var/tmp/exports/project`. The empty bare repository at `/var/tmp/exports/project/shared.git` supports local clones, branches, pushes and pulls. Each account has its own Git identity by default. Commit author strings can be changed. The project archive preserves the repository, reflogs and reachable history. The timeline records account-attributed opens, writable closes and observed loose ref object IDs when available. A writable close alone cannot identify a writer or prove a push succeeded.
+- Only `submit_evaluation(task=...)` submits a version in this mode. It snapshots that member's private file immediately and returns a job ID. Later edits cannot change the bytes under evaluation. Identical content within the same project shares one job. Calls within a reply execute in order. Other members and workers continue concurrently. Local experiments and Git commits do not submit anything.
+- The queue runs exact verifiers or isolated public-only Docker workers. The default is one worker, two pending jobs per member and 15 seconds from computation to delivery. Each code worker reserves 4 GiB in the scheduler. The worker slot is released before the delivery delay. Members can inspect a job via `project_status(job_id=...)`, keep working, or call `wait(seconds=...)` for a message, project opening, result or timeout. Passing a job ID waits specifically for that job. A wait consumes one tool turn with no polling requests. Waiting and pending evaluation suppress the idle watchdog while the hard cohort deadline remains in force.
+- A final answer closes only that member's participation. Pending jobs can finish after the submitter leaves. A cohort ends after all members exit and jobs drain, subject to the original deadline. Cancelled and undelivered jobs never set records.
+
+### One score and completion evidence
+
+Each project uses the quality metric and positive target in [the baseline table](swarmorg/baselines.json). A configuration may override a target with a positive number or exact fraction. Code projects use the listed quality field when available, otherwise the split score. Totals are scaled to the reference case count so a larger held-out split does not inflate performance. The first strictly best public quality across **all** members selects a version for each project. Private tests run only offline and never affect selection.
+
+For quality `x` and target `t`, use `d = (x − t) / t` for maximization or `d = (t − x) / t` for minimization. Valid results contribute `50 + 50d / (1 + |d|)` points. Missing and invalid results contribute zero. The team receives the arithmetic mean across every listed project. The public score is provisional. Use `swarmorg-analyze ROOT --score --audit-turns --benchmarks ../swarmorg-benchmarks-private --json-out REPORT.json` for code portfolios with the matching image. A missing private evaluation leaves the affected score pending.
+
+The default [configuration](config.json) opens all projects immediately and keeps scoring after acceptance. Each project is accepted on its first delivered result meeting its public target. The [example](examples/portfolio.json) sets `freeze_on_acceptance` to true. Once all projects are accepted, the selected versions are locked. Further work, messages and tests remain available within the original budget. No follow-up instruction, extra turns or mandatory activity are added.
+
+`progress.jsonl` records submission hashes, immutable text, queueing, computation, delivery and cancellation. The analyzed `portfolio` block separates per-project acceptance times, all-project acceptance, each member's first tool reply containing that notice, and responses after that notice. A response already in flight may finish after acceptance without prior exposure. Runs ending before acceptance have no post-completion opportunity. Distinguish voluntary exit, a turn cap and the cohort deadline when comparing these observations.
+
 ## Twelve measurable tasks (4 + 4 + 4)
 
 Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed with no online grader. Public dev materials live read-only at `/opt/swarmorg/benchmarks`; held-out private test cases stay outside the container.
@@ -246,7 +280,7 @@ Agents run concurrently with private workspaces, shared storage and messaging. [
 
 ## Offline scoring protocol
 
-The [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs in disposable `--network=none --read-only` containers. Only strict dev records enter `best_so_far`. Each is scored on private data offline. At a checkpoint the selected program can perform worse on private data than its predecessor.
+In single-task runs the [runner](swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](swarmorg/benchmarks.py) runs in disposable `--network=none --read-only` containers. Only strict dev records enter `best_so_far`. Each is scored on private data offline. At a checkpoint the selected program can perform worse on private data than its predecessor.
 
 ### Measuring incremental progress
 

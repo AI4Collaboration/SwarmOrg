@@ -32,6 +32,7 @@ ACTOR_LOCKS: dict[str, threading.Lock] = {}
 ACTOR_TURNS = {}
 STOPPING = threading.Event()
 PAIRED = False
+REMOTE = None
 
 def emit(obj: dict) -> None:
     line = json.dumps(obj, ensure_ascii=obj.get("id") == 0, separators=(",", ":")) + "\n"
@@ -67,7 +68,7 @@ class ProjectOpens:
         self.worker = threading.Thread(target=self._watch, args=(fd,), daemon=True)
         self.worker.start()
 
-    def _snapshot(self, target, info):
+    def _snapshot(self, target, info, relative):
         # Only inspect the kernel-provided regular-file descriptor. Opening the
         # path from this thread would deadlock on our own OPEN_PERM request.
         if not info.st_nlink:
@@ -82,7 +83,12 @@ class ProjectOpens:
         if (len(data) != info.st_size or end.st_size != info.st_size or
                 end.st_ctime_ns != info.st_ctime_ns or end.st_mtime_ns != info.st_mtime_ns):
             return {"snapshot": "changed"}
-        return {"snapshot": "hashed", "sha256": hashlib.sha256(data).hexdigest()}
+        evidence = {"snapshot": "hashed", "sha256": hashlib.sha256(data).hexdigest()}
+        if REMOTE and relative.startswith("shared.git/refs/"):
+            oid = data.strip()
+            if len(oid) in (40, 64) and not oid.strip(b"0123456789abcdef"):
+                evidence["git_oid"] = oid.decode("ascii")
+        return evidence
 
     def _handle(self, fd, data):
         size, version, _, _, mask, target, pid = self.META.unpack(data)
@@ -102,7 +108,7 @@ class ProjectOpens:
                 emit({"id": 0, "op": "project_close_write", "path": relative,
                       "inode": info.st_ino, "pid": pid, "bytes": info.st_size,
                       "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
-                      **self._snapshot(target, info)})
+                      **self._snapshot(target, info, relative)})
                 self.close_count += 1
                 return
             try:
@@ -123,7 +129,7 @@ class ProjectOpens:
                 emit({"id": 0, "op": "project_open", "actor": actor, "turn": turn,
                       "path": relative, "inode": info.st_ino, "pid": pid, "bytes": info.st_size,
                       "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns,
-                      **self._snapshot(target, info)})
+                      **self._snapshot(target, info, relative)})
                 self.count += 1
         finally:
             # Never decide access based on file, actor or study outcome.
@@ -292,7 +298,7 @@ def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.
         time.sleep(0.005)
 
 def handle_bootstrap(msg: dict) -> dict:
-    global PAIRED
+    global PAIRED, REMOTE
     arm = msg.get("interaction_arm")
     PAIRED = bool(arm)
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -300,6 +306,21 @@ def handle_bootstrap(msg: dict) -> dict:
     PROJECT.mkdir(parents=True, exist_ok=True)
     os.chmod("/var/tmp/exports", 0o1777)
     os.chmod(PROJECT, 0o0777)  # non-sticky so Linux fs.protected_regular=2 allows cross-UID co-authoring
+    if msg.get("repository"):
+        # Bootstrap an empty bare remote before any participant runs. No host
+        # checkout, hook or credential is exposed to the shared workspace.
+        REMOTE = str(PROJECT / "shared.git")
+        if msg["repository"] != REMOTE or arm != "interactive":
+            raise ValueError("Invalid shared repository")
+        git = ["git", "-C", REMOTE]
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", "--template=", REMOTE],
+                       check=True, capture_output=True)
+        for name, value in (("core.logAllRefUpdates", "always"), ("gc.auto", "0")):
+            subprocess.run([*git, "config", name, value], check=True, capture_output=True)
+        # Every actor has a different UID and GID. Commands use umask 000.
+        os.chmod(REMOTE, 0o777)
+        for item in Path(REMOTE).rglob("*"):
+            os.chmod(item, 0o777 if item.is_dir() else 0o666)
     for rel, body in msg["project"].items():
         p = PROJECT / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -314,7 +335,11 @@ def handle_bootstrap(msg: dict) -> dict:
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
     OPENS.start()
-    return {"ok": True, "accounts": len(NS_PIDS)}
+    result = {"ok": True, "accounts": len(NS_PIDS)}
+    if REMOTE:
+        manifest = Path("/opt/swarmorg/benchmarks/manifest.json")
+        result["public_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    return result
 
 def _kill_group(proc):
     try: os.killpg(proc.pid, signal.SIGKILL)
@@ -346,6 +371,8 @@ def capture_candidate(msg):
     except (OSError, UnicodeError) as exc:
         return {"candidate_error": f"Cannot read candidate: {type(exc).__name__}"}
     digest = hashlib.sha256(data).digest()
+    if msg.get("op") == "snapshot":
+        return {"candidate": text}
     if LAST_CAPTURE.get(actor) == digest:
         return {}
     LAST_CAPTURE[actor] = digest
@@ -376,6 +403,8 @@ def handle_exec(msg: dict) -> dict:
             "--wdns=/workspace", "--",
             "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
             "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            *([f"GIT_AUTHOR_NAME={actor}", f"GIT_COMMITTER_NAME={actor}",
+               f"GIT_AUTHOR_EMAIL={actor}@swarm.invalid", f"GIT_COMMITTER_EMAIL={actor}@swarm.invalid"] if REMOTE else []),
             "TERM=xterm", "LANG=C.UTF-8", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "MKL_NUM_THREADS=1", "NUMEXPR_NUM_THREADS=1", "PYTHONDONTWRITEBYTECODE=1", "MPLBACKEND=Agg",
             "bash", "-l", f"/proc/self/fd/{sfd}",
@@ -525,8 +554,10 @@ def main() -> None:
                 res = handle_bootstrap(m)
             elif op == "exec":
                 res = handle_exec(m)
-                if res["ok"]:
+                if res["ok"] and m.get("candidate_path"):
                     res.update(capture_candidate(m))
+            elif op == "snapshot":
+                res = {"ok": True, **capture_candidate(m)}
             elif op == "kill_actor" and m["actor"] in NS_PIDS:
                 res = {"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})}
             elif op == "capture_final":
@@ -696,7 +727,7 @@ class SwarmOrgSandbox:
 
     def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
-        arm = self.cfg.get("interaction_arm")
+        arm = "interactive" if self.inputs.get("repository") else self.cfg.get("interaction_arm")
         if arm not in (None, "interactive", "independent") or (
             (arm == "independent") != (self.inputs.get("comms_mode") == "independent")
         ):
@@ -750,13 +781,17 @@ class SwarmOrgSandbox:
             "interaction_arm": arm,
             "actors": actors, "shared_files": shared,
             "project": self.inputs["project_artifacts"],
+            "repository": self.inputs.get("repository"),
             "workspace_tmpfs_mb": int(sb.get("workspace_tmpfs_mb", 128)),
             "tmp_tmpfs_mb": int(sb.get("tmp_tmpfs_mb", 128)),
         }, timeout=90.0)
         if not boot.get("ok"):
             raise RuntimeError(f"execd bootstrap failed: {boot}")
         self.startup_seconds = round(time.monotonic() - t0, 3)
-        return {"container": self.name, "image_id": self.image_id, "population": self.population, "account_memory_mb": mem_mb, "container_memory_mb": container_mem_mb, "startup_seconds": self.startup_seconds}
+        return {"container": self.name, "image_id": self.image_id, "population": self.population,
+                "account_memory_mb": mem_mb, "container_memory_mb": container_mem_mb,
+                **({"public_sha256": boot["public_sha256"]} if self.inputs.get("repository") else {}),
+                "startup_seconds": self.startup_seconds}
 
     @staticmethod
     def _deliver(loop, slot, msg: dict) -> None:
@@ -862,7 +897,7 @@ class SwarmOrgSandbox:
                 self._pending.pop(rid, None)
 
     async def exec_command(self, actor: str, command: str, *, timeout: float = 30.0, turn: int = 0,
-                           candidate_path: str = CANDIDATE_PATH) -> dict[str, Any]:
+                           candidate_path: str | None = CANDIDATE_PATH) -> dict[str, Any]:
         if "\x00" in command:
             return {"ok": True, "exit_code": 2, "stdout": "", "stderr": "NUL byte in command", "output_truncated": False}
         sb = self.cfg["sandbox"]
@@ -872,6 +907,14 @@ class SwarmOrgSandbox:
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
         }, timeout + max(60.0, timeout))
+
+    async def snapshot(self, actor: str, task: str) -> dict:
+        """Use only a registered top-level private path, never an agent path."""
+        path = self.inputs["objective"]["projects"][task]["path"]
+        if not self.inputs.get("repository") or Path(path).parent != Path("/workspace"):
+            raise ValueError("Invalid submission path")
+        return await self._call({"op": "snapshot", "actor": actor, "candidate_path": path,
+                                 "candidate_bytes": MAX_CANDIDATE_BYTES}, 30)
 
     async def kill_actor(self, actor: str) -> dict[str, Any]:
         if self._closed or not self.proc or self.proc.poll() is not None:

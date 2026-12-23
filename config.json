@@ -3,6 +3,14 @@
   "prompt_cache": "auto",
   "default_suite": "focused",
   "repeats": 3,
+  "portfolio": {
+    "workers": 1,
+    "delivery_delay_seconds": 15,
+    "max_pending_per_member": 2,
+    "release_seconds": {},
+    "freeze_on_acceptance": false,
+    "targets": {}
+  },
   "interaction": { "population": 8 },
   "turn_ablation": {
     "arms": [50, 60],

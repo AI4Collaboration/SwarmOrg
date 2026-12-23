@@ -185,14 +185,22 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     svec = [sends.get(a, 0) for a in actors]
     tot = sum(svec)
     proj = final.get("project", {})
-    nfiles = sorted(f for f in proj if f not in seeds)
+    joint = reg["task"] == "portfolio"
+    nfiles = sorted(f for f in proj if f not in seeds and not (joint and f.startswith("shared.git/")))
     ushas = len({proj[f].get("sha256") for f in nfiles if isinstance(proj[f], dict) and proj[f].get("sha256")})
     owners = Counter(proj[f].get("owner") for f in nfiles)
     uvals = list(summ.get("usage", {}).values())
     usage = aggregate_usage(uvals)
     tresp = usage.get("responses", 0)
+    if include_scores and joint:
+        if (not progress or reg["objective"] != progress.get("objective")
+                or summ.get("portfolio") != progress.get("portfolio")):
+            raise ValueError("Portfolio evidence does not match registration or summary")
+        if evaluator is not None and (evaluator.image_id != reg["sandbox"]["image_id"]
+                                      or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
+            raise ValueError("Different evaluator image or public assets for portfolio")
     if include_scores and (not progress or progress["task"] != reg["task"]
-                           or reg.get("objective") != OBJECTIVES[reg["task"]].metadata()
+                           or (not joint and reg.get("objective") != OBJECTIVES[reg["task"]].metadata())
                            or progress["responses"] != tresp
                            or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
         raise ValueError(f"Missing or inconsistent progress evidence: {path}")
@@ -201,6 +209,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         "pilot_stage": reg.get("pilot_stage"),
+        **({"portfolio": summ["portfolio"]} if joint else {}),
         **identity,
         **({"turn_budget": budget} if budget else {}),
         **({"timeline": timeline} if timeline else {}),
@@ -289,7 +298,7 @@ def main() -> None:
         values = ""
         if args.score:
             p = r["progress"]
-            best_val = p["best"]["value"] if p["best"] else None
+            best_val = p["best"]["value"] if p["best"] else p.get("team_score")
             value = best_val if best_val is not None else "—"
             summary = p["incremental"]
             gains = summary["selection_improvements"]

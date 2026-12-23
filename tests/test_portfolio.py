@@ -1,0 +1,536 @@
+"""Persistent projects, public evaluation, offline replay and real sandbox regressions."""
+import asyncio
+from collections import Counter
+from contextlib import redirect_stdout, redirect_stderr
+from fractions import Fraction
+import gzip
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from swarmorg import portfolio, run
+from swarmorg.analyze import analyze_cohort
+from swarmorg.benchmarks import BenchmarkEvaluator
+from swarmorg.comms import MessageBus
+from swarmorg.evaluation_queue import EvaluationQueue, evaluate_public
+from swarmorg.progress import ProgressLog, score_progress, at_tokens
+from swarmorg.sandbox import SwarmOrgSandbox
+from swarmorg.tasks import PROJECT, TASKS
+
+CAP = "open-cap-set"
+GIRTH = "open-extremal-girth5"
+MIN = "open-erdos-autocorrelation"
+CODE = "adrs-cant-be-late"
+ALE = "ale-ahc002"
+A, B = "Research01", "Research02"
+CAP1 = '{"vectors":["00000000"]}'
+CAP2 = '{"vectors":["00000000","00000001"]}'
+EDGE = '{"edges":[[0,1]]}'
+
+
+def config(*tasks):
+    cfg = run.load_config()
+    cfg["portfolio_tasks"] = list(tasks or (CAP, GIRTH))
+    cfg["portfolio"]["delivery_delay_seconds"] = 0
+    return cfg
+
+
+def inputs(cfg):
+    return portfolio.build_inputs(run._portfolio(cfg), 2, turns=50, timeout=30, seconds=7200)
+
+
+class PortfolioDockerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cross_uid_git_history_private_snapshots_and_isolated_public_worker(self):
+        cfg = config(CAP, GIRTH, CODE)
+        material = inputs(cfg)
+        sb = SwarmOrgSandbox(material, cfg)
+        self.addAsyncCleanup(asyncio.to_thread, sb.close)
+        info = await asyncio.to_thread(sb.start)
+        opens, closes = [], []
+        sb.on_project_open, sb.on_project_close_write = opens.append, closes.append
+
+        async def shell(actor, cmd):
+            reply = await sb.exec_command(actor, "set -e\n" + cmd, turn=1, candidate_path=None)
+            self.assertEqual(reply["exit_code"], 0, reply)
+            self.assertNotIn("candidate", reply)
+            return reply["stdout"].strip()
+
+        clone = f"git clone --no-local {portfolio.REPOSITORY} work; cd work"
+        first = await shell(A, clone + "; echo initial > file; git add file; git commit -qm first; "
+                                  "git push origin main; git rev-parse HEAD")
+        second = await shell(B, clone + "; grep -qx initial file; echo update >> file; git commit -qam second; "
+                                   "git push origin main; git rev-parse HEAD")
+        self.assertNotEqual(first, second)
+        self.assertEqual(await shell(A, "cd work; git pull --ff-only -q; git log --format=%an; cat file"),
+                         f"{B}\n{A}\ninitial\nupdate")
+        self.assertTrue(any(e["actor"] == B and e.get("git_oid") == first for e in opens), opens[-4:])
+        self.assertTrue(any(e.get("git_oid") == second for e in closes))
+        path = material["objective"]["projects"][CAP]["path"]
+        await shell(A, f"echo '{CAP1}' > {path}; echo shared > {PROJECT}/common")
+        self.assertEqual(await shell(B, f"test ! -e {path}; cat {PROJECT}/common"), "shared")
+        for _ in range(2):
+            self.assertEqual((await sb.snapshot(A, CAP))["candidate"].strip(), CAP1)
+        self.assertNotIn("candidate", await sb.snapshot(B, CAP))
+        self.assertNotIn("candidate", await sb.snapshot(A, GIRTH))
+        await shell(A, f"ln -sf task.md {path}")
+        self.assertIn("candidate_error", await sb.snapshot(A, CAP))
+        with self.assertRaises(KeyError):
+            await sb.snapshot(A, "../task.md")
+        code = 'class SpotPolicy:\n def reset(self): pass\n def step(self,*args): return "ON_DEMAND"'
+        path = material["objective"]["projects"][CODE]["path"]
+        await shell(A, f"cat > {path} <<'PY'\n{code}\nPY")
+        stream = io.BytesIO()
+        journal = ProgressLog(stream, "portfolio", time.monotonic(), objective=material["objective"])
+        service = EvaluationQueue({**cfg, "objective": material["objective"], "sandbox": info},
+                                  sb, journal, MessageBus([A, B]))
+        journal.response(A, 1, 100)
+        async with asyncio.TaskGroup() as service.group:
+            ticket = await service.submit(A, 1, CODE)
+            self.assertEqual(ticket["state"], "queued")
+            await shell(A, f"echo 'broken revision' > {path}")
+        self.assertTrue(service.jobs["j1"]["valid"])
+        self.assertNotIn("held_out", str(service.jobs))
+        self.assertEqual(score_progress(io.BytesIO(stream.getvalue()))["counts"]["pending_eval"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            def replay():
+                private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"
+                with BenchmarkEvaluator(private, cache_path=Path(tmp) / "fresh.json") as evaluator:
+                    return score_progress(io.BytesIO(stream.getvalue()), evaluator=evaluator)
+
+            scored = await asyncio.to_thread(replay)
+            self.assertTrue(scored["best"]["held_out"]["valid"])
+            self.assertGreater(scored["team_score"], 0)
+            self.assertEqual(scored["best"]["candidate_sha256"], ticket["candidate_sha256"])
+            await asyncio.to_thread(sb.export_final, Path(tmp))
+            with tarfile.open(Path(tmp) / "project.tar.gz") as archive:
+                logs = next(m for m in archive if m.name.endswith("shared.git/logs/refs/heads/main"))
+                self.assertIn(f"{first} {second}", archive.extractfile(logs).read().decode())
+
+
+class PortfolioTests(unittest.TestCase):
+    def test_cli_opt_in_dry_run_freezes_one_portfolio_and_never_creates_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "preview"
+            cmd = ["swarmorg-run", "--portfolio", "--tasks", CAP, GIRTH, "--models", "haiku",
+                   "--populations", "16", "--repeats", "1", "--out", str(out)]
+            with patch("sys.argv", cmd), redirect_stdout(io.StringIO()) as buffer:
+                self.assertEqual(run.main(), 0)
+            report = json.loads(buffer.getvalue())
+            self.assertEqual(report["total_cohorts"], 1)
+            self.assertEqual(report["max_agent_turns"], 16 * 50)
+            self.assertEqual(set(report["objectives"]["portfolio"]["projects"]), {CAP, GIRTH})
+            self.assertTrue(report["requires_allow_paid"])
+            self.assertFalse(out.exists())
+            for extra in (["--pilot", "check"], ["--execute"]):
+                with patch("sys.argv", cmd + extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    run.main()
+            self.assertFalse(out.exists())
+
+    def test_entire_catalog_flat_access_unique_filenames_and_no_assigned_work(self):
+        cfg = config(*TASKS)
+        material = inputs(cfg)
+        self.assertEqual(material["startup"][A], material["startup"][B])
+        self.assertEqual(material["prompts"][A][0].replace(A, B), material["prompts"][B][0])
+        prompt = material["prompts"][A][0]
+        self.assertIn("Work together", prompt)
+        self.assertIn("one score", prompt)
+        self.assertIn("50 turns", prompt)
+        self.assertNotRegex(prompt.lower(), r"speciali[sz]|roles?|leaders?|teams? of|divide|workflow|assign")
+        specs = material["objective"]["projects"]
+        self.assertEqual(set(specs), set(TASKS))
+        self.assertEqual(len({v["path"] for v in specs.values()}), len(TASKS))
+        for task, spec in specs.items():
+            desc = material["startup"][A][f"/workspace/{task}.md"]
+            self.assertEqual(Path(spec["path"]).parent, Path("/workspace"))
+            self.assertIn(spec["path"], desc)
+            self.assertNotIn(spec["objective"]["candidate_path"], desc)
+            self.assertNotIn("bash command returns", desc)
+        self.assertEqual(set(run.cohort_tools(cfg)[-3]["function"]["parameters"]["properties"]["task"]["enum"]),
+                         set(TASKS))
+
+    def test_one_cell_per_population_model_and_repeat_default_unchanged(self):
+        plain = run.load_config()
+        cfg = config(CAP, GIRTH)
+        models = run.select_models(cfg)[:1]
+        rows = run.build_suite_plan(cfg=cfg, models=models, repeats=1)
+        self.assertEqual([(r["population"], r["task"]) for r in rows], [(16, "portfolio"), (64, "portfolio")])
+        with self.assertRaises(ValueError):
+            run.build_suite_plan(cfg=cfg, models=models, populations=[128])
+        normal = run.build_suite_plan(cfg=plain, models=models, repeats=1, populations=[16], tasks=[CAP, GIRTH])
+        self.assertEqual([r["task"] for r in normal], [CAP, GIRTH])
+        self.assertEqual([f["function"]["name"] for f in run.cohort_tools(plain)],
+                         ["bash", "send_message", "read_messages", "list_channels"])
+        ident = run._matrix_digest(cfg)
+        self.assertNotEqual(ident, run._matrix_digest(plain))
+        cfg["portfolio"]["delivery_delay_seconds"] = 9
+        self.assertNotEqual(ident, run._matrix_digest(cfg))
+        self.assertNotEqual(ident, run._matrix_digest(config(GIRTH, CAP)))
+        cfg["pilot_stage"] = "check"
+        with self.assertRaises(ValueError):
+            run._matrix_digest(cfg)
+
+    def test_invalid_setup_and_memory_reservation(self):
+        for tasks in ([CAP], [CAP, CAP], [CAP, "other"]):
+            with self.assertRaises(ValueError):
+                run._portfolio(config(*tasks))
+        for opt in ({"delivery_delay_seconds": -1}, {"workers": True}, {"max_pending_per_member": 0},
+                    {"targets": {CAP: 0}}, {"targets": {GIRTH: "nan"}}, {"targets": {MIN: 1}},
+                    {"release_seconds": {CAP: 2, GIRTH: 3}}, {"release_seconds": {CAP: 7200}}):
+            cfg = config()
+            cfg["portfolio"].update(opt)
+            with self.assertRaises(ValueError):
+                run._portfolio(cfg)
+        with patch.object(run, "sandbox_budget_mb", return_value=32000):
+            compute = lambda cfg: run._memory_plan(cfg, [16])["per_cohort_mb"][16]
+            self.assertEqual(compute(config(CODE, CAP)) - compute(config()), portfolio.WORKER_MB)
+
+    def test_single_normalized_score_both_directions_exact_ties_and_no_plateau(self):
+        cfg = config(CAP, MIN)
+        cfg["portfolio"]["targets"] = {CAP: 1, MIN: "2/3"}
+        projects = run._portfolio(cfg)["projects"]
+        score = lambda x: portfolio.team_score(projects, x)
+        self.assertEqual(score({}), 0)
+        self.assertEqual(score({CAP: Fraction(1)}), 25)
+        self.assertEqual(score({CAP: Fraction(1), MIN: Fraction(2, 3)}), 50)
+        self.assertGreater(score({CAP: Fraction(2), MIN: Fraction(1, 2)}), 50)
+        board = portfolio.Board(projects)
+        self.assertTrue(board.deliver(MIN, "a", Fraction(2, 3), 0))
+        self.assertFalse(board.deliver(MIN, "b", Fraction(2, 3), 2))
+        self.assertFalse(board.deliver(MIN, "c", Fraction(1), 3))
+        self.assertTrue(board.deliver(MIN, "d", Fraction(2, 3) - Fraction(1, 10**50), 4))
+        self.assertIsNone(board.completed_ms)
+        self.assertTrue(board.deliver(CAP, "e", Fraction(1), 5))
+        self.assertTrue(board.deliver(CAP, "f", Fraction(2), 6))
+        self.assertEqual(board.completed_ms, 5)
+        self.assertEqual(board.accepted, {MIN: 0, CAP: 5})
+        self.assertEqual(board.leaders, {MIN: "d", CAP: "f"})
+
+    def test_totals_are_scaled_to_same_number_of_cases(self):
+        spec = run._portfolio(config(ALE, CAP))["projects"][ALE]
+        def value(n):
+            return portfolio.measure(spec, {"valid": True, "score": 99, "details": {
+                "quality_metric": "total_score", "n_cases": n, "total_score": 22 * n}})
+        self.assertEqual(value(100), value(20))
+        self.assertEqual(value(20), 440)
+        with self.assertRaises(ValueError):
+            value(0)
+
+
+class QueueTests(unittest.IsolatedAsyncioTestCase):
+    def setup_service(self, cfg):
+        self.stream = io.BytesIO()
+        obj = run._portfolio(cfg)
+        self.log = ProgressLog(self.stream, "portfolio", time.monotonic(), objective=obj)
+        self.bus = MessageBus([A, B])
+        self.sandbox = Mock(snapshot=AsyncMock())
+        self.q = EvaluationQueue({**cfg, "objective": obj}, self.sandbox, self.log, self.bus)
+        self.log.response(A, 1, 10)
+        self.log.response(B, 1, 10)
+
+    async def submit(self, actor, task, text):
+        self.sandbox.snapshot.return_value = {"ok": True, "candidate": text}
+        return await self.q.submit(actor, 1, task)
+
+    def replay(self, evaluator=None):
+        return score_progress(io.BytesIO(self.stream.getvalue()), evaluator=evaluator)
+
+    async def test_shared_queue_nonblocking_snapshot_reuse_backpressure_and_order(self):
+        cfg = config()
+        cfg["portfolio"].update(max_pending_per_member=1, delivery_delay_seconds=0.01)
+        self.setup_service(cfg)
+        started, release = asyncio.Event(), asyncio.Event()
+        observed = []
+
+        async def evaluate(task, text, sb):
+            observed.append((task, text))
+            started.set()
+            await release.wait()
+            return await evaluate_public(task, text, sb)
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
+            async with asyncio.TaskGroup() as self.q.group:
+                first = await self.submit(A, CAP, CAP1)
+                self.assertEqual(first["state"], "queued")
+                await asyncio.wait_for(started.wait(), 1)
+                self.assertTrue((await self.submit(B, CAP, CAP1))["reused"])
+                self.assertFalse((await self.submit(A, CAP, CAP2))["ok"])
+                second = await self.submit(B, GIRTH, EDGE)
+                self.assertEqual(second["state"], "queued")
+                self.assertEqual(observed, [(CAP, CAP1)])
+                self.assertFalse(self.q.board.best)
+                release.set()
+                await self.q.dispatch(A, 1, "wait", {"job_id": "j1", "seconds": 1})
+                self.assertEqual(self.q.board.best[CAP], 1)
+        self.assertFalse(self.q.busy)
+        self.assertEqual(observed, [(CAP, CAP1), (GIRTH, EDGE)])
+        result = self.replay()
+        self.assertEqual(result["portfolio"], self.q.summary())
+        self.assertEqual(result["responses"], 2)
+        for item in result["candidates"]:
+            self.assertLessEqual(item["queued_ms"], item["started_ms"])
+            self.assertLessEqual(item["started_ms"], item["computed_ms"])
+            self.assertGreaterEqual(item["elapsed_ms"] - item["computed_ms"], 9)
+
+    async def test_wait_without_inference_message_timeout_result_and_bad_inputs(self):
+        self.setup_service(config())
+        for args in ({"seconds": -1}, {"seconds": True}, {"seconds": float("nan")},
+                     {"seconds": 1, "job_id": "fake"}):
+            self.assertFalse((await self.q.dispatch(A, 1, "wait", args))["ok"])
+        self.assertFalse((await self.q.submit(A, 1, "../x"))["ok"])
+        self.sandbox.snapshot.assert_not_called()
+        waiter = asyncio.create_task(self.q.dispatch(A, 1, "wait", {"seconds": 1}))
+        await asyncio.sleep(0)
+        self.assertTrue(self.q.busy)
+        self.bus.send_message(B, A, "Hello")
+        self.q.notify_messages()
+        self.assertEqual((await waiter)["wake_reason"], "message")
+        self.assertFalse(self.q.busy)
+        self.bus.read_messages(A)
+        self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 0.002}))["wake_reason"], "timeout")
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(B, CAP, CAP1)
+            self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 2}))["wake_reason"], "result")
+
+    async def test_later_brief_opens_for_everyone_in_same_cohort_and_wakes_standby(self):
+        cfg = config()
+        cfg["portfolio"]["release_seconds"] = {GIRTH: 1}
+        self.assertNotIn(f"/workspace/{GIRTH}.md", inputs(cfg)["startup"][A])
+        self.setup_service(cfg)
+        self.assertFalse((await self.q.dispatch(B, 1, "project_status", {"task": GIRTH}))["ok"])
+        self.assertFalse((await self.submit(A, GIRTH, EDGE))["ok"])
+        self.sandbox.snapshot.assert_not_called()
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(B, CAP, CAP1)
+        self.q.notice(A, 1)
+        self.q.started = self.log.start = time.monotonic() - .98
+        self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 1}))["wake_reason"], "project_opened")
+        for actor in (A, B):
+            brief = await self.q.dispatch(actor, 1, "project_status", {"task": GIRTH})
+            self.assertIn(f"/workspace/{GIRTH}.json", brief["brief"])
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, GIRTH, EDGE)
+        self.assertEqual(self.replay()["best"]["incumbents"], {CAP: "j1", GIRTH: "j2"})
+
+    async def test_hidden_outcomes_cannot_select_public_winners_or_reach_agents(self):
+        cfg = config(CODE, CAP)
+        cfg["portfolio"]["targets"] = {CAP: 1, CODE: 1}
+        self.setup_service(cfg)
+        async def evaluate(task, text, sb):
+            if task == CODE:
+                return {"valid": True, "score": int(text)}
+            return await evaluate_public(task, text, sb)
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
+            for text in ["2", "1", "3"]:
+                async with asyncio.TaskGroup() as self.q.group:
+                    await self.submit(A, CODE, text)
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(B, CAP, CAP1)
+        self.assertEqual(self.q.board.leaders[CODE], "j3")
+        pending = self.replay()
+        self.assertIsNone(pending["best"]["value"])
+        self.assertEqual(at_tokens(pending, 20)["status"], "pending_eval")
+        private = Mock(manifest_sha256="test", image_id="fake", edition="sealed")
+        private.evaluate.side_effect = [{"valid": True, "score": 40}, {"valid": False, "score": None}]
+        scored = self.replay(private)
+        self.assertEqual([c.args for c in private.evaluate.call_args_list], [(CODE, "private", "2"), (CODE, "private", "3")])
+        self.assertEqual(scored["best"]["incumbents"][CODE], "j3")
+        self.assertEqual(scored["best"]["value"], 25)
+        self.assertNotIn("held_out", str(self.q.jobs))
+        self.assertTrue(scored["portfolio"]["all_accepted"])
+        self.assertEqual(at_tokens(scored, 20)["best"]["value"], 25)
+
+    async def test_invalid_candidate_and_corrupt_lifecycle_do_not_score(self):
+        self.setup_service(config())
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, "{}")
+            await self.submit(B, GIRTH, EDGE)
+        self.assertEqual(self.replay()["counts"], {"invalid": 1, "evaluated": 1})
+        lines = [json.loads(x) for x in self.stream.getvalue().splitlines()]
+        for phase, change in [("queued", {"text": "invalid"}), ("started", {"phase": "delivered"}),
+                              ("delivered", {"verdict": {"valid": True, "score": 1000}})]:
+            altered = [dict(r, **change) if r.get("phase") == phase else r for r in lines]
+            with self.assertRaises(ValueError):
+                score_progress(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in altered)))
+
+
+class CohortTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise real dispatch, recording, exits, archive and replay with scripted tool fixtures."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg = config(CAP, GIRTH)
+        self.cfg["portfolio"].update(targets={CAP: 1, GIRTH: 1}, delivery_delay_seconds=0.01)
+        self.model = run.select_models(self.cfg)[0]
+        self.sb = self.enterContext(patch("swarmorg.run.SwarmOrgSandbox")).return_value
+        self.sb.start.return_value = {}
+        self.sb.kill_actor = AsyncMock()
+        self.sb.snapshot = AsyncMock()
+        self.sb.exec_command = AsyncMock(return_value={"ok": True, "exit_code": 0})
+
+        def export(path):
+            state = {"project": {"shared.git/HEAD": {"owner": "root"}, "notes.md": {"owner": A}}}
+            (path / "final_state.json.gz").write_bytes(gzip.compress(json.dumps(state).encode()))
+            (path / "project.tar.gz").write_bytes(gzip.compress(bytes(1024)))
+            return {"project_open_count": 0}
+
+        self.sb.export_final.side_effect = export
+        self.n = Counter()
+        self.replies = {A: [], B: []}
+
+    async def fixture(self, steps):
+        async def respond(req):
+            actor = req["messages"][0]["content"].split("You are ")[1].split(",")[0]
+            self.n[actor] += 1
+            if req["messages"][-1]["role"] == "tool":
+                self.replies[actor].append(json.loads(req["messages"][-1]["content"]))
+            actions = await steps(actor, self.n[actor])
+            msg = {"role": "assistant", "content": "Finished."}
+            if actions:
+                msg["tool_calls"] = [{"id": f"t{self.n[actor]}-{i}",
+                                      "function": {"name": tool, "arguments": json.dumps(args)}}
+                                     for i, (tool, args) in enumerate(actions)]
+            return {"model": self.model["model_id"], "choices": [{"message": msg,
+                    "finish_reason": "tool_calls" if actions else "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+        return await run.run_cohort(task_id="portfolio", cfg=self.cfg, population=2, model_cfg=self.model,
+                                    api_key="unused", out_dir=self.root / "fixture", client=Mock(chat_completion=respond))
+
+    async def test_partial_then_full_acceptance_continues_until_voluntary_exit_and_replays(self):
+        self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE, CAP2)]
+        async def steps(actor, n):
+            if actor == B:
+                return []
+            return {
+                1: [("bash", {"command": "write"}), ("submit_evaluation", {"task": CAP}),
+                    ("wait", {"job_id": "j1", "seconds": 2})],
+                2: [("submit_evaluation", {"task": GIRTH}), ("wait", {"job_id": "j2", "seconds": 2})],
+                3: [("submit_evaluation", {"task": CAP}), ("wait", {"job_id": "j3", "seconds": 2})],
+                4: [("wait", {"seconds": .01})],
+            }.get(n, [])
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(self.n, {A: 5, B: 1})
+        self.assertEqual(result["finished"], {A: "final_answer", B: "final_answer"})
+        self.assertEqual(result["portfolio"]["post_completion_responses"], {A: 3})
+        self.assertEqual(result["portfolio"]["post_notice_responses"], {A: 3})
+        self.assertEqual(result["portfolio"]["completion_notice_turn"], {A: 2})
+        first, second, third, fourth = self.replies[A]
+        self.assertTrue(first["portfolio"]["projects"][CAP]["accepted"])
+        self.assertFalse(first["portfolio"]["all_accepted"])
+        self.assertTrue(second["portfolio"]["all_accepted"])
+        self.assertEqual(third["portfolio"]["projects"][CAP]["best"], 2)
+        self.assertEqual(fourth["wake_reason"], "timeout")
+        self.assertIsNone(self.sb.exec_command.call_args.kwargs["candidate_path"])
+        path = self.root / "fixture"
+        run.archive_cohort(path, self.root / "sealed", require_complete=True, remove_source=False)
+        for target in (path, self.root / "sealed" / "fixture.tar.gz"):
+            row = analyze_cohort(target, include_scores=True, audit_turns=True)
+            self.assertEqual(row["portfolio"], result["portfolio"])
+            self.assertEqual(row["proj_new"], 1)
+            self.assertGreater(row["progress"]["best"]["value"], 50)
+            self.assertEqual(row["progress"]["best_so_far"][1]["value"], 50)
+            self.assertEqual(row["progress"]["incremental"]["selection_improvements"], 2)
+            self.assertEqual(sum(a["unused_turns"] for a in row["turn_budget"]["agents"].values()), 94)
+        summary = path / "summary.json"
+        altered = json.loads(summary.read_bytes())
+        altered["portfolio"]["all_accepted_ms"] = 0
+        summary.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError, "Portfolio evidence"):
+            analyze_cohort(path, include_scores=True)
+
+    async def test_final_does_not_abandon_pending_work_or_make_more_requests(self):
+        self.cfg["cohort_idle_seconds"] = .02
+        self.cfg["portfolio"]["delivery_delay_seconds"] = .09
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, n):
+            return [("submit_evaluation", {"task": CAP})] if actor == A and n == 1 else []
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(self.n, {A: 2, B: 1})
+        self.assertTrue(result["portfolio"]["projects"][CAP]["accepted"])
+        self.assertEqual(result["portfolio"]["jobs"], {"delivered": 1})
+        self.assertFalse(result["portfolio"]["all_accepted"])
+
+    async def test_final_delivery_locks_score_but_not_tools_or_new_diagnostic_jobs(self):
+        self.cfg["portfolio"]["freeze_on_acceptance"] = True
+        self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE, CAP2)]
+        async def steps(actor, n):
+            if actor == B or n > 3:
+                return []
+            return [("submit_evaluation", {"task": (CAP, GIRTH, CAP)[n-1]}),
+                    ("wait", {"job_id": f"j{n}", "seconds": 2})]
+
+        result = await self.fixture(steps)
+        self.assertEqual(result["portfolio"]["jobs"], {"delivered": 3})
+        self.assertTrue(self.replies[A][1]["portfolio"]["delivery_final"])
+        self.assertEqual(self.replies[A][2]["job"]["quality"], 2)
+        self.assertEqual(result["portfolio"]["projects"][CAP]["job_id"], "j1")
+        self.assertEqual(result["portfolio"]["post_notice_responses"], {A: 2})
+        recorded = analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
+        self.assertEqual(recorded["progress"]["team_score"], 50)
+        self.assertTrue(recorded["progress"]["candidates"][-1]["after_final_delivery"])
+
+    async def test_concurrent_response_is_distinct_from_informed_followup(self):
+        self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE)]
+        finished = asyncio.Event()
+        async def steps(actor, n):
+            if actor == B:
+                await finished.wait()
+                return []
+            if n == 1:
+                return [("submit_evaluation", {"task": CAP}), ("submit_evaluation", {"task": GIRTH}),
+                        ("wait", {"job_id": "j1", "seconds": 2}), ("wait", {"job_id": "j2", "seconds": 2})]
+            finished.set()
+            return []
+
+        result = await self.fixture(steps)
+        self.assertEqual(result["portfolio"]["post_completion_responses"], {A: 1, B: 1})
+        self.assertEqual(result["portfolio"]["post_notice_responses"], {A: 1})
+        analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
+
+    async def test_deadline_cancels_undelivered_results_and_preserves_evidence(self):
+        self.cfg.update(cohort_seconds=.12, cohort_idle_seconds=.02)
+        self.cfg["portfolio"]["delivery_delay_seconds"] = 10
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, n):
+            return [("submit_evaluation", {"task": CAP})] if actor == A and n == 1 else []
+
+        result = await self.fixture(steps)
+        self.assertEqual(result["reason"], "time_limit")
+        self.assertEqual(result["portfolio"]["jobs"], {"cancelled": 1})
+        row = analyze_cohort(self.root / "fixture", include_scores=True)
+        self.assertFalse(row["progress"]["best_so_far"])
+        self.assertEqual(row["progress"]["counts"]["cancelled"], 1)
+
+    async def test_standby_and_peer_wakeup_do_not_burn_turns_or_trigger_idle(self):
+        self.cfg["cohort_idle_seconds"] = .03
+        ready = asyncio.Event()
+
+        async def steps(actor, n):
+            if n == 1:
+                if actor == A:
+                    ready.set()
+                    return [("wait", {"seconds": 1})]
+                await ready.wait()
+                await asyncio.sleep(.09)
+                return [("send_message", {"to": A, "body": "New results"})]
+            if actor == A and n == 2:
+                return [("read_messages", {})]
+            return []
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(self.n, {A: 3, B: 2})
+        self.assertEqual(self.replies[A][0]["wake_reason"], "message")
+        self.assertEqual(self.replies[A][1]["messages"][0]["body"], "New results")
+        analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)

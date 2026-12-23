@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc g++ make time procps util-linux coreutils ca-certificates bc \
+        git gcc g++ make time procps util-linux coreutils ca-certificates bc \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \

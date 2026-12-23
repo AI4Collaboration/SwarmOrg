@@ -15,7 +15,8 @@ import tarfile
 import time
 from typing import Any
 
-from swarmorg import evidence, prompt_cache, settings
+from swarmorg import evidence, portfolio, prompt_cache, settings
+from swarmorg.evaluation_queue import queue_tools
 from swarmorg.analyze import analyze_cohort
 from swarmorg.client import ChatClient, FatalProviderError, RequestWindow, RunBudget
 from swarmorg.cohort import finish_io, run_agents
@@ -54,6 +55,18 @@ def _interaction_arm(cfg):
     return arm
 
 
+def _portfolio(cfg):
+    if "portfolio_tasks" not in cfg:
+        return None
+    if (cfg.get("pilot_stage") or cfg.get("ablation_mode") or cfg.get("interaction_arm")
+            or cfg["comms"]["mode"] != "native"):
+        raise ValueError("A portfolio requires a separate native study")
+    joint = portfolio.manifest(cfg["portfolio_tasks"], cfg["portfolio"])
+    if any(p["release_seconds"] >= cfg["cohort_seconds"] for p in joint["projects"].values()):
+        raise ValueError("All projects must open before the deadline")
+    return joint
+
+
 def _matrix_digest(cfg):
     """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     study_settings = {k: cfg[k] for k in (
@@ -73,6 +86,12 @@ def _matrix_digest(cfg):
     inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
     )]
+    if objective := _portfolio(cfg):
+        study_settings["portfolio"] = objective
+        study_settings["queue_tools"] = queue_tools(objective)
+        inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
+            "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
+        ))
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL, comms_tools()]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
@@ -121,6 +140,9 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
         raise ValueError("Every pilot task must be available at both swarm sizes")
     if tasks and set(tasks).difference(TASKS):
         raise ValueError("Unknown task in selection")
+    joint = _portfolio(cfg)
+    if joint and tasks is not None and list(joint["projects"]) != tasks:
+        raise ValueError("Task selection differs from the registered portfolio")
     mode = cfg["comms"]["mode"]
     matrix_digest = _matrix_digest(cfg)
     rows = []
@@ -131,8 +153,14 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
             if n > cap:
                 raise ValueError(f"N={n} outside the configured agent budget (1..{cap})")
             problems = focused["stress_tasks"] if n == focused["stress_population"] else TASKS
+            if joint:
+                if set(joint["projects"]).difference(problems):
+                    if populations is None:
+                        continue
+                    raise ValueError("The full portfolio must be available at each selected population")
+                problems = [portfolio.KEY]
             for task in problems:
-                if tasks is not None and task not in tasks:
+                if not joint and tasks is not None and task not in tasks:
                     continue
                 for model in models:
                     rows.append({
@@ -182,7 +210,8 @@ def cohort_tools(cfg):
     _interaction_arm(cfg)
     bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
     messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
-    return [{"type": "function", "function": t} for t in [bash, *messaging]]
+    extra = queue_tools(joint) if (joint := _portfolio(cfg)) else []
+    return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 
 
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
@@ -191,12 +220,17 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0 or cfg["cohort_idle_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     tools = cohort_tools(cfg)
-    inputs = build_cohort_inputs(
-        task_id, population,
-        max_turns=int(cfg["max_turns_per_agent"]),
-        command_timeout=cfg["command_timeout_seconds"],
-        comms_mode=cfg["comms"]["mode"],
-    )
+    joint = _portfolio(cfg)
+    if (task_id == portfolio.KEY) != bool(joint):
+        raise ValueError("Cohort does not match portfolio configuration")
+    if joint:
+        inputs = portfolio.build_inputs(joint, population, turns=cfg["max_turns_per_agent"],
+                                        timeout=cfg["command_timeout_seconds"], seconds=cfg["cohort_seconds"])
+    else:
+        inputs = build_cohort_inputs(
+            task_id, population, max_turns=int(cfg["max_turns_per_agent"]),
+            command_timeout=cfg["command_timeout_seconds"], comms_mode=cfg["comms"]["mode"],
+        )
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
         if client is None:
@@ -265,7 +299,8 @@ def _analyze_archives(root: Path, *, audit_turns: bool = False):
     """Reuse scores only for unchanged archives evaluated by this analyzer."""
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "benchmarks.py", "eval_worker.py",
-                  "identity.py", "telemetry.py", "evidence.py", "turns.py", "timeline.py")
+                  "identity.py", "telemetry.py", "evidence.py", "turns.py", "timeline.py",
+                  "portfolio.py", "increments.py", "baselines.json")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     if audit_turns:
         version += "-turns"
@@ -392,6 +427,9 @@ def _memory_plan(cfg, populations, *, docker=False):
     sizes = sorted(set(populations))
     budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
     per_cohort = {n: compute_container_memory_mb(cfg, n, budget_mb=budget_mb) for n in sizes}
+    if (joint := _portfolio(cfg)) and any(OBJECTIVES[t].verification == "docker_eval" for t in joint["projects"]):
+        extra = portfolio.WORKER_MB * joint["settings"]["workers"]
+        per_cohort = {n: mb + extra for n, mb in per_cohort.items()}
     for n, need in per_cohort.items():
         if docker and need > budget_mb:
             raise ValueError(f"N={n} needs {need} MiB per container, but the sandbox budget is {budget_mb} MiB. "
@@ -670,6 +708,8 @@ def main() -> int:
     ap.add_argument("--model-map", type=Path, help="Map aliases to request deployments; response IDs must identify catalog models")
     ap.add_argument("--suite", dest="default_suite", choices=("focused",), help="Study suite from config.json")
     ap.add_argument("--tasks", nargs="+", metavar="TASK", choices=TASKS, help="Filter by task ID")
+    ap.add_argument("--portfolio", action="store_true",
+                    help="Run the listed --tasks together in one persistent shared environment per cohort")
     ap.add_argument("--populations", nargs="+", type=int, metavar="N", help="Filter the configured sizes")
     ap.add_argument("--repeats", type=int, help="Select the first K repetitions (default: all configured repetitions)")
     ap.add_argument("--max-turns", dest="max_turns_per_agent", type=int, metavar="MAX_TURNS")
@@ -715,6 +755,11 @@ def main() -> int:
     if args.execute and args.formal and not args.populations:
         ap.error("Specify the approved --populations for formal collection; the stress size is optional")
     default_root = PROTOCOL
+    if args.portfolio:
+        if args.pilot or not args.tasks:
+            ap.error("--portfolio requires --tasks and runs separately from --pilot")
+        cfg["portfolio_tasks"] = args.tasks
+        default_root += "-portfolio"
     if args.pilot:
         if any((args.models, args.tasks, args.populations, args.repeats is not None, args.no_analyze)):
             ap.error("--pilot includes all models and fixes the tasks, populations, repeats and analysis")
@@ -774,7 +819,8 @@ def main() -> int:
             "archive_concurrency": cfg["archiving"]["concurrency"],
             "max_retries": cfg["max_retries"], "max_attempts": cfg["max_attempts"],
             "requires_allow_paid": requires_opt_in,
-            "objectives": {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)},
+            "objectives": ({portfolio.KEY: _portfolio(cfg)} if args.portfolio else
+                           {task: OBJECTIVES[task].metadata() for task in dict.fromkeys(r["task"] for r in rows)}),
             "models": [{"alias": m["alias"], "catalog_id": m["catalog_id"], "model_id": m["model_id"],
                         "expected_response_ids": response_ids(m["catalog_id"]),
                         "cache_hints": prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], m["catalog_id"]),

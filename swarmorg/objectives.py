@@ -26,6 +26,10 @@ class Objective:
 
     @property
     def task(self) -> str:
+        return self.instructions()
+
+    def instructions(self, *, submit_path: str | None = None) -> str:
+        """Render the same problem under automatic or explicit collection."""
         text = self.statement.strip()
         if self.size is not None:
             text = text.replace("{size}", str(self.size))
@@ -42,12 +46,15 @@ class Objective:
                 if self.candidate_path.endswith(".cpp") else
                 "Scores are averaged over instances in each split. Every instance must be valid.\n"
             )
-            return f"""{self.title}
+            brief = f"""{self.title}
 
 {text}
 
 Write your complete self-contained solution to {self.candidate_path} (<= {MAX_CANDIDATE_BYTES} bytes).
-{dev_note}{scoring}Changes to {self.candidate_path} are snapshotted when a bash command returns.
+{dev_note}{scoring}"""
+            if submit_path:
+                return brief.replace(self.candidate_path, submit_path)
+            return brief + f"""Changes to {self.candidate_path} are snapshotted when a bash command returns.
 Leave one complete working version there per command; later commands can replace it.
 Final scoring runs offline on unseen held-out test cases. Working notes can go in project storage.
 """
@@ -59,14 +66,17 @@ Final scoring runs offline on unseen held-out test cases. Working notes can go i
             )
         else:
             precision = "Use JSON integers without a decimal point or exponent (or ternary strings where specified).\n"
-        return f"""{self.title}
+        brief = f"""{self.title}
 
 {text}
 
 Record each result as one UTF-8 JSON object in {self.candidate_path}.
 Use a single field "{self.field}" containing the array described above.
 The objective is computed exactly from these data, not a reported score.
-{precision}Each file must fit in {MAX_CANDIDATE_BYTES} bytes. Changes are collected when a
+{precision}Each file must fit in {MAX_CANDIDATE_BYTES} bytes."""
+        if submit_path:
+            return brief.replace(self.candidate_path, submit_path) + "\n"
+        return brief + """ Changes are collected when a
 bash command returns. Leave one complete version there per command; later commands
 can replace it. Only this file is scored. Working notes can go in project storage.
 """

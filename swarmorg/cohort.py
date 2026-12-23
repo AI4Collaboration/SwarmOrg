@@ -12,6 +12,7 @@ from swarmorg.client import (
     ActorRequest, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RetryExhausted,
 )
 from swarmorg.comms import MessageBus
+from swarmorg.evaluation_queue import EvaluationQueue
 from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
@@ -62,7 +63,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     candidate_path = registration.get("objective", {}).get("candidate_path", CANDIDATE_PATH)
     last_activity = time.monotonic()
     idle_triggered = False
-    progress = ProgressLog(journal, inputs["task_id"], t0)
+    joint = inputs["task_id"] == "portfolio"
+    progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint else None)
+    service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
     max_turns = registration["max_turns_per_agent"]
     cmd_to = float(registration["command_timeout_seconds"])
     max_chars = registration["max_tool_output_chars"]
@@ -88,7 +91,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if not isinstance(cmd, str):
                 return {"exit_code": 2, "stderr": "Expected bash `command` string"}
             res = await sandbox.exec_command(actor, cmd, timeout=cmd_to, turn=usage[actor]["responses"],
-                                             candidate_path=candidate_path)
+                                             candidate_path=None if service else candidate_path)
             if not res.get("ok", True):
                 raise RuntimeError(res.get("error", "Sandbox execution failed"))
             # A program can itself exit 124. Count the daemon's actual timeout
@@ -101,7 +104,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 stats["bash_ms_sum"] += res["elapsed_ms"]
                 stats["bash_timed_calls"] += 1
             # The snapshot is private evidence, not part of the tool result or a shared board.
-            progress.observe(actor, usage[actor]["responses"], res)
+            if not service:
+                progress.observe(actor, usage[actor]["responses"], res)
             pay = {"exit_code": res["exit_code"]}
             for flag in ("timed_out", "output_flood"):
                 if res.get(flag):
@@ -118,8 +122,13 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             return pay
         if ccfg["mode"] != "native":
             return {"ok": False, "error": "Only bash is available"}
+        if service and name in ("submit_evaluation", "wait", "project_status"):
+            return await service.dispatch(actor, usage[actor]["responses"], name, args)
         if name == "send_message":
-            return bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
+            receipt = bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
+            if service and receipt.get("ok"):
+                service.notify_messages()
+            return receipt
         if name == "read_messages":
             try:
                 return bus.read_messages(
@@ -146,7 +155,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                   else {"ok": False, "error": "Expected a JSON object"})
         end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"])
         last_activity = time.monotonic()
-        output = json.dumps({**result, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
+        updates = {"portfolio": service.state()} if service else {}
+        output = json.dumps({**result, **updates, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
         return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
     saves = {}
@@ -172,6 +182,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 msg = choice["message"]
                 msgs.append(msg)
                 counts["responses"] += 1
+                if service:
+                    service.response(actor, counts["responses"])
                 finish = choice.get("finish_reason")
                 stamp = timeline.record("response", actor, counts["responses"], finish_reason=finish)
                 last_activity = time.monotonic()
@@ -206,8 +218,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 # Do not retry a partially executed turn: a sibling may already have
                 # written a file or delivered a message. Keep replies in call order.
                 turn_label = f"{counts['responses']}/{max_turns}"
-                if len(calls) == 1:
-                    paired = [await _one(actor, calls[0], turn_label)]
+                if len(calls) == 1 or service:
+                    # The same response may write, submit, then overwrite a file.
+                    # Different members and the evaluation service still run concurrently.
+                    paired = [await _one(actor, call, turn_label) for call in calls]
                 else:
                     async with asyncio.TaskGroup() as group:
                         pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
@@ -215,6 +229,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 for _, reply, stamp in paired:
                     msgs.append(reply)
                     transcript.append({**reply, "_clock": stamp})
+                if service:
+                    service.notice(actor, counts["responses"])
                 if repeat_limit:
                     # A silent optimizer may produce a different candidate on every invocation.
                     signature = ([(c["function"], raw) for c, (raw, _, _) in zip(calls, paired)],
@@ -255,12 +271,17 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
 
     async def _run_all() -> None:
         async with asyncio.TaskGroup() as group:
+            if service:
+                # A job survives its submitter's exit, but not the common deadline.
+                service.group = group
             for actor in inputs["actors"]:
                 group.create_task(_run_actor(actor))
 
     async def _watchdog(target: asyncio.Task) -> None:
-        nonlocal idle_triggered
+        nonlocal idle_triggered, last_activity
         while not target.done():
+            if service:
+                last_activity = time.monotonic() if service.busy else max(last_activity, service.last_activity)
             remaining = idle_limit - (time.monotonic() - last_activity)
             if remaining <= 0:
                 idle_triggered = True
@@ -306,6 +327,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         if not actors_task.done():
             actors_task.cancel()
         await asyncio.gather(watchdog_task, actors_task, return_exceptions=True)
+        if service:
+            service.finish()
         saves["progress"] = asyncio.to_thread(journal.flush)
         saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
         final_meta, *saved = await finish_io(asyncio.gather(
@@ -332,6 +355,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         "exit_details": exits, "timeline_events": timeline.seq,
         "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
+        **({"portfolio": service.summary()} if service else {}),
     })
     write_json(out_dir / "summary.json", summary)
     if reason == "cancelled":

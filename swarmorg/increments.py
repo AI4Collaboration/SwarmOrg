@@ -44,7 +44,8 @@ def record_change(before, after, direction):
     """Only compare adjacent records. A failed private evaluation breaks the series."""
     change = {"outcome": None}
     if "dev_score" in after:
-        change["selection"] = signed_gain(before["dev_score"], after["dev_score"], direction)
+        change["selection"] = signed_gain(before.get("public_exact", before["dev_score"]),
+                                          after.get("public_exact", after["dev_score"]), direction)
         left, right = before.get("dev_details") or {}, after.get("dev_details") or {}
         if metric := right.get("quality_metric"):
             if left.get("quality_metric") != metric:

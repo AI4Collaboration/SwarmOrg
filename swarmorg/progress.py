@@ -24,13 +24,19 @@ def checked_outcome(summary: dict) -> dict:
 
 
 class ProgressLog:
-    """One writer on the cohort event loop. No grading or feedback during collection."""
+    """Single event-loop writer for automatic snapshots or explicit portfolio jobs."""
 
-    def __init__(self, stream: BinaryIO, task: str, start: float):
+    def __init__(self, stream: BinaryIO, task: str, start: float, *, objective=None):
         self.stream = stream
         self.start = start
         self.last = {}
-        self._write({"schema": PROTOCOL, "task": task, "objective": OBJECTIVES[task].metadata()})
+        self._write({"schema": PROTOCOL, "task": task, "objective": objective or OBJECTIVES[task].metadata()})
+
+    def event(self, phase, **fields):
+        row = {"phase": phase, **fields}
+        self._write(row)
+        self.stream.flush()
+        return row["elapsed_ms"]
 
     def _write(self, event: dict):
         event["elapsed_ms"] = int((time.monotonic() - self.start) * 1000)
@@ -64,6 +70,9 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
     """
     header = json.loads(stream.readline())
     task = header.get("task")
+    if task == "portfolio" and header.get("schema") == PROTOCOL:
+        from swarmorg.portfolio import replay
+        return replay(header["objective"], stream, evaluator)
     spec = OBJECTIVES.get(task)
     if not spec or header.get("schema") != PROTOCOL or header.get("objective") != spec.metadata():
         raise ValueError("Progress log does not match the current objective")

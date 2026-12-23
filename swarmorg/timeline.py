@@ -37,7 +37,7 @@ class Timeline:
 
 
 def _file_fields(event: dict) -> dict:
-    fields = ("path", "inode", "pid", "bytes", "mtime_ns", "ctime_ns", "snapshot", "sha256")
+    fields = ("path", "inode", "pid", "bytes", "mtime_ns", "ctime_ns", "snapshot", "sha256", "git_oid")
     return {k: event[k] for k in fields if k in event}
 
 
@@ -45,6 +45,8 @@ def _valid_snapshot(row: dict) -> bool:
     status = row.get("snapshot")
     return (isinstance(row.get("path"), str)
             and all(type(row.get(k)) is int for k in ("inode", "pid", "bytes", "mtime_ns", "ctime_ns"))
+            and ("git_oid" not in row or (status == "hashed" and row["path"].startswith("shared.git/refs/")
+                 and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", str(row["git_oid"]))))
             and row["bytes"] >= 0 and status in ("hashed", "unlinked", "too_large", "unavailable", "changed")
             and (status == "hashed") == ("sha256" in row)
             and ("sha256" not in row or (isinstance(row["sha256"], str)

@@ -31,6 +31,7 @@
     "ale-ahc002": {
       "candidate_sha256": "a3829619b593bffaa837c243918464e7b94f2eaa3201bd3fad78aab315c4f784",
       "metric": "total_score",
+      "reference_cases": 20,
       "source": "Path reconstruction, 3600 iterations",
       "target": "1134562",
       "task_sha256": "b0a3a9c701454a1851e6119e44238058f5080b4b04538780134a19efd3a39039"
@@ -38,6 +39,7 @@
     "ale-ahc004": {
       "candidate_sha256": "30b7e071ff0b69deb9d217ec42134dbd1a840beece7397a81479c7a41cf7fde0",
       "metric": "total_score",
+      "reference_cases": 20,
       "source": "String annealing, 24000 steps",
       "target": "1186782619",
       "task_sha256": "7464b29d976f8c3f604dd0a104a43e33ce9e33d2fdcdbc497a06359d25e75302"
@@ -45,6 +47,7 @@
     "ale-ahc006": {
       "candidate_sha256": "1f40aa519e94490505397d8fdeec77e4e5dc543ece65e0a89bc487851ac73d91",
       "metric": "total_score",
+      "reference_cases": 20,
       "source": "Greedy insertion with 60 reinsertions",
       "target": "377432",
       "task_sha256": "ffef79129158c1b5a4b224896c4b4b3ec4d76ee04af1773eb64ca8cc0f4d66d0"
@@ -52,6 +55,7 @@
     "ale-ahc009": {
       "candidate_sha256": "2796946532cb6f11ef130a902166024769a7e83021c048e4d7a5b95fedb48a03",
       "metric": "total_score",
+      "reference_cases": 20,
       "source": "Absorption-probability optimization, 10 restarts",
       "target": "1427513674",
       "task_sha256": "c188f9b607b3efe80cc39da5ad00ce8ff4d9fca1537be3f9ace7f9b52ac55c28"
