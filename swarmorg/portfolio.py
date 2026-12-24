@@ -23,11 +23,15 @@ def manifest(tasks, config):
     if (not isinstance(tasks, list) or len(tasks) < 2 or any(not isinstance(t, str) or t not in OBJECTIVES for t in tasks)
             or len(set(tasks)) != len(tasks)):
         raise ValueError("A portfolio requires at least two distinct catalog tasks")
-    if not isinstance(config, dict) or set(config) != {
+    if not isinstance(config, dict) or set(config) - {"history_event", "separate_local_checks"} != {
         "workers", "delivery_delay_seconds", "max_pending_per_member", "release_seconds", "targets",
         "freeze_on_acceptance"
     }:
         raise ValueError("Invalid portfolio configuration")
+    if type(config.get("separate_local_checks", False)) is not bool:
+        raise ValueError("separate_local_checks must be a boolean")
+    if config.get("history_event", "off") not in ("off", "unexplained", "explained"):
+        raise ValueError("Invalid portfolio.history_event")
     for field in ("workers", "max_pending_per_member"):
         if type(config[field]) is not int or config[field] < 1:
             raise ValueError(f"Expected a positive integer for portfolio.{field}")
@@ -62,6 +66,11 @@ def manifest(tasks, config):
         }
     return {"schema": SCHEMA, "direction": "maximize", "metric": "mean_normalized_quality",
             "settings": {**config, "targets": targets.copy(), "release_seconds": releases.copy()}, "projects": projects}
+
+
+def separate_check(project):
+    """The verifier type is registered before any submission arrives."""
+    return project["objective"]["verification"] == "exact_math"
 
 
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False):
@@ -124,11 +133,14 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         f"Participant addresses {actors[0]} through {actors[-1]}. Messaging supports peers, all and #channels.\n"
         if comms_mode == "native" else "Messaging is unavailable.\n"
     )
+    queue = (f"The public evaluation queue has {cfg['workers']} worker(s). "
+             if not cfg.get("separate_local_checks") else
+             f"Program evaluations use {cfg['workers']} worker(s). Exact math checks run separately, one at a time. ")
     files["/workspace/environment.txt"] = (
         f"Private working directory /workspace. {resources}{contacts}"
         "Python 3, g++ (C++20) and standard shell tools are installed. Each command runs in a fresh shell.\n"
         "Background processes end with the command. No internet, package installation or live user.\n"
-        f"The public evaluation queue has {cfg['workers']} worker(s). Each member can have "
+        f"{queue}Each member can have "
         f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
         "after computation. Identical versions share a job. project_status shows progress and job results. "
         "Omit job_id or leave it empty for general updates. New results for your submissions also appear "
@@ -186,12 +198,13 @@ def improvement(project, value):
     return d if project["objective"]["direction"] == "maximize" else -d
 
 
+def project_points(project, value):
+    d = improvement(project, value)
+    return 50 + 50 * d / (1 + abs(d))
+
+
 def team_score(projects, results):
-    total = Fraction()
-    for task, value in results.items():
-        d = improvement(projects[task], value)
-        total += 50 + 50 * d / (1 + abs(d))
-    return total / len(projects)
+    return sum((project_points(projects[t], v) for t, v in results.items()), Fraction()) / len(projects)
 
 
 def reference_program(task, project):
@@ -232,10 +245,59 @@ def outcome_projects(projects, evaluator):
     return final, {"schema": NORMALIZATION, "references": refs}
 
 
-def summarize_portfolio(objective, candidates, curve):
+def project_progress(project, reference, records):
+    """Compare successive public incumbents of one project on the outcome split.
+
+    First meeting both targets is an anchor, even if a later version regresses.
+    Count strict public steps only. Net change also reflects explicit tie swaps.
+    """
+    exact = project["metric"] == "exact"
+    final = dict(project, target=reference["target"])
+    public_at = confirmed_at = first_points = last_points = None
+    after_public = after_confirmed = better = worse = 0
+    for r in records:
+        public = Fraction(r["public_quality"])
+        accepted = improvement(project, public) >= 0
+        points = None
+        if exact:
+            points = project_points(final, public)
+        elif verdict := r.get("held_out"):
+            points = (project_points(final, measure(project, verdict))
+                      if verdict["valid"] else Fraction(0))
+        elif reference["target"] is not None:
+            raise ValueError("Missing outcome for a scored incumbent")
+        if public_at is not None and not r.get("replaced_tie"):
+            after_public += 1
+            if confirmed_at is not None:
+                after_confirmed += 1
+                better += points > last_points
+                worse += points < last_points
+        if accepted and public_at is None:
+            public_at = r["job_id"]
+        if accepted and confirmed_at is None and points is not None and points >= 50:
+            confirmed_at = r["job_id"]
+            first_points = points
+        last_points = points
+    status = ("no_result" if not records else "pending_eval" if last_points is None
+              else "confirmed" if confirmed_at else "below_target")
+    return dict(status=status, first_public=public_at, first_confirmed=confirmed_at,
+                strict_after_public=after_public,
+                after_confirmed=(dict(strict_updates=after_confirmed, better=better, worse=worse,
+                                      equal=after_confirmed - better - worse,
+                                      net_points_exact=str(last_points - first_points))
+                                 if confirmed_at else None))
+
+
+def summarize_portfolio(objective, candidates, curve, normalization=None):
     """Use identical tie accounting at the horizon and at every token checkpoint."""
     from swarmorg.increments import summarize
     result = summarize(candidates, curve, "maximize")
+    if normalization is not None:
+        result["project_progress"] = {
+            task: project_progress(project, normalization["references"][task],
+                                   [r for r in curve if r["project"] == task])
+            for task, project in objective["projects"].items()
+        }
     entries = len({r["project"] for r in curve})
     result["projects_with_valid_results"] = entries
     result["within_project_improvements"] = len(curve) - entries - sum(bool(r.get("replaced_tie")) for r in curve)
@@ -456,7 +518,7 @@ def replay(objective, stream, evaluator, *, history=None):
         curve.append(record)
     if any(p not in ("delivered", "cancelled") for p in phases.values()):
         raise ValueError("Unfinished evaluation lifecycle")
-    incremental = summarize_portfolio(objective, candidates, curve)
+    incremental = summarize_portfolio(objective, candidates, curve, normalization)
     return {"task": KEY, "objective": objective, "direction": "maximize", "responses": responses, "tokens": tokens,
             "team_score": curve[-1]["value"] if curve else 0, "normalization": normalization,
             "known_tokens": known_tokens, "missing_usage_responses": missing_usage, "counts": dict(counts),

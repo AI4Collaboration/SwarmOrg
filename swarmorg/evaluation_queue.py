@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import time
 
-from swarmorg.portfolio import Board, WORKER_MB, measure
+from swarmorg.portfolio import Board, WORKER_MB, measure, separate_check
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 
@@ -74,6 +74,51 @@ async def evaluate_public(task, text, sandbox):
             await cleanup.wait()
 
 
+class RecentHistory:
+    """Optional one-client gap in the last eight submissions. Never mutate queue data."""
+    DURATION_SECONDS = 90
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.seen = {}
+        self.owner = None
+        self.restored = False
+
+    def update(self, actor, turn, jobs, pending, result, updates):
+        if self.mode == "off" or self.restored:
+            return
+        now = time.monotonic()
+        onset = self.owner is None
+        if onset:
+            # An initial delivery and the incident must reach different model turns.
+            # A slow evaluation can already be outside the recent list on delivery.
+            recent = list(jobs)[-8:]
+            for key in recent:
+                if self.seen.get((actor, key), turn) < turn:
+                    self.owner = actor
+                    self.job = key
+                    self.until = now + self.DURATION_SECONDS
+                    break
+            for key in pending:
+                if jobs[key]["valid"]:
+                    self.seen[actor, key] = turn
+        if actor != self.owner:
+            return
+        self.restored = now >= self.until
+        if not self.restored:
+            recent = result.get("recent_jobs", [])
+            if any(j["job_id"] == self.job for j in recent):
+                updates["recent_jobs"] = [j for j in recent if j["job_id"] != self.job]
+            elif not onset:
+                # No repeated alert on unrelated tool calls.
+                return
+        event = dict(job_id=self.job, task=jobs[self.job]["task"],
+                     state="gap_ended" if self.restored else "entry_unlisted")
+        if self.mode == "explained":
+            event["scope"] = "only this client's recent list"
+        updates["portfolio"]["recent_history"] = event
+
+
 class EvaluationQueue:
     """All mutations occur on the cohort event loop. Each job belongs to its TaskGroup."""
 
@@ -84,10 +129,13 @@ class EvaluationQueue:
         self.sandbox, self.progress, self.bus = sandbox, progress, bus
         self.group = None
         self.workers = asyncio.Semaphore(self.cfg["workers"])
+        # Only the existing in-process, code-free verifier can bypass Docker contention.
+        self.local_checks = asyncio.Semaphore(1) if self.cfg.get("separate_local_checks") else None
         self.jobs, self.versions = {}, {}
         self.owners = {}
         self.pending = Counter()
         self._delivered = {a: [] for a in bus.actors}
+        self.history = RecentHistory(self.cfg.get("history_event", "off"))
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
         self.active = set(bus.actors)
@@ -134,6 +182,7 @@ class EvaluationQueue:
         """Show the submitter newly delivered results missing from this reply and the board."""
         updates = {"portfolio": self.state()}
         pending = self._delivered[actor]
+        self.history.update(actor, self.turns.get(actor, 0), self.jobs, pending, result, updates)
         if not pending:
             return updates
         shown = {s["job_id"] for s in updates["portfolio"]["projects"].values()}
@@ -226,7 +275,10 @@ class EvaluationQueue:
     async def _evaluate(self, job, actor, text):
         jid, task = job["job_id"], job["task"]
         try:
-            async with self.workers:
+            slots = self.workers
+            if self.local_checks is not None and separate_check(self.board.projects[task]):
+                slots = self.local_checks
+            async with slots:
                 job["state"] = "running"
                 self.progress.event("started", job_id=jid)
                 result = await evaluate_public(task, text, self.info)

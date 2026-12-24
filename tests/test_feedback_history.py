@@ -53,6 +53,9 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(result["owner_no_later_response"], 1)
         self.assertFalse(result["jobs"][1]["after_own_feedback"])  # Previous call in the same response.
         self.assertEqual(result["subsequent_versions"], 3)
+        self.assertEqual(result["actionable_owner_replies"], 3)
+        self.assertEqual(result["replies_before_revision"], 3)
+        self.assertEqual([r["next_own_job"] for r in result["jobs"]], ["j3", "j5", "j5", None, None])
         self.assertEqual(result["subsequent_valid"], 2)
         self.assertEqual(result["subsequent_strict"], 1)
         self.assertFalse(result["jobs"][3]["strict_public_update"])
@@ -68,6 +71,44 @@ class FeedbackTests(unittest.TestCase):
         for invalid in (-1, True):
             with self.assertRaises(ValueError):
                 replay_queue(self.p, 1, delay_ms=invalid)
+
+    def test_revision_order_uses_submission_not_delivery_and_matches_submitter_and_task(self):
+        self.observe("a", 2, 44, "j1")
+        first, _, other, changed, same = self.p["candidates"]
+        other["actor"] = "b"
+        changed["project"] = MATH
+        self.assertEqual(self.audit.timing(self.p, self.budget)["jobs"][0]["next_own_job"], "j5")
+        changed.update(project=TASK, turn=5, queued_ms=same["queued_ms"])
+        self.p["candidates"][-2:] = [same, changed]
+        self.assertEqual(self.audit.timing(self.p, self.budget)["jobs"][0]["next_own_job"], "j4")
+
+    def test_history_exposure_requires_registration_and_a_prior_owner_receipt(self):
+        self.p["objective"] = {"settings": {}}
+        self.observe("a", 2, 44, "j1")
+        event = dict(job_id="j1", state="entry_unlisted", task=TASK)
+        view = dict(portfolio={"projects": {}, "recent_history": event})
+        self.audit.observe("a", 3, 90_000_000, view)
+        with self.assertRaises(ValueError):
+            self.audit.timing(self.p, self.budget)
+        self.p["objective"]["settings"]["history_event"] = "unexplained"
+        self.assertEqual(self.audit.timing(self.p, self.budget)["history_exposures"][0]["later_responses"], 2)
+        self.audit.observe("b", 3, 100_000_000, view)
+        with self.assertRaises(ValueError):
+            self.audit.timing(self.p, self.budget)
+
+    def test_local_queue_replay_preserves_capacity_and_registered_default(self):
+        obj = portfolio.manifest([TASK, MATH], dict(settings.load_config()["portfolio"], separate_local_checks=True))
+        self.p["objective"] = obj
+        a, b, c, d, e = self.p["candidates"]
+        a.update(started_ms=10, computed_ms=200, elapsed_ms=210)
+        b.update(project=MATH, started_ms=50, computed_ms=150, elapsed_ms=160)
+        c["project"] = MATH
+        separate = replay_queue(self.p, 1, delay_ms=5)
+        self.assertEqual([j["delivery_ms"] for j in separate], [205, 155, 165, 215, 225])
+        shared = replay_queue(self.p, 1, separate_local_checks=False, delay_ms=5)
+        self.assertEqual(shared[1]["delivery_ms"], 305)
+        with self.assertRaises(ValueError):
+            portfolio.manifest([TASK, MATH], dict(obj["settings"], separate_local_checks=1))
 
     def test_tail_only_counts_deliveries_after_last_actor_exit(self):
         rows = [dict(observed_delivery_ms=180, delivery_ms=140, potential_later_responses=0, queue_ms=32)]

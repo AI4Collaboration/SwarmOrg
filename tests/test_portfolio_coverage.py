@@ -74,6 +74,63 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(base["prompts"], changed["prompts"])
         self.assertNotEqual(base["opening_sha256"], changed["opening_sha256"])
 
+    def test_disclosed_split_limits_match_isolated_evaluation(self):
+        import subprocess
+        from swarmorg import eval_worker
+        for task, spec in OBJECTIVES.items():
+            brief = spec.instructions(submit_path="/workspace/example.py")
+            if task not in eval_worker.ADRS_TASKS:
+                self.assertNotIn("for the whole split", brief)
+                continue
+            for split in ("dev", "private"):
+                with patch.object(eval_worker.subprocess, "run", side_effect=subprocess.TimeoutExpired("test", 1)) as proc:
+                    verdict = eval_worker.evaluate_isolated(task, Path("example.py"), split)
+                limit = proc.call_args.kwargs["timeout"]
+                self.assertEqual(spec.split_timeout_seconds, limit)
+                self.assertIn(f"{limit}-second wall time limit for the whole split", brief)
+                self.assertIn(f"after {limit}s", verdict["error"])
+                self.assertNotIn("for the whole split", spec.task)
+
+    def test_unlocked_t50_diagnostic_and_optional_history_event(self):
+        import json
+        from swarmorg.portfolio_coverage import plan_coverage
+        cfg = settings.load_config("examples/portfolio-t50-coverage.json")
+        bundles = json.loads(Path("examples/portfolio-bundles.json").read_text())
+
+        def plan(c):
+            return plan_coverage(c, ["terra", "sol"], bundles, parallel=2)[0]
+
+        base = plan(cfg)
+        self.assertEqual([b["model"] for b in base["blocks"]], ["terra", "sol"] * 2)
+        self.assertEqual({b["workers"] for b in base["blocks"]}, {2})
+        self.assertEqual((base["population"], base["turns"], base["parallel"]), (8, 50, 2))
+        self.assertEqual((base["delivery_delay_seconds"], base["response_bash_seconds"]), (5, 45))
+        self.assertEqual(base["service_tier"], "default")
+        self.assertFalse(base["freeze_on_acceptance"])
+        self.assertEqual(base["history_event"], "off")
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "test.json"
+            ids = [base["blocks"][0]["ids"]["interactive"]]
+            for mode in ("explained", "unexplained"):
+                path.write_text(json.dumps({"portfolio": {"history_event": mode}}))
+                cfg["portfolio"]["history_event"] = settings.load_config(path)["portfolio"]["history_event"]
+                other = plan(cfg)
+                self.assertEqual(other["history_event"], mode)
+                obj = portfolio.manifest(self.tasks, cfg["portfolio"])
+                default = portfolio.manifest(self.tasks, settings.load_config("examples/portfolio-t50-coverage.json")["portfolio"])
+                self.assertEqual(self.build(obj)["startup"], self.build(default)["startup"])
+                ids.append(other["blocks"][0]["ids"]["interactive"])
+                for a, b in zip(base["blocks"], other["blocks"], strict=True):
+                    # The opening digest includes private registration settings.
+                    self.assertNotEqual(a["inputs"]["interactive"]["opening_sha256"],
+                                        b["inputs"]["interactive"]["opening_sha256"])
+                    for key in ("tools_sha256", "prompt_sha256"):
+                        self.assertEqual(a["inputs"]["interactive"][key], b["inputs"]["interactive"][key])
+            self.assertEqual(len(set(ids)), 3)
+        for bad in ("", True, [], "missing"):
+            with self.assertRaises(ValueError):
+                portfolio.manifest(self.tasks, dict(cfg["portfolio"], history_event=bad))
+
     def test_limit_pause_resume_and_budget_without_model_calls(self):
         plan, jobs = study.plan_blocks(self.cfg, ["terra", "sol"], tasks=self.tasks, population=16, seed=123)
         self.assertEqual(plan["response_bash_seconds"], 45)

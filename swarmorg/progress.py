@@ -191,7 +191,8 @@ def at_tokens(progress: dict, budget: int) -> dict:
     events, records = prefix(progress["candidates"]), prefix(progress["best_so_far"])
     if progress.get("task") == "portfolio":
         from swarmorg.portfolio import summarize_portfolio
-        checkpoint["incremental"] = summarize_portfolio(progress["objective"], events, records)
+        checkpoint["incremental"] = summarize_portfolio(progress["objective"], events, records,
+                                                        progress.get("normalization"))
     elif "incremental" in progress:
         checkpoint["incremental"] = summarize(events, records, progress["direction"], progress.get("baseline"))
     best = records[-1] if records else None

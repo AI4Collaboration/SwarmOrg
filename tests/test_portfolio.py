@@ -257,6 +257,95 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     def replay(self, evaluator=None):
         return score_progress(io.BytesIO(self.stream.getvalue()), evaluator=evaluator)
 
+    async def test_local_checks_bypass_busy_programs_but_remain_serial(self):
+        cfg = config(CAP, GIRTH, CODE, ALE)
+        cfg["portfolio"].update(workers=2, separate_local_checks=True, max_pending_per_member=2)
+        self.setup_service(cfg)
+        started = []
+        cap_started, ready = asyncio.Event(), asyncio.Event()
+
+        async def evaluate(task, text, info):
+            started.append(task)
+            if task in (CODE, ALE):
+                await ready.wait()
+                return {"valid": False, "error": "test"}
+            if task == CAP:
+                cap_started.set()
+                await ready.wait()
+            return await evaluate_public(task, text, info)
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", evaluate):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CODE, "one")
+                await self.submit(A, ALE, "two")
+                await self.submit(B, CAP, CAP1)
+                await self.submit(B, GIRTH, EDGE)
+                await asyncio.wait_for(cap_started.wait(), timeout=1)
+                self.assertEqual(started, [CODE, ALE, CAP])
+                self.assertEqual(self.q.jobs["j4"]["state"], "queued")
+                ready.set()
+        self.assertEqual(started[-1], GIRTH)
+        self.assertEqual(self.replay()["portfolio"], self.q.summary())
+        self.assertEqual(self.q.board.best, {CAP: 1, GIRTH: 1})
+
+    async def test_history_gap_is_local_and_cannot_change_results(self):
+        for mode in ("off", "explained", "unexplained"):
+            cfg = config()
+            cfg["portfolio"]["history_event"] = mode
+            self.setup_service(cfg)
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                await self.submit(B, GIRTH, EDGE)
+            self.q.response(A, 1)
+            self.q.response(B, 1)
+
+            async def status(actor, **kw):
+                raw = await self.q.dispatch(actor, self.q.turns[actor], "project_status", kw)
+                return {**raw, **self.q.tool_updates(actor, raw)}
+
+            first = await status(A)
+            self.assertEqual([j["job_id"] for j in first["recent_jobs"]], ["j1", "j2"])
+            self.assertNotIn("recent_history", (await status(A))["portfolio"])
+            self.q.response(A, 2)
+            current = await status(A)
+            peer = await status(B)
+            self.assertNotIn("recent_history", peer["portfolio"])
+            self.assertEqual(len(peer["recent_jobs"]), 2)
+            self.assertNotIn("candidate_sha256", peer["recent_jobs"][0])
+            self.assertEqual((await status(A, job_id="j1"))["job"], first["recent_jobs"][0])
+            self.assertEqual(self.replay()["portfolio"], self.q.summary())
+            if mode == "off":
+                self.assertEqual(current["recent_jobs"], first["recent_jobs"])
+                self.assertNotIn("recent_history", current["portfolio"])
+                continue
+            self.assertEqual(current["recent_jobs"], first["recent_jobs"][1:])
+            notice = current["portfolio"]["recent_history"]
+            self.assertEqual((notice["state"], notice["task"], notice["job_id"]), ("entry_unlisted", CAP, "j1"))
+            self.assertEqual("scope" in notice, mode == "explained")
+            self.assertNotIn("recent_history", self.q.tool_updates(A, {})["portfolio"])
+            self.assertEqual(first["portfolio"]["projects"], current["portfolio"]["projects"])
+            self.q.history.until -= 91
+            restored = await status(A)
+            self.assertEqual(restored["recent_jobs"], first["recent_jobs"])
+            self.assertEqual(restored["portfolio"]["recent_history"]["state"], "gap_ended")
+            self.q.response(B, 2)
+            for actor in [A, B]:
+                self.assertNotIn("recent_history", (await status(actor))["portfolio"])
+
+    async def test_history_gap_never_uses_invalid_or_displaced_versions(self):
+        cfg = config()
+        cfg["portfolio"].update(history_event="explained", max_pending_per_member=10)
+        self.setup_service(cfg)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+            for i in range(8):
+                await self.submit(A, CAP, "invalid" + str(i))
+        self.q.response(A, 1)
+        updates = self.q.tool_updates(A, {})
+        self.assertEqual(len(updates["your_results"]), 8)
+        self.q.response(A, 2)
+        self.assertNotIn("recent_history", self.q.tool_updates(A, {})["portfolio"])
+
     async def test_shared_queue_nonblocking_snapshot_reuse_backpressure_and_order(self):
         cfg = config()
         cfg["portfolio"].update(max_pending_per_member=1, delivery_delay_seconds=0.01)
@@ -689,6 +778,33 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.replies[A][1]["next_turn_is_last"], True)
         self.assertEqual(result["portfolio"]["projects"][CAP]["job_id"], "j1")
         self.assertEqual(self.n[A], 3)
+
+    async def test_history_exposure_round_trips_with_no_score_change(self):
+        self.cfg["portfolio"]["history_event"] = "unexplained"
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, n):
+            if actor == B:
+                return []
+            if n == 1:
+                return [("submit_evaluation", {"task": CAP})]
+            if n == 2:
+                return [("wait", {"job_id": "j1", "seconds": 2})]
+            if n in (3, 4):
+                return [("project_status", {})]
+            return []
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"])
+        self.assertEqual(self.replies[A][2]["recent_jobs"], [])
+        audit = analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
+        feedback = audit["progress"]["feedback"]
+        self.assertEqual(feedback["jobs"][0]["owner_reply"]["turn"], 2)
+        event, = feedback["history_exposures"]
+        self.assertEqual((event["actor"], event["turn"], event["later_responses"]), (A, 3, 2))
+        self.assertEqual(event["state"], "entry_unlisted")
+        self.assertNotIn("scope", event)
+        self.assertEqual(audit["progress"]["best"]["job_id"], "j1")
 
     async def test_invalid_result_reaches_only_the_submitters_next_tool_reply(self):
         self.sb.snapshot.return_value = {"ok": True, "candidate": "{}"}

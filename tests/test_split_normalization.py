@@ -83,6 +83,27 @@ class SplitNormalization(unittest.TestCase):
         self.assertGreater(portfolio.team_score(book, {CODE: 7, MATH: Fraction(1, 4)}), 50)
         self.assertEqual(portfolio.team_score(old["projects"], {CODE: 11}), 25)
 
+    def test_baseline_tails_include_exact_small_gains_and_failed_replacements(self):
+        obj = portfolio.manifest([CODE, MATH], settings.load_config()["portfolio"])
+        tiny = Fraction(1, 10**80)
+        rows = [dict(job_id=str(i), public_quality=str(v)) for i, v in enumerate([2, 1, 1 - tiny])]
+        math = dict(obj["projects"][MATH], target="1")
+        report = portfolio.project_progress(math, {"target": "1"}, rows)
+        self.assertEqual(report["first_confirmed"], "1")
+        self.assertEqual(report["after_confirmed"]["better"], 1)
+        self.assertGreater(Fraction(report["after_confirmed"]["net_points_exact"]), 0)
+        rows = [dict(job_id="a", public_quality="11", held_out=result(8)),
+                dict(job_id="b", public_quality="11", held_out={"valid": False}, replaced_tie=True),
+                dict(job_id="c", public_quality="12", held_out=result(8))]
+        report = portfolio.project_progress(dict(obj["projects"][CODE], target="11"), {"target": "8"}, rows)
+        self.assertEqual(report["strict_after_public"], 1)
+        self.assertEqual(report["after_confirmed"],
+                         dict(strict_updates=1, better=1, worse=0, equal=0, net_points_exact="0"))
+        rows[0]["held_out"] = result(6)
+        report = portfolio.project_progress(dict(obj["projects"][CODE], target="11"), {"target": "8"}, rows)
+        self.assertEqual(report["first_confirmed"], "c")
+        self.assertEqual(report["after_confirmed"]["strict_updates"], 0)
+
     def test_scale_invariance_and_private_reversal_do_not_change_public_selection(self):
         cfg = settings.load_config()["portfolio"]
         cfg["targets"] = {CODE: "11"}
@@ -101,6 +122,19 @@ class SplitNormalization(unittest.TestCase):
             self.assertEqual(report["team_score"], 25)
             self.assertEqual(at_tokens(report, 20)["best"]["value"], 37.5)
             self.assertEqual(report["incremental"]["within_project_improvements"], 1)
+            projects = report["incremental"]["project_progress"]
+            self.assertEqual(projects[MATH]["status"], "no_result")
+            self.assertEqual(projects[CODE]["first_public"], "j1")
+            self.assertEqual(projects[CODE]["first_confirmed"], "j1")
+            self.assertEqual(projects[CODE]["after_confirmed"],
+                             dict(strict_updates=1, better=0, worse=1, equal=0, net_points_exact="-25"))
+            earlier = at_tokens(report, 20)["incremental"]["project_progress"][CODE]
+            self.assertEqual(earlier["after_confirmed"]["strict_updates"], 0)
+            self.assertEqual(earlier["after_confirmed"]["net_points_exact"], "0")
+            ungraded = pending["incremental"]["project_progress"][CODE]
+            self.assertEqual(ungraded["status"], "pending_eval")
+            self.assertEqual(ungraded["strict_after_public"], 1)
+            self.assertIsNone(ungraded["after_confirmed"])
             self.assertEqual(report["best"]["increment"]["outcome"]["gain_sign"], -1)
             self.assertEqual(report["best"]["increment"]["selection"]["gain_sign"], 1)
             self.assertEqual(report["benchmark_manifest_sha256"], "split-A")

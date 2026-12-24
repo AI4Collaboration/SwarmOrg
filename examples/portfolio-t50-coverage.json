@@ -1,0 +1,11 @@
+{
+  "max_turns_per_agent": 50,
+  "cohort_seconds": 7200,
+  "cohort_idle_seconds": 600,
+  "response_bash_seconds": 45,
+  "max_attempts": 1,
+  "max_retries": 4,
+  "max_run_tokens": 65000000,
+  "gateway_limits": {"initial_inflight": 16, "max_inflight": 16},
+  "portfolio": {"workers": 2, "delivery_delay_seconds": 5, "freeze_on_acceptance": false}
+}

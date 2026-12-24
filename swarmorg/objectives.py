@@ -19,6 +19,7 @@ class Objective:
     size: int | None = None
     candidate_path: str = CANDIDATE_PATH
     benchmark_dir: str | None = None
+    split_timeout_seconds: int | None = None
 
     @property
     def verification(self) -> str:
@@ -38,6 +39,11 @@ class Objective:
                 f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
                 if self.benchmark_dir else ""
             )
+            if submit_path and self.split_timeout_seconds:
+                dev_note += (
+                    f"Each evaluation has a {self.split_timeout_seconds}-second wall time limit for the whole split, "
+                    "including setup and validation. Public and unseen splits can have different sizes.\n"
+                )
             if self.metric == "prefix_reuse_score":
                 objective = ("Maximize the mean exact prefix hit percentage (prefix_hit_pct). "
                              "The local evaluator also reports a runtime-weighted score. "
@@ -173,6 +179,7 @@ baseline is uninterrupted On-Demand for 48.2 hours. Savings may be negative.
 Test locally on the 20 dev traces with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cant-be-late --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cant-be-late",
+        split_timeout_seconds=45,
     ),
     "adrs-cloudcast": Objective(
         "Multi-Cloud Data Broadcast Routing Topology (cloudcast)", "Systems & Scheduling",
@@ -200,6 +207,7 @@ throughput already reflects the available bandwidth used by the simulator.
 Test locally on the dev topologies with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-cloudcast --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/cloudcast",
+        split_timeout_seconds=30,
     ),
     "adrs-llm-sql": Objective(
         "Tabular Row & Column Reordering for LLM KV-Cache Reuse (llm-sql)", "Systems & Scheduling",
@@ -217,6 +225,7 @@ of row order.{runtime_note}
 Test locally on the dev tables (`movies.csv`, `beer.csv`) with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-llm-sql --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/llm_sql",
+        split_timeout_seconds=30,
     ),
     "adrs-txn-scheduling": Objective(
         "Offline Database Transaction Scheduling (txn-scheduling)", "Systems & Scheduling",
@@ -232,6 +241,7 @@ Batch size, transaction length, read/write mix and key popularity vary.
 Test locally on the workloads in dev_workloads.py with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-txn-scheduling --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/txn_scheduling",
+        split_timeout_seconds=45,
     ),
 
     # Domain 3: ALE-Bench (4 batch tasks, interpolated contest performance)
