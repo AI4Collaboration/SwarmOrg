@@ -282,6 +282,25 @@ python3.12 -m swarmorg.portfolio_study --config examples/portfolio-study.json \
 
 The seed controls the shuffled blocks, launch order and rotated presentation within each model. It does not replay model samples. All three arms in one block see the same order. Each arm has its own sandbox, queue, clock, and archive. Across two models and three repeats each, the three-project example uses every presentation order once. Select any supported project set with matching release and target keys. Execution requires an explicit gateway, credentials, `--formal --execute --allow-paid` and an external output root. The study requests `service_tier=default`. It verifies each sealed archive against its plan, audits turns and rejects unplanned messaging or shared workspace activity in the isolated condition. Resume only from an unchanged plan with the same image. Compare completed blocks at the team level.
 
+### Environment diagnostics before replication
+
+Run `python3.12 -B -m unittest discover -s tests -p 'test_portfolio_coverage.py'` to check all catalog projects across resource conditions, including delayed release, brief consistency and threshold scoring. This takes no model calls. The full CI suite also exercises real evaluators. For code tasks, the portfolio uses the metric shown in task.md. The heuristic score is the mean case score times the reference case count. SQL uses prefix hit percentage. Standalone scoring retains its own definitions.
+
+Use [the optional diagnostic configuration](examples/portfolio-diagnostic.json) to bound sequential shell calls. This preview has two matched blocks and schedules only the first one.
+
+```bash
+python3.12 -m swarmorg.portfolio_study --config examples/portfolio-diagnostic.json \
+  --models terra sol --populations 16 --repeats 1 --seed 12973 --max-blocks 1 \
+  --tasks open-erdos-autocorrelation adrs-cloudcast ale-ahc006 \
+  --out ../portfolio-diagnostic
+```
+
+Each invocation counts pending blocks in registered order. Create a file called `PAUSE` in the output root to let the current block finish and stop before the next. Remove the file before resuming. Neither control changes the plan. Failed or partial attempts still require review.
+
+A general wait returns `no_pending_events` when every peer has exited, all releases have occurred, and the queue is empty. Pending results and unread messages still take priority. The member can continue working.
+
+The example limits each participant to 45 seconds of cumulative shell time per response. The 30-second per-command limit still applies. Further shell calls in that response return exit 125 with an explanation. Message, status and wait calls use no shell time. Command teardown can add overhead. The optional setting changes the tool description and experiment fingerprint. Use a new output root for diagnostic data. The default study has no cumulative shell limit.
+
 ## Twelve measurable tasks (4 + 4 + 4)
 
 Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed with no online grader. Public dev materials live read-only at `/opt/swarmorg/benchmarks`; held-out private test cases stay outside the container.

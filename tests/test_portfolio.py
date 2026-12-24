@@ -314,6 +314,42 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await self.submit(B, CAP, CAP1)
             self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 2}))["wake_reason"], "result")
 
+    async def test_no_possible_updates_wakes_last_waiter_and_returns_without_ending_turns(self):
+        self.setup_service(config())
+        wait = asyncio.create_task(self.q.dispatch(A, 1, "wait", {"seconds": 600}))
+        await asyncio.sleep(0)
+        self.assertFalse(wait.done())
+        self.bus.mark_exited(B)
+        self.q.member_exited(B)
+        self.assertEqual((await asyncio.wait_for(wait, 1))["wake_reason"], "no_pending_events")
+        again = await asyncio.wait_for(self.q.dispatch(A, 2, "wait", {"seconds": 60}), 1)
+        self.assertEqual(again["wake_reason"], "no_pending_events")
+        self.assertFalse(self.q.busy)
+        async with asyncio.TaskGroup() as self.q.group:
+            job = await self.submit(A, CAP, CAP1)
+            args = {"seconds": 5, "job_id": job["job_id"]}
+            self.assertEqual((await self.q.dispatch(A, 3, "wait", args))["wake_reason"], "result")
+            self.assertEqual((await self.q.dispatch(A, 4, "wait", args))["wake_reason"], "result")
+
+    async def test_last_wait_keeps_messages_pending_jobs_and_future_releases(self):
+        self.setup_service(config())
+        self.bus.send_message(B, A, "Update")
+        self.bus.mark_exited(B)
+        self.q.member_exited(B)
+        self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": 5}))["wake_reason"], "message")
+        self.bus.read_messages(A)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+            self.assertEqual((await self.q.dispatch(A, 2, "wait", {"seconds": 5}))["wake_reason"], "result")
+        cfg = config()
+        cfg["portfolio"]["release_seconds"] = {GIRTH: 60}
+        self.setup_service(cfg)
+        self.bus.mark_exited(B)
+        self.q.member_exited(B)
+        self.assertEqual((await self.q.dispatch(A, 1, "wait", {"seconds": .005}))["wake_reason"], "timeout")
+        self.q.started -= 61
+        self.assertEqual((await self.q.dispatch(A, 2, "wait", {"seconds": 1}))["wake_reason"], "no_pending_events")
+
     async def test_blank_job_id_means_general_updates_and_real_errors_remain_visible(self):
         self.setup_service(config())
         for empty in ("", "  ", None):
@@ -595,7 +631,7 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(first["portfolio"]["all_accepted"])
         self.assertTrue(second["portfolio"]["all_accepted"])
         self.assertEqual(third["portfolio"]["projects"][CAP]["best"], 2)
-        self.assertEqual(fourth["wake_reason"], "timeout")
+        self.assertEqual(fourth["wake_reason"], "no_pending_events")
         self.assertIsNone(self.sb.exec_command.call_args.kwargs["candidate_path"])
         path = self.root / "fixture"
         run.archive_cohort(path, self.root / "sealed", require_complete=True, remove_source=False)

@@ -59,6 +59,8 @@ def _interaction_arm(cfg):
 
 def _portfolio(cfg):
     if "portfolio_tasks" not in cfg:
+        if "response_bash_seconds" in cfg:
+            raise ValueError("response_bash_seconds requires a portfolio with sequential tool calls")
         return None
     _interaction_arm(cfg)
     if cfg.get("pilot_stage") or cfg.get("ablation_mode"):
@@ -89,6 +91,9 @@ def _matrix_digest(cfg):
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
     )]
     if objective := _portfolio(cfg):
+        if override := settings.response_bash_override(cfg):
+            study_settings.update(override)
+            inputs.append(file_sha256(Path(__file__)))
         # The order is an experimental treatment. JSON sort_keys otherwise
         # canonicalizes the project mapping independently of its presentation.
         study_settings["project_order"] = list(objective["projects"])
@@ -202,6 +207,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "prompt_sha256": hashlib.sha256(json.dumps(inputs["prompts"], sort_keys=True).encode()).hexdigest(),
         "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
         "command_timeout_seconds": cfg["command_timeout_seconds"],
+        **settings.response_bash_override(cfg),
         "request_timeout_seconds": cfg["request_timeout_seconds"], "max_retries": cfg["max_retries"],
         "max_attempts": cfg["max_attempts"],
         "comms": cfg["comms"],
@@ -217,9 +223,41 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
 def cohort_tools(cfg):
     _interaction_arm(cfg)
     bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
+    if settings.response_bash_override(cfg):
+        bash["description"] += (
+            f" Your bash calls in one response run in order and share {cfg['response_bash_seconds']:g} seconds"
+            " of wall time. When that budget runs out, remaining bash calls in that response are skipped."
+            " Other tools use none of this budget.")
     messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
     extra = queue_tools(joint) if (joint := _portfolio(cfg)) else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
+
+
+def _limit_response_bash(execute, seconds):
+    """Portfolio dispatch is sequential per actor. Charge only time inside each bash call."""
+    balances = {}
+    exhausted = f"The {seconds:g}s bash budget for this response is exhausted."
+
+    async def limited(actor, command, *, turn, timeout, **kwargs):
+        previous, remaining = balances.get(actor, (turn, seconds))
+        if previous != turn:
+            remaining = seconds
+        if remaining <= 0:
+            return {"exit_code": 125, "stderr": f"Command skipped. {exhausted}"}
+        allowed = min(timeout, remaining)
+        start = time.monotonic()
+        result = await execute(actor, command, turn=turn, timeout=allowed, **kwargs)
+        elapsed = time.monotonic() - start
+        if result.get("timed_out"):
+            elapsed = max(elapsed, allowed)
+            if remaining <= timeout:
+                # The daemon renders fractional deadlines as whole seconds.
+                stderr = result.get("stderr", "").removesuffix(f"\n[command timed out after {int(allowed)}s]")
+                result = {**result, "stderr": f"{stderr}\n[Command timed out. {exhausted}]"}
+        balances[actor] = (turn, remaining - elapsed)
+        return result
+
+    return limited
 
 
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
@@ -250,6 +288,8 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         sb_info = await finish_io(asyncio.to_thread(sandbox.start))
         with (out_dir / JOURNAL).open("xb") as journal, (out_dir / TIMELINE).open("xb") as events:
             registration = _registration(inputs, cfg, model_cfg, sb_info, tools, repeat)
+            if "response_bash_seconds" in registration:
+                sandbox.exec_command = _limit_response_bash(sandbox.exec_command, registration["response_bash_seconds"])
             return await run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, Timeline(events))
 
 
@@ -820,6 +860,7 @@ def main() -> int:
             "cohort_idle_seconds": cfg["cohort_idle_seconds"],
             "request_timeout_seconds": cfg["request_timeout_seconds"],
             "command_timeout_seconds": cfg["command_timeout_seconds"],
+            **settings.response_bash_override(cfg),
             "max_identical_tool_turns": cfg["max_identical_tool_turns"], "clock": CLOCK,
             "max_agent_turns": sum(r["population"] for r in pending) * cfg["max_turns_per_agent"],
             "max_run_tokens": cfg["max_run_tokens"], "max_run_cost_usd": cfg["max_run_cost_usd"],

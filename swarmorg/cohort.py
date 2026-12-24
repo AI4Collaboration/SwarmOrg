@@ -265,6 +265,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         finally:
             # Save each transcript as soon as its actor stops, even on cancellation.
             bus.mark_exited(actor)
+            if service:
+                service.member_exited(actor)
             detail = {"reason": finished.get(actor, "error"), "last_finish_reason": finish,
                       "identical_tool_streak": streak, "unread_at_exit": bus.unread_counts(actor),
                       "messages_at_exit": bus.total_messages}

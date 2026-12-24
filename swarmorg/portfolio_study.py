@@ -78,7 +78,7 @@ def plan_blocks(cfg, aliases, *, tasks, population, seed, repeats=None):
     rng.shuffle(blocks)
     return dict(schema=SCHEMA, seed=seed, tasks=tasks.copy(), population=population,
                 turns=base["max_turns_per_agent"], service_tier="default",
-                portfolio=deepcopy(base["portfolio"]), blocks=blocks), jobs
+                portfolio=deepcopy(base["portfolio"]), blocks=blocks, **settings.response_bash_override(base)), jobs
 
 
 def label(block, arm):
@@ -101,6 +101,7 @@ def cells(root, plan, jobs):
             if (dest.parent != root or dest.is_symlink() or ident in seen or ident != row["cohort_id"]
                     or arm != cfg["interaction_arm"] or cfg["portfolio_tasks"] != b["projects"]
                     or cfg["portfolio"] != plan["portfolio"] or cfg["max_turns_per_agent"] != plan["turns"]
+                    or settings.response_bash_override(cfg) != settings.response_bash_override(plan)
                     or b["inputs"][arm] != dict(matrix_sha256=run._matrix_digest(cfg),
                                                prompt_sha256=digest(inputs["prompts"]),
                                                tools_sha256=digest(run.cohort_tools(cfg)),
@@ -125,7 +126,8 @@ def verify(folder, block, arm, cfg, image=None):
                         objective=inp["objective"], comms=cfg["comms"], model_alias=block["model"],
                         model=block["deployment"], **block["inputs"][arm])
         cid = run._cohort_id(reg["matrix_sha256"], reg["model"], reg["task"], reg["population"], reg["repeat"])
-        if (cid != block["ids"][arm] or any(reg.get(k) != v for k, v in expected.items())
+        if (cid != block["ids"][arm] or settings.response_bash_override(reg) != settings.response_bash_override(cfg)
+                or any(reg.get(k) != v for k, v in expected.items())
                 or list(reg["objective"]["projects"]) != block["projects"]
                 or image and reg["sandbox"]["image_id"] != image):
             raise ValueError("Mismatched portfolio registration")
@@ -168,7 +170,17 @@ def preflight(root, plan, jobs, image=None):
     return todo, used
 
 
-async def execute(root, plan, jobs, *, allow_paid, key_file=None, invocation_for=None):
+def pending_blocks(todo, root, max_blocks=None):
+    """Check the operator's stop marker only between matched blocks."""
+    if max_blocks is not None and (type(max_blocks) is not int or max_blocks < 1):
+        raise ValueError("Expected a positive block limit")
+    for index, block in enumerate(todo.values()):
+        if (max_blocks is not None and index >= max_blocks) or (root / "PAUSE").exists():
+            return
+        yield block
+
+
+async def execute(root, plan, jobs, *, allow_paid, key_file=None, invocation_for=None, max_blocks=None):
     cfg = next(iter(jobs.values()))[0]
     root = root.resolve()
     if not allow_paid or not cfg["api_base"] or root.is_relative_to(run.REPO):
@@ -179,7 +191,9 @@ async def execute(root, plan, jobs, *, allow_paid, key_file=None, invocation_for
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         image = run.SwarmOrgSandbox.resolve_image(cfg)
         todo, used = preflight(root, plan, jobs, image)
-        if not todo:
+        if not next(pending_blocks(todo, root, max_blocks), None):
+            if todo:
+                print("PAUSED before next portfolio block", flush=True)
             return used
         n = plan["population"]
         mem = run._memory_plan(cfg, [n], docker=True)
@@ -207,11 +221,15 @@ async def execute(root, plan, jobs, *, allow_paid, key_file=None, invocation_for
                 report = await asyncio.to_thread(verify, folder, b, arm, c, image)
                 print("VERIFIED", folder.name, report["usage"]["responses"], shared.budget.tokens, flush=True)
 
-        for block in todo.values():
+        finished = 0
+        for block in pending_blocks(todo, root, max_blocks):
             outcomes = await asyncio.gather(*(collect(*args) for args in block), return_exceptions=True)
             for item in outcomes:
                 if isinstance(item, BaseException):
                     raise item
+            finished += 1
+        if finished < len(todo):
+            print(f"PAUSED with {len(todo) - finished} portfolio blocks pending", flush=True)
         return shared.budget.tokens
     finally:
         os.close(fd)
@@ -226,12 +244,15 @@ def main():
     ap.add_argument("--populations", type=int, nargs=1, required=True)
     ap.add_argument("--repeats", type=int)
     ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--max-blocks", type=int, help="Start at most this many pending matched blocks this invocation")
     ap.add_argument("--key-file", type=Path)
     ap.add_argument("--base-url")
     ap.add_argument("--formal", action="store_true")
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--allow-paid", action="store_true")
     args = ap.parse_args()
+    if args.max_blocks is not None and args.max_blocks < 1:
+        ap.error("--max-blocks must be positive")
     cfg = settings.load_config(args.config)
     if args.base_url:
         cfg["api_base"] = args.base_url
@@ -239,11 +260,13 @@ def main():
                              seed=args.seed, repeats=args.repeats)
     if not args.execute:
         todo, _ = preflight(args.out, plan, jobs)
-        print(json.dumps({**plan, "pending": sum(map(len, todo.values()))}, indent=2))
+        scheduled = list(pending_blocks(todo, args.out, args.max_blocks))
+        print(json.dumps({**plan, "pending": sum(map(len, todo.values())),
+                          "scheduled": sum(map(len, scheduled))}, indent=2))
         return
     if not args.formal or not args.allow_paid:
         ap.error("Execution requires --formal and --allow-paid")
-    asyncio.run(execute(args.out, plan, jobs, allow_paid=args.allow_paid, key_file=args.key_file))
+    asyncio.run(execute(args.out, plan, jobs, allow_paid=args.allow_paid, key_file=args.key_file, max_blocks=args.max_blocks))
 
 
 if __name__ == "__main__":

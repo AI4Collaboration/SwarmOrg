@@ -1,0 +1,12 @@
+{
+  "response_bash_seconds": 45,
+  "max_attempts": 1,
+  "portfolio": {
+    "release_seconds": {},
+    "targets": {},
+    "workers": 1,
+    "delivery_delay_seconds": 15,
+    "max_pending_per_member": 2,
+    "freeze_on_acceptance": false
+  }
+}

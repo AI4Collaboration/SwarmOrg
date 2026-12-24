@@ -33,7 +33,8 @@ def queue_tools(objective):
          "parameters": {"type": "object", "properties": {"job_id": job, "task": project}}},
         {"name": "wait",
          "description": "Pause until a project opens, a message or result arrives, or the specified seconds elapse. "
-                        "With job_id, wait for that job instead of general updates.",
+                        "With job_id, wait for that job instead of general updates. A general wait returns "
+                        "no_pending_events if all peers have exited, no jobs are pending and all projects are open.",
          "parameters": {"type": "object", "properties": {"job_id": job, "seconds": {"type": "number", "exclusiveMinimum": 0}},
                         "required": ["seconds"]}},
     ]
@@ -88,6 +89,8 @@ class EvaluationQueue:
         self.pending = Counter()
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
+        self.active = set(bus.actors)
+        self.idle_wakeup = None
         self.started = progress.start
         self.last_activity = self.started
         self.horizon = registration["cohort_seconds"]
@@ -97,6 +100,20 @@ class EvaluationQueue:
     @property
     def busy(self):
         return bool(self.waiting or self.pending.total())
+
+    def _no_future_events(self, actor):
+        elapsed = time.monotonic() - self.started
+        return (self.active == {actor} and not self.pending.total()
+                and all(p["release_seconds"] <= elapsed for p in self.board.projects.values()))
+
+    def member_exited(self, actor):
+        self.active.discard(actor)
+        if len(self.active) != 1:
+            return
+        last = next(iter(self.active))
+        if last in self.waiting and not self.wake[last].is_set() and self._no_future_events(last):
+            self.idle_wakeup = last
+            self.wake[last].set()
 
     def notify_messages(self):
         for actor in self.waiting:
@@ -260,14 +277,20 @@ class EvaluationQueue:
                         return "result"
                     if not jid and self.bus.unread_badge(actor):
                         return "message"
+                    if not jid and not signal.is_set() and self._no_future_events(actor):
+                        return "no_pending_events"
                     if jid:
                         signal.clear()
                     await signal.wait()
                     if not jid:
                         signal.clear()
-                        return "message" if self.bus.unread_badge(actor) else "result"
+                        if self.bus.unread_badge(actor):
+                            return "message"
+                        return "no_pending_events" if self.idle_wakeup == actor else "result"
         except TimeoutError:
             return "project_opened" if opening else "timeout"
         finally:
             self.last_activity = time.monotonic()
             self.waiting.discard(actor)
+            if self.idle_wakeup == actor:
+                self.idle_wakeup = None

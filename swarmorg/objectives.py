@@ -38,9 +38,22 @@ class Objective:
                 f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
                 if self.benchmark_dir else ""
             )
-            scoring = (
+            if self.metric == "prefix_reuse_score":
+                objective = ("Maximize the mean exact prefix hit percentage (prefix_hit_pct). "
+                             "The local evaluator also reports a runtime-weighted score. "
+                             "Only prefix_hit_pct counts toward the team score."
+                             if submit_path else "Maximize `0.95 * exact_prefix_hit_rate_pct + 0.05 * (100.0 / (1.0 + runtime_s))`.")
+                note = "" if submit_path else " The runtime term measures the call to reorder_dataframe."
+                text = text.replace("{prefix_objective}", objective).replace("{runtime_note}", note)
+            cases = (
+                "Each case must be valid. Team quality is the mean case score multiplied by the\n"
+                "reference case count in task.md, on both public and held-out cases. The per-case time is the\n"
+                if submit_path else
                 "Each case must be valid. Dev uses the mean case score. The 100-case held-out total\n"
                 "is converted to a performance rating using human standings. The per-case time is the\n"
+            )
+            scoring = (
+                cases +
                 "larger of wall time and combined user and system CPU time. Memory is peak RSS.\n"
                 "For a shorter local check, append --dev-cases K (1 to 20) to the dev command.\n"
                 if self.candidate_path.endswith(".cpp") else
@@ -197,10 +210,10 @@ KV-cache reuse across serialized rows, returning the exact same multiset of rows
 and the exact same set of columns in at most 3.0 seconds per table.
 
 Implement `def reorder_dataframe(df: pd.DataFrame) -> pd.DataFrame:` in `/workspace/solution.py`.
-Maximize `0.95 * exact_prefix_hit_rate_pct + 0.05 * (100.0 / (1.0 + runtime_s))`.
+{prefix_objective}
 Each row is the concatenation of its cell strings in output column order, without
 separators. The prefix tree counts reused characters across all rows, independent
-of row order. The runtime term measures the call to reorder_dataframe.
+of row order.{runtime_note}
 Test locally on the dev tables (`movies.csv`, `beer.csv`) with:
     python3 /opt/swarmorg/benchmarks/eval_worker.py --task adrs-llm-sql --solution /workspace/solution.py --split dev
 """, "code", candidate_path="/workspace/solution.py", benchmark_dir="/opt/swarmorg/benchmarks/adrs/llm_sql",

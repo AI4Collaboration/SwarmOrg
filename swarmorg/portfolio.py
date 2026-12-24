@@ -140,6 +140,11 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "A final answer ends your participation.\n\n"
     )
     opening = {"startup": files, "repository": remote, "objective": objective, "comms_mode": comms_mode}
+    delayed = {task: sha256(OBJECTIVES[task].instructions(submit_path=project["path"]).encode()).hexdigest()
+               for task, project in objective["projects"].items() if project["release_seconds"]}
+    if delayed:
+        # Bind later tool responses without disclosing their contents to participants.
+        opening["delayed_brief_sha256"] = delayed
     return {"task_id": KEY, "domain": "Multiple projects", "objective": objective, "population": population,
             "actors": actors, "comms_mode": comms_mode, "startup": {a: files.copy() for a in actors},
             "prompts": {a: [common + f"You are {a}, one of {population} participants."] for a in actors},

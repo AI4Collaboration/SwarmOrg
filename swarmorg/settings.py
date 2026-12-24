@@ -29,7 +29,7 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
     cfg = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
     if path is not None:
         overrides = json.loads(Path(path).expanduser().read_bytes(), object_pairs_hook=unique_fields)
-        if not isinstance(overrides, dict) or overrides.keys() - cfg.keys():
+        if not isinstance(overrides, dict) or overrides.keys() - cfg.keys() - {"response_bash_seconds"}:
             raise ValueError("Expected a JSON object with settings from config.json")
         for key, value in overrides.items():
             if key == "models":
@@ -44,7 +44,7 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
             elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "focused", "repeats", "oss_only", "comms"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
-            elif isinstance(cfg[key], dict):
+            elif isinstance(cfg.get(key), dict):
                 if not isinstance(value, dict) or value.keys() - cfg[key].keys():
                     raise ValueError(f"Invalid {key} settings")
                 cfg[key].update(value)
@@ -107,8 +107,19 @@ def requires_opt_in(cfg, models):
     return cfg["oss_only"] and any(m["model_id"] not in free for m in models)
 
 
+def response_bash_override(cfg):
+    """Omit this diagnostic setting entirely from ordinary study records."""
+    if "response_bash_seconds" not in cfg:
+        return {}
+    value = cfg["response_bash_seconds"]
+    if type(value) not in (float, int) or not 0 < value < math.inf:
+        raise ValueError("response_bash_seconds must be finite and positive")
+    return {"response_bash_seconds": value}
+
+
 def validate_limits(cfg):
     sched = cfg["scheduler"]
+    response_bash_override(cfg)
     if cfg["prompt_cache"] not in prompt_cache.MODES:
         raise ValueError(f"Expected prompt_cache in {prompt_cache.MODES}")
     for settings, keys in (
