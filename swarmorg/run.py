@@ -71,6 +71,13 @@ def _portfolio(cfg):
     return joint
 
 
+def portfolio_inputs(cfg, joint, population):
+    """Build exactly the same opening for the preview and the live cohort."""
+    return portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
+                                  turns=cfg["max_turns_per_agent"], timeout=cfg["command_timeout_seconds"],
+                                  seconds=cfg["cohort_seconds"], inline_brief=cfg.get("portfolio_inline_brief", False))
+
+
 def _matrix_digest(cfg):
     """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     study_settings = {k: cfg[k] for k in (
@@ -91,6 +98,8 @@ def _matrix_digest(cfg):
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
     )]
     if objective := _portfolio(cfg):
+        if cfg.get("portfolio_inline_brief"):
+            study_settings["portfolio_inline_brief"] = True
         if override := settings.response_bash_override(cfg):
             study_settings.update(override)
             inputs.append(file_sha256(Path(__file__)))
@@ -197,6 +206,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
         **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
         **({"service_tier": "default"} if inputs["task_id"] == portfolio.KEY and cfg.get("interaction_arm") else {}),
+        **({"portfolio_inline_brief": True} if cfg.get("portfolio_inline_brief") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
         "pacing": settings.pacing(cfg, model_cfg), "scheduler": cfg["scheduler"], "gateway_limits": cfg["gateway_limits"],
@@ -229,7 +239,12 @@ def cohort_tools(cfg):
             " of wall time. When that budget runs out, remaining bash calls in that response are skipped."
             " Other tools use none of this budget.")
     messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
-    extra = queue_tools(joint) if (joint := _portfolio(cfg)) else []
+    joint = _portfolio(cfg)
+    if joint:
+        bash["description"] += " Each participant has a separate /workspace."
+        if cfg["comms"]["mode"] != "independent":
+            bash["description"] += f" Shared directory: {portfolio.PROJECT}. Shared Git remote: {portfolio.REPOSITORY}."
+    extra = queue_tools(joint) if joint else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 
 
@@ -270,9 +285,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     if (task_id == portfolio.KEY) != bool(joint):
         raise ValueError("Cohort does not match portfolio configuration")
     if joint:
-        inputs = portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
-                                        turns=cfg["max_turns_per_agent"],
-                                        timeout=cfg["command_timeout_seconds"], seconds=cfg["cohort_seconds"])
+        inputs = portfolio_inputs(cfg, joint, population)
     else:
         inputs = build_cohort_inputs(
             task_id, population, max_turns=int(cfg["max_turns_per_agent"]),

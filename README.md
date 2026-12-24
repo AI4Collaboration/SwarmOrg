@@ -286,6 +286,19 @@ The seed controls the shuffled blocks, launch order and rotated presentation wit
 
 Run `python3.12 -B -m unittest discover -s tests -p 'test_portfolio_coverage.py'` to check all catalog projects across resource conditions, including delayed release, brief consistency and threshold scoring. This takes no model calls. The full CI suite also exercises real evaluators. For code tasks, the portfolio uses the metric shown in task.md. The heuristic score is the mean case score times the reference case count. SQL uses prefix hit percentage. Standalone scoring retains its own definitions.
 
+For a single pass over the catalog, preview four interactive teams of eight participants. Each has one team score across three simultaneously available projects, at most 15 turns per participant and 900 seconds including evaluation. There are no assigned project owners. The bundle file must partition the full catalog exactly once. Model aliases rotate in command-line order. Each portfolio gets one attempt and no additional control arms.
+
+```bash
+python3.12 -m swarmorg.portfolio_coverage --config examples/portfolio-short.json \
+  --bundles examples/portfolio-bundles.json --models terra sol --workers 1 2 2 1 --parallel 2 --inline-brief
+```
+
+The optional `--inline-brief` flag appends the existing task index and resource sheet to each participant's opening prompt. File contents, team scoring and release times stay the same. Omit it for the original file-based start. Tool replies signal the final upcoming turn. When a new public evaluation is missing from both the board and a tool reply, the submitter receives a compact `your_results` entry on that reply. Only explicit submissions enter scoring.
+
+Supply one worker count for all teams or one per bundle. Omitting the switch uses `portfolio.workers`. The same `--workers K` switch sets the common width across matched arms in `portfolio_study`. Each additional public evaluation worker reserves 4 GiB per active team. Worker count changes the environment description and matrix identity. The 15-second delivery delay runs outside the worker. All teams in the invocation share one gateway budget. The short example allows 16 concurrent model requests for two teams of eight. Set both `gateway_limits.initial_inflight` and `gateway_limits.max_inflight` to 8 to reproduce the narrower request window. These limits are independent of evaluation workers. The short diagnostic uses standard service and defaults to a dry run. To collect, add an explicit `--base-url`, a fresh external `--out`, `--execute` and `--allow-paid`. A `PAUSE` file under the output root stops new batches after the active batch. Existing output roots are never reused.
+
+To compare queue widths without model calls, run `python3.12 -m swarmorg.queue_replay /path/to/cohort.tar.gz --workers 1 2`. Each schedule holds submission times, measured computation and delivery delays fixed. It includes invalid jobs and rejects unfinished jobs. Compare the recorded width against observed timestamps to check the approximation. Changes in queue waiting time do not directly predict team runtime or quality. The four portfolios have different tasks, so comparisons between them are descriptive.
+
 Use [the optional diagnostic configuration](examples/portfolio-diagnostic.json) to bound sequential shell calls. This preview has two matched blocks and schedules only the first one.
 
 ```bash

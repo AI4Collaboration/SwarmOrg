@@ -46,6 +46,12 @@ class StudyDesign(unittest.TestCase):
                 files = mat["startup"]["Research01"]
                 self.assertEqual(PROJECT in files["/workspace/environment.txt"], arm != "independent")
                 self.assertEqual(c["comms"]["unread_badge"], arm == "interactive")
+                self.assertIn("separate /workspace", files["/workspace/task.md"])
+                self.assertIn("snapshots your own file", files["/workspace/task.md"])
+                bash = run.cohort_tools(c)[0]["function"]["description"]
+                self.assertIn("separate /workspace", bash)
+                self.assertEqual(PROJECT in bash, arm != "independent")
+                self.assertEqual("shared.git" in bash, arm != "independent")
                 tools = [t["function"]["name"] for t in run.cohort_tools(c)]
                 self.assertEqual(tools[-3:], ["submit_evaluation", "project_status", "wait"])
                 self.assertEqual("send_message" in tools, arm == "interactive")

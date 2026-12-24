@@ -1,0 +1,6 @@
+[
+  ["adrs-txn-scheduling", "ale-ahc004", "open-cap-set"],
+  ["ale-ahc006", "open-erdos-autocorrelation", "adrs-cloudcast"],
+  ["open-heilbronn-triangle", "adrs-cant-be-late", "ale-ahc002"],
+  ["adrs-llm-sql", "open-extremal-girth5", "ale-ahc009"]
+]

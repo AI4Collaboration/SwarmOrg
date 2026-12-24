@@ -63,7 +63,7 @@ def manifest(tasks, config):
             "settings": {**config, "targets": targets.copy(), "release_seconds": releases.copy()}, "projects": projects}
 
 
-def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native"):
+def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False):
     if type(population) is not int or population < 2:
         raise ValueError("A swarm requires at least two participants")
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
@@ -79,7 +79,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         files.clear()
     brief = [
         "Deliver the projects below by the common deadline. Each contributes equally to the team score.",
-        "Submit a version with submit_evaluation(task). It copies your file now, even if you edit it later.",
+        "Each participant has a separate /workspace. Identical paths there refer to different files.",
+        "Only submitted versions count. submit_evaluation(task) snapshots your own file and shares its result.",
         "Only evaluations delivered by the deadline count. The best public quality per project is retained.",
         "Ties keep the current version. To replace it on a tie, name its job ID in replace_if_tied_with",
         "when first submitting a new version. It must still be current when the result arrives.",
@@ -128,8 +129,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         f"The public evaluation queue has {cfg['workers']} worker(s). Each member can have "
         f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
         "after computation. Identical versions share a job. project_status shows progress and job results. "
-        "Omit job_id or leave it empty for general updates.\n"
-        "Tool calls in one response run in order. Waiting uses one turn and no further inference until it returns. "
+        "Omit job_id or leave it empty for general updates. New results for your submissions also appear "
+        "in the next tool reply, on the board or under your_results if absent elsewhere.\n"
+        "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )
     common = (
@@ -139,6 +141,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "/workspace is private. See /workspace/environment.txt for available resources.\n"
         "A final answer ends your participation.\n\n"
     )
+    if inline_brief:
+        for path in ("/workspace/task.md", "/workspace/environment.txt"):
+            common += f"{path}\n{files[path]}\n"
     opening = {"startup": files, "repository": remote, "objective": objective, "comms_mode": comms_mode}
     delayed = {task: sha256(OBJECTIVES[task].instructions(submit_path=project["path"]).encode()).hexdigest()
                for task, project in objective["projects"].items() if project["release_seconds"]}

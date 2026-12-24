@@ -22,9 +22,7 @@ SCHEMA = "swarmorg-portfolio-interaction-v1"
 
 
 def materials(cfg, n):
-    return portfolio.build_inputs(run._portfolio(cfg), n, comms_mode=cfg["comms"]["mode"],
-                                  turns=cfg["max_turns_per_agent"], timeout=cfg["command_timeout_seconds"],
-                                  seconds=cfg["cohort_seconds"])
+    return run.portfolio_inputs(cfg, run._portfolio(cfg), n)
 
 
 def plan_blocks(cfg, aliases, *, tasks, population, seed, repeats=None):
@@ -243,6 +241,7 @@ def main():
     ap.add_argument("--tasks", nargs="+", required=True)
     ap.add_argument("--populations", type=int, nargs=1, required=True)
     ap.add_argument("--repeats", type=int)
+    ap.add_argument("--workers", type=int, help="Public evaluation workers per team in every arm")
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--max-blocks", type=int, help="Start at most this many pending matched blocks this invocation")
     ap.add_argument("--key-file", type=Path)
@@ -254,6 +253,8 @@ def main():
     if args.max_blocks is not None and args.max_blocks < 1:
         ap.error("--max-blocks must be positive")
     cfg = settings.load_config(args.config)
+    if args.workers is not None:
+        cfg["portfolio"]["workers"] = args.workers
     if args.base_url:
         cfg["api_base"] = args.base_url
     plan, jobs = plan_blocks(cfg, args.models, tasks=args.tasks, population=args.populations[0],

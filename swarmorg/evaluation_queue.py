@@ -87,6 +87,7 @@ class EvaluationQueue:
         self.jobs, self.versions = {}, {}
         self.owners = {}
         self.pending = Counter()
+        self._delivered = {a: [] for a in bus.actors}
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
         self.active = set(bus.actors)
@@ -128,6 +129,24 @@ class EvaluationQueue:
                 state["projects"][task]["opens_in_seconds"] = math.ceil(delay)
         return {**state, "pending_jobs": self.pending.total(),
                 "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
+
+    def tool_updates(self, actor, result):
+        """Show the submitter newly delivered results missing from this reply and the board."""
+        updates = {"portfolio": self.state()}
+        pending = self._delivered[actor]
+        if not pending:
+            return updates
+        shown = {s["job_id"] for s in updates["portfolio"]["projects"].values()}
+        for view in (result, result.get("job", {}), *result.get("recent_jobs", [])):
+            if view.get("state") == "delivered":
+                shown.add(view["job_id"])
+        fields = ("job_id", "task", "valid", "quality", "error")
+        extra = [{k: self.jobs[jid][k] for k in fields if k in self.jobs[jid]}
+                 for jid in pending if jid not in shown]
+        pending.clear()
+        if extra:
+            updates["your_results"] = extra
+        return updates
 
     def response(self, actor, turn):
         self.turns[actor] = turn
@@ -225,6 +244,7 @@ class EvaluationQueue:
             else:
                 self.board.settle(jid)
                 job["error"] = str(result.get("error", "Invalid submission"))[:500]
+            self._delivered[actor].append(jid)
             for signal in self.wake.values():
                 signal.set()
         finally:

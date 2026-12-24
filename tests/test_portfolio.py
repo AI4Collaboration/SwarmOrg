@@ -294,6 +294,65 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(item["started_ms"], item["computed_ms"])
             self.assertGreaterEqual(item["elapsed_ms"] - item["computed_ms"], 9)
 
+    async def test_own_nonleading_and_invalid_results_once_without_polling(self):
+        self.setup_service(config())
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP2)
+            await self.submit(B, CAP, CAP1)
+            await self.submit(B, GIRTH, "{}")
+        self.assertEqual(set(self.q.tool_updates(A, {})), {"portfolio"})
+        reply = self.q.tool_updates(B, {"exit_code": 0})
+        results = {v["job_id"]: v for v in reply["your_results"]}
+        self.assertEqual(set(results), {"j2", "j3"})
+        self.assertEqual(results["j2"], {"job_id": "j2", "task": CAP, "valid": True, "quality": 1})
+        self.assertFalse(results["j3"]["valid"])
+        self.assertIn("error", results["j3"])
+        self.assertNotIn("your_results", self.q.tool_updates(B, {}))
+        self.assertEqual(self.replay()["portfolio"], self.q.summary())
+
+    async def test_no_duplicate_of_explicit_status_or_wait_reply(self):
+        self.setup_service(config())
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(B, CAP, "{}")
+            await self.submit(B, GIRTH, "{}")
+        result = await self.q.dispatch(B, 1, "project_status", {"job_id": "j1"})
+        self.assertEqual([j["job_id"] for j in self.q.tool_updates(B, result)["your_results"]], ["j2"])
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(B, CAP, "[]")
+        recent = await self.q.dispatch(B, 1, "project_status", {})
+        self.assertNotIn("your_results", self.q.tool_updates(B, recent))
+
+    async def test_two_workers_replay_out_of_order_without_regressing_incumbent(self):
+        cfg = config()
+        cfg["portfolio"].update(workers=2, max_pending_per_member=2)
+        self.setup_service(cfg)
+        started = {text: asyncio.Event() for text in (CAP1, CAP2, EDGE)}
+        slow, fast = asyncio.Event(), asyncio.Event()
+
+        async def evaluate(task, text, sb):
+            started[text].set()
+            await (slow if text == CAP1 else fast).wait()
+            return await evaluate_public(task, text, sb)
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                await self.submit(B, CAP, CAP2)
+                self.assertTrue((await self.submit(A, CAP, CAP2))["reused"])
+                await self.submit(A, GIRTH, EDGE)
+                await asyncio.wait_for(started[CAP2].wait(), 1)
+                self.assertTrue(started[CAP1].is_set())
+                self.assertFalse(started[EDGE].is_set())
+                fast.set()
+                await asyncio.wait_for(started[EDGE].wait(), 1)
+                await self.q.dispatch(B, 1, "wait", {"job_id": "j2", "seconds": 1})
+                self.assertEqual(self.q.board.best[CAP], 2)
+                slow.set()
+        self.assertEqual(self.q.board.best[CAP], 2)
+        result = self.replay()
+        self.assertEqual(result["portfolio"], self.q.summary())
+        self.assertEqual(len(result["candidates"]), 3)
+
     async def test_wait_without_inference_message_timeout_result_and_bad_inputs(self):
         self.setup_service(config())
         for args in ({"seconds": -1}, {"seconds": True}, {"seconds": float("nan")},
@@ -605,6 +664,50 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
 
         return await run.run_cohort(task_id="portfolio", cfg=self.cfg, population=2, model_cfg=self.model,
                                     api_key="unused", out_dir=self.root / "fixture", client=Mock(chat_completion=respond))
+
+    async def test_last_turn_signal_allows_ordered_write_and_submit(self):
+        self.cfg["max_turns_per_agent"] = 3
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, n):
+            if actor == B:
+                return []
+            actions = [("bash", {"command": "write"})]
+            if n == 3:
+                actions.append(("submit_evaluation", {"task": CAP}))
+            return actions
+
+        result = await self.fixture(steps)
+        self.assertNotIn("next_turn_is_last", self.replies[A][0])
+        self.assertIs(self.replies[A][1]["next_turn_is_last"], True)
+        self.assertEqual(result["portfolio"]["projects"][CAP]["job_id"], "j1")
+        self.assertEqual(self.n[A], 3)
+
+    async def test_invalid_result_reaches_only_the_submitters_next_tool_reply(self):
+        self.sb.snapshot.return_value = {"ok": True, "candidate": "{}"}
+        delivered = asyncio.Event()
+        evaluate = EvaluationQueue._evaluate
+
+        async def notify(service, *args):
+            await evaluate(service, *args)
+            delivered.set()
+
+        async def steps(actor, n):
+            if actor == A and n == 1:
+                return [("submit_evaluation", {"task": CAP})]
+            if n <= 2 + (actor == A):
+                await asyncio.wait_for(delivered.wait(), timeout=2)
+                return [("bash", {"command": "pwd"})]
+            return []
+
+        with patch.object(EvaluationQueue, "_evaluate", notify):
+            result = await self.fixture(steps)
+        self.assertTrue(result["complete"])
+        self.assertEqual(self.replies[A][1]["your_results"][0]["job_id"], "j1")
+        self.assertFalse(self.replies[A][1]["your_results"][0]["valid"])
+        self.assertNotIn("your_results", self.replies[A][2])
+        self.assertTrue(all("your_results" not in r for r in self.replies[B]))
+        self.assertEqual(result["portfolio"]["public_team_score"], 0)
 
     async def test_partial_then_full_acceptance_continues_until_voluntary_exit_and_replays(self):
         self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE, CAP2)]
