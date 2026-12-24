@@ -1,0 +1,68 @@
+PENALTIES=(0, 0.0001, 0.001, 0.01, 0.03)
+import numpy as np
+from broadcast import BroadCastTopology
+
+def steiner(src,dsts,G,penalty=0):
+    # Dreyfus-Wagner directed subset recurrence. Positive edge costs.
+    nodes=sorted(G)
+    n=len(nodes)
+    index={x:i for i,x in enumerate(nodes)}
+    inf=1e10
+    dist=np.full((n,n),inf)
+    hops=np.tile(np.arange(n),(n,1))
+    np.fill_diagonal(dist,0.0)
+    for u,v,d in G.edges(data=True):
+        dist[index[u],index[v]]=d['cost']+penalty/d['throughput']
+    for k in range(n):
+        via=dist[:,k,None]+dist[k,:]
+        better=via<dist-1e-12
+        hops=np.where(better,hops[:,k,None],hops)
+        dist=np.minimum(dist,via)
+    masks=1<<len(dsts)
+    cost=np.full((masks,n),inf)
+    split=np.zeros((masks,n),dtype=int)
+    root=np.zeros_like(split)
+    for m in range(1,masks):
+        sub=(m-1)&m
+        if not sub:
+            dest=index[dsts[m.bit_length()-1]]
+            root[m]=dest
+            cost[m]=dist[:,dest]
+            continue
+        while sub>m//2:
+            offer=cost[sub]+cost[m^sub]
+            split[m]=np.where(offer<cost[m],sub,split[m])
+            cost[m]=np.minimum(cost[m],offer)
+            sub=(sub-1)&m
+        offers=dist+cost[m]
+        root[m]=np.argmin(offers,axis=1)
+        cost[m]=offers.min(axis=1)
+    paths={}
+    def trace(u,m,route):
+        v=root[m,u]
+        while u!=v:
+            w=hops[u,v]
+            route=route+[[nodes[u],nodes[w],G[nodes[u]][nodes[w]]]]
+            u=w
+        sub=int(split[m,v])
+        if sub:
+            trace(v,sub,route)
+            trace(v,m^sub,route)
+        else:paths[nodes[v]]=route
+    trace(index[src],masks-1,[])
+    return paths,float(cost[-1,index[src]])
+
+def search_algorithm(src,dsts,G,num_partitions):
+    topo=BroadCastTopology(src,dsts,num_partitions)
+    # Rank alternative trees with the documented BCSimulator cost on unit volume.
+    def cost(paths):
+        edges={(u,v) for path in paths.values() for u,v,d in path}
+        def out(u):return {'aws':5,'gcp':7,'azure':16}[u.split(':')[0]]
+        degree={u:sum(a==u for a,b in edges) for u,v in edges}
+        t=max(8/min(G[u][v]['throughput'],out(u)/degree[u]) for u,v in edges)
+        return sum(G[u][v]['cost'] for u,v in edges)+(.54/3600)*t*(len(edges)+1)
+    paths=min((steiner(src,dsts,G,p)[0] for p in PENALTIES),key=cost)
+    for d in dsts:
+        for p in range(num_partitions):
+            topo.set_dst_partition_paths(d,p,paths[d])
+    return topo

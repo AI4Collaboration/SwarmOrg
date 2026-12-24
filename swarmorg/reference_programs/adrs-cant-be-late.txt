@@ -1,0 +1,15 @@
+STREAK=1
+RESERVE=6
+class SpotPolicy:
+    def step(self, spot, last, elapsed, work, task, deadline, overhead, gap, history):
+        left=task-work
+        slack=deadline-elapsed-left
+        if last=="SPOT" and left<=gap and work>0:
+            return "SPOT"
+        if slack < overhead+gap-1e-8:
+            return "ON_DEMAND"
+        if spot and (last!="ON_DEMAND" or sum(history[-STREAK:])==STREAK):
+            return "SPOT"
+        if last=="ON_DEMAND" or slack<=RESERVE:
+            return "ON_DEMAND"
+        return "NONE"

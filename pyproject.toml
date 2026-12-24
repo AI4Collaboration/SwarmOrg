@@ -22,4 +22,4 @@ swarmorg-episodes = "swarmorg.episodes:main"
 include = ["swarmorg*"]
 
 [tool.setuptools.package-data]
-swarmorg = ["config.json", "baselines.json"]
+swarmorg = ["config.json", "baselines.json", "reference_programs/*.txt"]

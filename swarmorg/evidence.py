@@ -216,6 +216,13 @@ def validate_report(rows: list[dict]) -> None:
     conditions = {(r["protocol"], r.get("matrix_sha256"), r.get("sandbox_image_id")) for r in rows}
     if len(conditions) > 1:
         raise ValueError("Mixed experiment fingerprints or sandbox images; analyze each root separately")
+    bases = {
+        (p.get("benchmark_edition"), p.get("benchmark_manifest_sha256"),
+         json.dumps(p.get("normalization"), sort_keys=True))
+        for row in rows if row.get("task") == "portfolio" and (p := row.get("progress"))
+    }
+    if len(bases) > 1:
+        raise ValueError("Mixed portfolio reference scales or benchmark splits")
     seen = set()
     for row in rows:
         if not row["complete"]:

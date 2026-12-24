@@ -189,7 +189,10 @@ def at_tokens(progress: dict, budget: int) -> dict:
         return [r for r in rows if r["tokens"] is not None and r["tokens"] <= budget]
 
     events, records = prefix(progress["candidates"]), prefix(progress["best_so_far"])
-    if "incremental" in progress:
+    if progress.get("task") == "portfolio":
+        from swarmorg.portfolio import summarize_portfolio
+        checkpoint["incremental"] = summarize_portfolio(progress["objective"], events, records)
+    elif "incremental" in progress:
         checkpoint["incremental"] = summarize(events, records, progress["direction"], progress.get("baseline"))
     best = records[-1] if records else None
     if any(c["status"] == "pending_eval" for c in events):

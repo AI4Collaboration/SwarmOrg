@@ -1,0 +1,74 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <queue>
+#include <random>
+#include <string>
+#include <vector>
+using namespace std;
+mt19937 rng(71231);
+int rnd(int n){return rng()%n;}
+constexpr int STEPS=10;
+
+int to[400][4],dist[400],goal;
+double suffix[201][400],mass[400],p;
+void advanceMass(int a){
+    double next[400]={};
+    for(int i=0;i<400;i++){
+        next[to[i][a]]+=(1-p)*mass[i]; next[i]+=p*mass[i];
+    }
+    next[goal]=0; copy(next,next+400,mass);
+}
+int main(){
+    int r,c,x,y;cin>>r>>c>>x>>y>>p;
+    int start=r*20+c;goal=x*20+y;
+    for(int i=0;i<400;i++) for(int &v:to[i]) v=i;
+    for(int a=0;a<2;a++) for(int i=0;i<20-a;i++) for(int j=0;j<19+a;j++){
+        char ch;cin>>ch;
+        int u=20*i+j,v=u+(a?20:1);
+        if(ch=='0') to[u][a]=v,to[v][a+2]=u;
+    }
+    fill(dist,dist+400,999); dist[goal]=0;
+    queue<int> q;q.push(goal);
+    while(!q.empty()){
+        int u=q.front(); q.pop();
+        for(int v:to[u]) if(dist[v]>dist[u]+1) dist[v]=dist[u]+1,q.push(v);
+    }
+    double opt=-1; int sol[200],s[200];
+    for(int run=0;run<STEPS;run++){
+        fill(mass,mass+400,0);mass[start]=1;
+        for(int t=0;t<200;t++){
+            double best=-1e30;
+            for(int a=0;a<4;a++){
+                double z=0;
+                for(int u=0;u<400;u++) z+=mass[u]*(dist[u]-dist[to[u][a]]);
+                z+=rnd(1000)*0.0001*(run%5);
+                if(z>best) best=z,s[t]=a;
+            }
+            advanceMass(s[t]);
+        }
+        for(int sweep=0;sweep<5;sweep++){
+            for(int t=199;t>=0;t--){
+                suffix[t+1][goal]=400-t;
+                for(int u=0;u<400;u++) suffix[t][u]=p*suffix[t+1][u]+(1-p)*suffix[t+1][to[u][s[t]]];
+            }
+            fill(mass,mass+400,0); mass[start]=1;
+            double score=0;
+            for(int t=0;t<200;t++){
+                double best=-1;
+                for(int a=0;a<4;a++){
+                    double z=0;
+                    for(int u=0;u<400;u++) z+=mass[u]*suffix[t+1][to[u][a]];
+                    if(z>best) best=z,s[t]=a;
+                }
+                for(int u=0;u<400;u++) if(to[u][s[t]]==goal) score+=(400-t)*(1-p)*mass[u];
+                advanceMass(s[t]);
+            }
+            if(score>opt) opt=score,copy(s,s+200,sol);
+        }
+    }
+    for(int a:sol) cout<<"RDLU"[a];
+    cout<<endl;
+}

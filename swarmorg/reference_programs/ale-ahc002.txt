@@ -1,0 +1,69 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <queue>
+#include <random>
+#include <string>
+#include <vector>
+using namespace std;
+mt19937 rng(71231);
+int rnd(int n){return rng()%n;}
+constexpr int STEPS=3600;
+
+constexpr int D[]={1,52,-1,-52};
+int tile[2704], value[2704],goal,budget,cap,best;
+bool used[2501];
+vector<int> route,trial,record;
+int dist(int a,int b){return abs(a%52-b%52)+abs(a/52-b/52);}
+void dfs(int u,int gain){
+    if(--budget<0) return;
+    if(goal<0 || dist(u,goal)==1){
+        if(gain>best) best=gain,record=trial;
+    }
+    if(int(trial.size())>=cap || (goal>=0 && dist(u,goal)>cap-int(trial.size())+1)) return;
+    pair<int,int> cand[4]; int n=0;
+    for(int d:D){
+        int v=u+d;
+        if(used[tile[v]]) continue;
+        int deg=0;
+        for(int e:D) deg+=!used[tile[v+e]];
+        int key=(goal<0 ? 15*deg : 4*dist(v,goal))+rnd(44)-value[v]/5;
+        int i=n++;
+        while(i && cand[i-1].first>key) cand[i]=cand[i-1],--i;
+        cand[i]={key,v};
+    }
+    for(int i=0;i<n && budget>0;i++){
+        int v=cand[i].second;
+        used[tile[v]]=true; trial.push_back(v);
+        dfs(v,gain+value[v]);
+        trial.pop_back(); used[tile[v]]=false;
+    }
+}
+int main(){
+    int r,c; cin>>r>>c;
+    fill(begin(tile),end(tile),2500);
+    for(auto a:{tile,value}) for(int i=1;i<=50;i++) for(int j=1;j<=50;j++) cin>>a[52*i+j];
+    route={(r+1)*52+c+1}; used[2500]=used[tile[route[0]]]=true;
+    for(int it=0;it<STEPS;it++){
+        int n=route.size();
+        int l=rnd(n),r=min(n,l+2+rnd(22));
+        if(it%9==0) r=n,l=max(0,n-1-rnd(60));
+        best=0; record.clear();
+        for(int i=l+1;i<r;i++) used[tile[route[i]]]=false,best+=value[route[i]];
+        goal=r==n ? -1:route[r];
+        cap=goal<0 ? 2500:r-l+16;
+        budget=goal<0 ? 2400:300;
+        dfs(route[l],0);
+        if(!record.empty()){
+            route.erase(route.begin()+l+1,route.begin()+r);
+            route.insert(route.begin()+l+1,record.begin(),record.end());
+            r=l+1+record.size();
+        }
+        for(int i=l+1;i<r;i++) used[tile[route[i]]]=true;
+    }
+    for(int i=1;i<int(route.size());i++) for(int k=0;k<4;k++)
+        if(route[i]-route[i-1]==D[k]) cout<<"RDLU"[k];
+    cout<<endl;
+}

@@ -1,0 +1,44 @@
+POWER=0.5
+PROBE=1
+def reorder_dataframe(df):
+    values={k:list(df[k]) for k in df}
+    rows=len(df)
+    # Prefer long fields with few distinct values.
+    def value(k):
+        col=values[k]
+        return (sum(map(len,col))-sum(map(len,set(col))))/(len(set(col))**POWER)
+    order=sorted(df,key=value,reverse=True)
+    if PROBE:
+        # Maximize shared characters exactly within a bounded leading prefix.
+        prefix=[""]*rows
+        rest=order[:10]
+        for i in range(min(5,len(rest))):
+            def incremental(k):
+                new=[a+b for a,b in zip(prefix,values[k])]
+                return sum(map(len,new))-sum(map(len,set(new)))
+            k=max(rest,key=incremental)
+            prefix=[a+b for a,b in zip(prefix,values[k])]
+            rest.remove(k)
+            order.remove(k)
+            order.insert(i,k)
+    if PROBE>=2:
+        # Adjacent exchange, deterministic subsample. Limit the work on wide tables.
+        def merit(o):
+            seq=sorted(''.join(values[k][i] for k in o) for i in range(0,rows,8))
+            hits=0
+            for a,b in zip(seq,seq[1:]):
+                i=0
+                n=min(len(a),len(b))
+                while i<n and a[i]==b[i]:
+                    i+=1
+                hits+=i
+            return hits
+        best=merit(order)
+        for i in range(min(len(order),9)):
+            for j in range(i+1,min(len(order),9)):
+                alt=order.copy()
+                alt[i],alt[j]=alt[j],alt[i]
+                score=merit(alt)
+                if score>best:
+                    order,best=alt,score
+    return df[order]

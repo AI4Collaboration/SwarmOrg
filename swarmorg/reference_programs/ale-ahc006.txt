@@ -1,0 +1,48 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <queue>
+#include <random>
+#include <string>
+#include <vector>
+using namespace std;
+mt19937 rng(71231);
+int rnd(int n){return rng()%n;}
+constexpr int STEPS=60;
+
+int x[2001],y[2001];
+int d(int a,int b){return abs(x[a]-x[b])+abs(y[a]-y[b]);}
+int main(){
+    for(int i=0;i<2000;i++) cin>>x[i]>>y[i];
+    x[2000]=y[2000]=400;
+    vector<int> path={2000,2000};
+    bool chosen[1000]={};
+    for(int it=0;it<50+STEPS;it++){
+        if(it>=50){
+            int skip=path[1+rnd(100)]/2;
+            chosen[skip]=false;
+            erase_if(path,[&](int z){return z/2==skip;});
+        }
+        int best=100000000,a=0,b=0,k=0;
+        for(int order=0;order<1000;order++) if(!chosen[order]){
+            int u=order*2,v=u+1,lo=1000000,at=0;
+            for(int j=1;j<int(path.size());j++){
+                int f=path[j-1],g=path[j],base=d(f,g);
+                int both=d(f,u)+d(u,v)+d(v,g)-base;
+                int separate=lo+d(f,v)+d(v,g)-base;
+                if(both<best) best=both,k=order,a=b=j;
+                if(separate<best) best=separate,k=order,a=at,b=j;
+                int val=d(f,u)+d(u,g)-base;
+                if(val<lo) lo=val,at=j;
+            }
+        }
+        path.insert(path.begin()+b,2*k+1); path.insert(path.begin()+a,2*k); chosen[k]=true;
+    }
+    cout<<50;
+    for(int i=0;i<1000;i++) if(chosen[i]) cout<<" "<<i+1;
+    cout<<endl<<path.size();
+    for(int z:path) cout<<" "<<x[z]<<" "<<y[z];
+    cout<<endl;
+}

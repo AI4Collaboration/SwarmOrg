@@ -15,6 +15,7 @@ SCHEMA = "swarmorg-portfolio-v2"
 LEGACY_SCHEMA = "swarmorg-portfolio-v1"
 REPOSITORY = f"{PROJECT}/shared.git"
 WORKER_MB = 4096
+NORMALIZATION = "swarmorg-split-reference-v1"
 
 
 def manifest(tasks, config):
@@ -87,8 +88,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "A project is accepted when its public result reaches its target.",
         ("When all projects are accepted, only jobs already submitted can still change the score."
          if cfg["freeze_on_acceptance"] else "Accepted work can still improve the score until the deadline."),
-        "The public team score uses the listed metrics. For code, the selected version is tested again",
-        "on unseen cases offline and that quality replaces its public result for final scoring.",
+        "Public feedback uses the listed targets. For code, final scoring tests the selected version",
+        "and a fixed reference program on the same unseen cases. Its target is the reference quality",
+        "on those cases. Exact projects keep the listed target.",
         "For quality x and target t, set d=(x-t)/t when maximizing and d=(t-x)/t when minimizing.",
         "A valid result earns 50 + 50*d/(1+abs(d)) points. Missing or invalid results earn zero.",
         "The single team score is the average across all listed projects. See environment.txt for tools.",
@@ -192,6 +194,58 @@ def team_score(projects, results):
     return total / len(projects)
 
 
+def reference_program(task, project):
+    """Retrieve only the program pinned to this registered task and quality metric."""
+    ref = baseline_for(task, project["objective"]["task_sha256"])
+    if (not ref or ref["metric"] != project["metric"] or ref["metric"] == "exact"
+            or ref.get("reference_cases") != project["reference_cases"]):
+        raise ValueError(f"Missing or incompatible program reference for {task}")
+    data = Path(__file__).with_name("reference_programs").joinpath(f"{task}.txt").read_bytes()
+    if sha256(data).hexdigest() != ref["candidate_sha256"]:
+        raise ValueError(f"Reference program digest mismatch for {task}")
+    return data.decode("utf-8"), ref
+
+
+def outcome_projects(projects, evaluator):
+    """Bind denominators to the same verified split as outcomes. Never mutate the public board."""
+    final, refs = {}, {}
+    for task, project in projects.items():
+        if project["metric"] == "exact":
+            final[task] = project
+            refs[task] = {"split": "exact", "target": project["target"]}
+            continue
+        if evaluator is None:
+            # A private outcome cannot be supplied without its reference.
+            final[task] = {**project, "target": None}
+            refs[task] = {"split": "private", "target": None}
+            continue
+        code, ref = reference_program(task, project)
+        raw = checked_verdict(evaluator.evaluate(task, "private", code, digest=ref["candidate_sha256"]))
+        if not raw["valid"]:
+            raise ValueError(f"Invalid private reference for {task}")
+        target = measure(project, raw)
+        if target <= 0:
+            raise ValueError(f"Expected a positive private reference for {task}")
+        final[task] = {**project, "target": str(target)}
+        refs[task] = {"split": "private", "target": str(target), "metric": project["metric"],
+                      "candidate_sha256": ref["candidate_sha256"], "table_sha256": ref["table_sha256"]}
+    return final, {"schema": NORMALIZATION, "references": refs}
+
+
+def summarize_portfolio(objective, candidates, curve):
+    """Use identical tie accounting at the horizon and at every token checkpoint."""
+    from swarmorg.increments import summarize
+    result = summarize(candidates, curve, "maximize")
+    entries = len({r["project"] for r in curve})
+    result["projects_with_valid_results"] = entries
+    result["within_project_improvements"] = len(curve) - entries - sum(bool(r.get("replaced_tie")) for r in curve)
+    if objective["schema"] != LEGACY_SCHEMA:
+        result["tie_replacements"] = sum(bool(r.get("replaced_tie")) for r in curve)
+        if curve:
+            result["selection_improvements"] -= result["tie_replacements"]
+    return result
+
+
 class Board:
     """Shared public state. Entries advance only at result delivery."""
     def __init__(self, projects, *, freeze=False, drain=True):
@@ -259,7 +313,7 @@ class Board:
 def replay(objective, stream, evaluator):
     """Replay actual delivery order. Holdout data never select an incumbent."""
     from collections import Counter
-    from swarmorg.increments import record_change, summarize
+    from swarmorg.increments import record_change
     from swarmorg.scoring import parse_candidate
 
     projects = objective["projects"]
@@ -271,6 +325,7 @@ def replay(objective, stream, evaluator):
         expected_objective["schema"] = LEGACY_SCHEMA
     if expected_objective != objective:
         raise ValueError("Portfolio does not match registered objectives")
+    final, normalization = outcome_projects(projects, evaluator)
     board = Board.from_objective(objective)
     jobs, phases, candidates, curve = {}, {}, [], []
     seen, outcomes, missing = set(), {}, set()
@@ -381,7 +436,7 @@ def replay(objective, stream, evaluator):
                 outcomes[task] = measure(project, private)
             else:
                 outcomes.pop(task, None)
-        score = None if missing else team_score(projects, outcomes)
+        score = None if missing else team_score(final, outcomes)
         dev = team_score(projects, board.best)
         record = {**event, "dev_score": float(dev), "public_exact": str(dev),
                   "value": float(score) if score is not None else None, "incumbents": board.leaders.copy()}
@@ -392,13 +447,9 @@ def replay(objective, stream, evaluator):
         curve.append(record)
     if any(p not in ("delivered", "cancelled") for p in phases.values()):
         raise ValueError("Unfinished evaluation lifecycle")
-    incremental = summarize(candidates, curve, "maximize")
-    if not legacy:
-        incremental["tie_replacements"] = sum(bool(r.get("replaced_tie")) for r in curve)
-        if curve:
-            incremental["selection_improvements"] -= incremental["tie_replacements"]
+    incremental = summarize_portfolio(objective, candidates, curve)
     return {"task": KEY, "objective": objective, "direction": "maximize", "responses": responses, "tokens": tokens,
-            "team_score": curve[-1]["value"] if curve else 0,
+            "team_score": curve[-1]["value"] if curve else 0, "normalization": normalization,
             "known_tokens": known_tokens, "missing_usage_responses": missing_usage, "counts": dict(counts),
             "candidates": candidates, "best_so_far": curve, "best": curve[-1] if curve else None,
             "incremental": incremental,

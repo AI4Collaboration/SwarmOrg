@@ -1,0 +1,50 @@
+STEPS=960
+def schedule_transactions(w):
+    import numpy as np
+    from collections import defaultdict
+    rnd = np.random.default_rng(0)
+    n = w.num_txns
+    lengths = np.array([t[0][-1] for t in w.txns])
+    conflict = np.full((n,n), -100000, dtype=int)
+    uses = defaultdict(list)
+    for i, txn in enumerate(w.txns):
+        for op,key,pos,_ in txn:
+            uses[key].append((i,pos,op))
+    for actors in uses.values():
+        for i,p,a in actors:
+            for j,q,b in actors:
+                if i != j and (a=='w' or b=='w'):
+                    conflict[i,j]=max(conflict[i,j], p-q+1)
+    # Longest-path recursion under a given permutation; independent replicas.
+    def evaluate(seqs):
+        starts=np.zeros_like(seqs)
+        makes=np.zeros(len(seqs),dtype=int)
+        rows=np.arange(len(seqs))
+        for ids in seqs.T:
+            t=starts[rows,ids]
+            makes=np.maximum(makes,t+lengths[ids])
+            np.maximum(starts,t[:,None]+conflict[ids],out=starts)
+        return makes
+    pop = np.array([np.roll(np.arange(n), i) for i in range(min(n, 48))])
+    vals = evaluate(pop)
+    best = pop[np.argmin(vals)].copy()
+    lower = max(lengths)
+    score = vals.min()
+    rows = np.arange(len(vals))
+    for it in range(STEPS):
+        if score == lower: break
+        trial=pop.copy()
+        a,b=rnd.integers(0,n,size=(2,len(pop)))
+        trial[rows,a],trial[rows,b]=pop[rows,b],pop[rows,a]
+        new=evaluate(trial)
+        take=new<=vals
+        vals[take]=new[take]
+        pop[take]=trial[take]
+        if vals.min()<score:
+            score=vals.min()
+            best=pop[np.argmin(vals)].copy()
+        if it%20==19:
+            worst=np.argsort(vals)[-len(vals)//4:]
+            vals[worst]=score
+            pop[worst]=best
+    return best.tolist()

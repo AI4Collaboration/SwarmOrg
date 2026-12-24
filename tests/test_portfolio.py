@@ -544,9 +544,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await revision(A, "stale", "j1"))["ok"])
             self.assertFalse((await self.q.submit(B, 1, CAP, replace_if_tied_with="j3"))["ok"])
         private = Mock(manifest_sha256="test", image_id="fake", edition="sealed")
-        private.evaluate.side_effect = [{"valid": False, "score": None}, {"valid": True, "score": 1}]
+        private.evaluate.side_effect = [{"valid": True, "score": 1}, {"valid": False, "score": None},
+                                        {"valid": True, "score": 1}]
         report = self.replay(private)
-        self.assertEqual([c.args[2] for c in private.evaluate.call_args_list], ["original", "revision"])
+        self.assertEqual([c.args[2] for c in private.evaluate.call_args_list[1:]], ["original", "revision"])
         self.assertEqual(report["portfolio"], self.q.summary())
         self.assertEqual(report["best"]["job_id"], "j3")
         self.assertTrue(report["best"]["replaced_tie"])
@@ -554,6 +555,9 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["best"]["increment"]["outcome"]["gain_sign"], 1)
         self.assertEqual(report["incremental"]["selection_improvements"], 0)
         self.assertEqual(report["incremental"]["tie_replacements"], 1)
+        self.assertEqual(report["incremental"]["within_project_improvements"], 0)
+        checkpoint = at_tokens(report, report["tokens"])
+        self.assertEqual(checkpoint["incremental"], report["incremental"])
         rows = [json.loads(x) for x in self.stream.getvalue().splitlines()]
         next(row for row in rows if "replace_if_tied_with" in row)["replace_if_tied_with"] = "j2"
         with self.assertRaisesRegex(ValueError, "incumbent"):
@@ -599,9 +603,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(pending["best"]["value"])
         self.assertEqual(at_tokens(pending, 20)["status"], "pending_eval")
         private = Mock(manifest_sha256="test", image_id="fake", edition="sealed")
-        private.evaluate.side_effect = [{"valid": True, "score": 40}, {"valid": False, "score": None}]
+        private.evaluate.side_effect = [{"valid": True, "score": 40}, {"valid": True, "score": 40},
+                                        {"valid": False, "score": None}]
         scored = self.replay(private)
-        self.assertEqual([c.args for c in private.evaluate.call_args_list], [(CODE, "private", "2"), (CODE, "private", "3")])
+        self.assertEqual([c.args for c in private.evaluate.call_args_list[1:]], [(CODE, "private", "2"), (CODE, "private", "3")])
+        self.assertEqual(scored["normalization"]["references"][CODE]["target"], "40")
+        self.assertEqual(scored["best_so_far"][0]["value"], 25)
         self.assertEqual(scored["best"]["incumbents"][CODE], "j3")
         self.assertEqual(scored["best"]["value"], 25)
         self.assertNotIn("held_out", str(self.q.jobs))
@@ -745,6 +752,8 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(row["progress"]["best"]["value"], 50)
             self.assertEqual(row["progress"]["best_so_far"][1]["value"], 50)
             self.assertEqual(row["progress"]["incremental"]["selection_improvements"], 2)
+            self.assertEqual(row["progress"]["incremental"]["projects_with_valid_results"], 2)
+            self.assertEqual(row["progress"]["incremental"]["within_project_improvements"], 1)
             self.assertEqual(sum(a["unused_turns"] for a in row["turn_budget"]["agents"].values()), 94)
         summary = path / "summary.json"
         altered = json.loads(summary.read_bytes())

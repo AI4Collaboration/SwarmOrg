@@ -1,0 +1,81 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <queue>
+#include <random>
+#include <string>
+#include <vector>
+using namespace std;
+mt19937 rng(71231);
+int rnd(int n){return rng()%n;}
+constexpr int STEPS=24000;
+
+struct Node { int go[8]={}, fail=0; vector<int> ids; };
+vector<Node> trie(1);
+int grid[400], countHit[800],score;
+vector<int> hits[40];
+int cell(int line,int pos){return line<20?20*line+pos%20:line-20+20*(pos%20);}
+void rebuild(int line){
+    for(int id:hits[line]) score-=(--countHit[id]==0);
+    hits[line].clear();
+    int u=0;
+    for(int j=0;j<31;j++){
+        u=trie[u].go[grid[cell(line,j)]];
+        for(int id:trie[u].ids){
+            hits[line].push_back(id);
+            score+=(countHit[id]++==0);
+        }
+    }
+}
+int main(){
+    int n,m; cin>>n>>m;
+    vector<string> s(m);
+    for(int id=0;id<m;id++){
+        cin>>s[id]; int u=0;
+        for(char c:s[id]){
+            int a=c-'A';
+            if(!trie[u].go[a]) trie[u].go[a]=trie.size(),trie.emplace_back();
+            u=trie[u].go[a];
+        }
+        trie[u].ids.push_back(id);
+    }
+    queue<int> q;
+    for(int v:trie[0].go) if(v) q.push(v);
+    while(!q.empty()){
+        int u=q.front();q.pop();
+        for(int a=0;a<8;a++){
+            int &v=trie[u].go[a], f=trie[trie[u].fail].go[a];
+            if(!v){v=f;continue;}
+            trie[v].fail=f; q.push(v);
+            for(int k:trie[f].ids) trie[v].ids.push_back(k);
+        }
+    }
+    for(int &a:grid) a=rnd(8);
+    for(int i=0;i<40;i++) rebuild(i);
+    int best=score, ans[400]; copy(grid,grid+400,ans);
+    for(int it=0;it<STEPS && best<m;it++){
+        int id=rnd(m);
+        while(countHit[id]) id=rnd(m);
+        int l=0,p=0,cost=999;
+        for(int j=0;j<30;j++){
+            int a=rnd(40),b=rnd(20),err=0;
+            for(int t=0;t<int(s[id].size());t++) err+=grid[cell(a,b+t)]!=s[id][t]-'A';
+            if(err<cost) cost=err,l=a,p=b;
+        }
+        int lines[13]={l},k=1,prev=score,old[12];
+        for(int t=0;t<int(s[id].size());t++){
+            int z=cell(l,p+t); old[t]=grid[z]; grid[z]=s[id][t]-'A';
+            if(grid[z]!=old[t]) lines[k++]=l<20?20+z%20:z/20;
+        }
+        for(int j=0;j<k;j++) rebuild(lines[j]);
+        double temp=1.8*pow(0.06,(it%6000)/6000.0);
+        if(score<prev && rnd(1000000)>=1e6*exp((score-prev)/temp)){
+            for(int t=0;t<int(s[id].size());t++) grid[cell(l,p+t)]=old[t];
+            for(int j=0;j<k;j++) rebuild(lines[j]);
+        }
+        if(score>best) best=score,copy(grid,grid+400,ans);
+    }
+    for(int i=0;i<400;i++) cout<<char('A'+ans[i])<<(i%20==19?"\n":"");
+}
