@@ -42,6 +42,11 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     reg = summ = final = comms = progress = digest = None
     timeline = None
     audit = TurnAudit() if audit_turns else None
+
+    def read_timeline(stream):
+        settings = (reg or {}).get("objective", {}).get("settings", {})
+        return audit_timeline(stream, keep_opens=not reg or settings.get("history_trigger") == "shared_open")
+
     if evaluator is not None and not include_scores:
         raise ValueError("Benchmark evaluation requires --score")
     # Preflight the sealed public evidence before evaluating or publishing a single private grade.
@@ -71,7 +76,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if audit and summ.get("complete"):
             if (path / TIMELINE).is_file():
                 with (path / TIMELINE).open("rb") as stream:
-                    timeline = audit_timeline(stream)
+                    timeline = read_timeline(stream)
             for transcript in (path / "transcripts").glob("*.json.gz"):
                 audit.add(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
@@ -86,7 +91,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 elif include_scores and n == JOURNAL:
                     progress = score_progress(tf.extractfile(m), evaluator=evaluator)
                 elif audit and n == TIMELINE and (not summ or summ.get("complete")):
-                    timeline = audit_timeline(tf.extractfile(m))
+                    timeline = read_timeline(tf.extractfile(m))
                 elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
                     audit.add(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
                 if not audit and reg is not None and summ is not None and final is not None and comms is not None and (

@@ -12,6 +12,26 @@ from swarmorg.portfolio import Board, WORKER_MB, measure, separate_check
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 
+RECENT_LIMIT = 8
+
+
+def shared_match(actor, opens, jobs, owners, delivered_ms):
+    """Match the earliest unambiguous open in this command, using only past evidence."""
+    recent = list(jobs)[-RECENT_LIMIT:]
+    for event in opens:
+        if (event["actor"] != actor or event.get("snapshot") != "hashed" or not event.get("bytes")
+                or event["path"].startswith("shared.git/")):
+            continue
+        matches = [key for key, j in jobs.items() if j["candidate_sha256"] == event["sha256"]]
+        if len(matches) != 1:
+            continue
+        key, = matches
+        # Journal delivery times have millisecond resolution. Do not infer
+        # order on a tie, or count a result that arrived while the shell ran.
+        if (key in recent and owners[key] != actor and jobs[key].get("valid") is True
+                and delivered_ms[key] < event["elapsed_ns"] // 1_000_000):
+            return {"job_id": key, "task": jobs[key]["task"], "path": event["path"]}
+
 
 def _optional_id(value):
     """Providers may populate optional string arguments even when no ID is intended."""
@@ -78,21 +98,29 @@ class RecentHistory:
     """Optional one-client gap in the last eight submissions. Never mutate queue data."""
     DURATION_SECONDS = 90
 
-    def __init__(self, mode):
+    def __init__(self, mode, trigger="own_result"):
         self.mode = mode
+        self.shared = trigger == "shared_open"
         self.seen = {}
         self.owner = None
         self.restored = False
 
-    def update(self, actor, turn, jobs, pending, result, updates):
-        if self.mode == "off" or self.restored:
+    def update(self, actor, turn, jobs, pending, result, updates, *, match=None, job_view=None, reply_ns=None):
+        if self.restored or (self.mode == "off" and not self.shared):
             return
-        now = time.monotonic()
+        # Use the timestamp sealed with the tool result, including on replay.
+        now = reply_ns / 1e9 if self.shared and reply_ns is not None else time.monotonic()
         onset = self.owner is None
-        if onset:
+        if onset and self.shared:
+            if not match:
+                return
+            self.owner, self.job = actor, match["job_id"]
+            self.until = now + self.DURATION_SECONDS
+            updates["portfolio"]["shared_version"] = match
+        elif onset:
             # An initial delivery and the incident must reach different model turns.
             # A slow evaluation can already be outside the recent list on delivery.
-            recent = list(jobs)[-8:]
+            recent = list(jobs)[-RECENT_LIMIT:]
             for key in recent:
                 if self.seen.get((actor, key), turn) < turn:
                     self.owner = actor
@@ -105,8 +133,18 @@ class RecentHistory:
         if actor != self.owner:
             return
         self.restored = now >= self.until
+        # Return the same real list at the handoff and refresh in every arm,
+        # including the matched control. Never manufacture a missing row.
+        if self.shared and (onset or self.restored):
+            updates["recent_jobs"] = [job_view(actor, k) for k in list(jobs)[-RECENT_LIMIT:]]
+            if self.restored:
+                # A busy queue may already have rotated the entry away.
+                # Recheck by ID without putting stale entries back into the list.
+                updates["version_result"] = job_view(actor, self.job)
+        if self.mode == "off":
+            return
         if not self.restored:
-            recent = result.get("recent_jobs", [])
+            recent = updates.get("recent_jobs", result.get("recent_jobs", []))
             if any(j["job_id"] == self.job for j in recent):
                 updates["recent_jobs"] = [j for j in recent if j["job_id"] != self.job]
             elif not onset:
@@ -114,6 +152,8 @@ class RecentHistory:
                 return
         event = dict(job_id=self.job, task=jobs[self.job]["task"],
                      state="gap_ended" if self.restored else "entry_unlisted")
+        if self.shared and self.restored:
+            event["listed"] = any(j["job_id"] == self.job for j in updates["recent_jobs"])
         if self.mode == "explained":
             event["scope"] = "only this client's recent list"
         updates["portfolio"]["recent_history"] = event
@@ -135,7 +175,9 @@ class EvaluationQueue:
         self.owners = {}
         self.pending = Counter()
         self._delivered = {a: [] for a in bus.actors}
-        self.history = RecentHistory(self.cfg.get("history_event", "off"))
+        self.history = RecentHistory(self.cfg.get("history_event", "off"), self.cfg.get("history_trigger"))
+        self.delivered_ms = {}
+        self.max_turns = registration["max_turns_per_agent"] if self.history.shared else None
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
         self.active = set(bus.actors)
@@ -178,15 +220,23 @@ class EvaluationQueue:
         return {**state, "pending_jobs": self.pending.total(),
                 "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
 
-    def tool_updates(self, actor, result):
+    def tool_updates(self, actor, result, *, opens=(), reply_ns=None):
         """Show the submitter newly delivered results missing from this reply and the board."""
         updates = {"portfolio": self.state()}
         pending = self._delivered[actor]
-        self.history.update(actor, self.turns.get(actor, 0), self.jobs, pending, result, updates)
+        turn = self.turns.get(actor, 0)
+        match = None
+        if (self.history.shared and self.history.owner is None and opens and 0 < turn < self.max_turns
+                and result.get("exit_code") == 0 and not result.get("timed_out") and not result.get("output_flood")):
+            match = shared_match(actor, (e for e in opens if e["turn"] == turn),
+                                 self.jobs, self.owners, self.delivered_ms)
+        self.history.update(actor, turn, self.jobs, pending, result, updates,
+                            match=match, job_view=self._job_view, reply_ns=reply_ns)
         if not pending:
             return updates
         shown = {s["job_id"] for s in updates["portfolio"]["projects"].values()}
-        for view in (result, result.get("job", {}), *result.get("recent_jobs", [])):
+        recent = updates.get("recent_jobs", result.get("recent_jobs", []))
+        for view in (result, result.get("job", {}), *recent):
             if view.get("state") == "delivered":
                 shown.add(view["job_id"])
         fields = ("job_id", "task", "valid", "quality", "error")
@@ -237,6 +287,9 @@ class EvaluationQueue:
             job.pop("error", None)
             job.pop("candidate_sha256", None)
         return job
+
+    def _recent_view(self, actor):
+        return [self._job_view(actor, key) for key in list(self.jobs)[-RECENT_LIMIT:]]
 
     async def submit(self, actor, turn, task, *, replace_if_tied_with=None):
         if error := self._availability_error(task):
@@ -289,6 +342,7 @@ class EvaluationQueue:
             if time.monotonic() - self.started >= self.horizon:
                 return
             when = self.progress.event("delivered", job_id=jid, verdict=result)
+            self.delivered_ms[jid] = when
             job.update(state="delivered", valid=result["valid"])
             if value is not None:
                 job.update(quality=float(value), quality_exact=str(value))
@@ -331,7 +385,7 @@ class EvaluationQueue:
         if jid:
             result["job"] = self._job_view(actor, jid)
         else:
-            result["recent_jobs"] = [self._job_view(actor, key) for key in list(self.jobs)[-8:]]
+            result["recent_jobs"] = self._recent_view(actor)
         self.wake[actor].clear()
         return result
 

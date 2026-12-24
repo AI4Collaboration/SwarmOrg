@@ -66,6 +66,8 @@ def _portfolio(cfg):
     if cfg.get("pilot_stage") or cfg.get("ablation_mode"):
         raise ValueError("A portfolio requires a separate study")
     joint = portfolio.manifest(cfg["portfolio_tasks"], cfg["portfolio"])
+    if cfg["comms"]["mode"] == "independent" and joint["settings"].get("history_trigger") == "shared_open":
+        raise ValueError("shared_open requires shared project storage")
     if any(p["release_seconds"] >= cfg["cohort_seconds"] for p in joint["projects"].values()):
         raise ValueError("All projects must open before the deadline")
     return joint
@@ -75,7 +77,8 @@ def portfolio_inputs(cfg, joint, population):
     """Build exactly the same opening for the preview and the live cohort."""
     return portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
                                   turns=cfg["max_turns_per_agent"], timeout=cfg["command_timeout_seconds"],
-                                  seconds=cfg["cohort_seconds"], inline_brief=cfg.get("portfolio_inline_brief", False))
+                                  seconds=cfg["cohort_seconds"], inline_brief=cfg.get("portfolio_inline_brief", False),
+                                  **settings.response_bash_override(cfg))
 
 
 def _matrix_digest(cfg):

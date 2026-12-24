@@ -430,6 +430,10 @@ def handle_exec(msg: dict) -> dict:
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
                     del masked[path]
             ACTOR_TURNS[actor] = msg["turn"]
+            if msg.get("per_command_opens"):
+                # A failed first shell and a successful retry may open the
+                # same inode in a single turn. Drain occurs before actor unlock.
+                OPENS.seen.pop(actor, None)
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(sfd,), start_new_session=True)
             with PROCS_LOCK:
                 ACTIVE_PROCS.add(proc)
@@ -938,6 +942,7 @@ class SwarmOrgSandbox:
         sb = self.cfg["sandbox"]
         return await self._call({
             "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
+            "per_command_opens": self.cfg.get("portfolio", {}).get("history_trigger") == "shared_open",
             "cohort_elapsed": 0 if self._release_start is None else time.monotonic() - self._release_start,
             "candidate_path": candidate_path, "candidate_bytes": MAX_CANDIDATE_BYTES,
             "command_memory_limit_mb": sb["command_memory_limit_mb"],

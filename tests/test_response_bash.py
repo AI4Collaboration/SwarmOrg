@@ -24,6 +24,9 @@ class ResponseBashTests(unittest.IsolatedAsyncioTestCase):
             run.cohort_tools(cfg)
         cfg["portfolio_tasks"] = self.cfg["portfolio_tasks"]
         inputs = portfolio_study.materials(cfg, 2)
+        env = "/workspace/environment.txt"
+        self.assertIn("share 31.5 seconds", inputs["startup"]["Research01"][env])
+        self.assertNotIn("seconds of wall time", portfolio_study.materials(self.cfg, 2)["startup"]["Research01"][env])
 
         def record(c):
             return run._registration(inputs, c, self.model, {}, run.cohort_tools(c), 1)

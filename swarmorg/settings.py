@@ -45,7 +45,7 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
             elif isinstance(cfg.get(key), dict):
-                optional = {"history_event", "separate_local_checks"} if key == "portfolio" else set()
+                optional = {"history_event", "history_trigger", "separate_local_checks"} if key == "portfolio" else set()
                 if not isinstance(value, dict) or value.keys() - cfg[key].keys() - optional:
                     raise ValueError(f"Invalid {key} settings")
                 cfg[key].update(value)

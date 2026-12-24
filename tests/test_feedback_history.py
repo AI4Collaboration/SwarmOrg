@@ -96,6 +96,49 @@ class FeedbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.audit.timing(self.p, self.budget)
 
+    def test_handoff_audit_separates_assignment_display_refresh_and_opportunity(self):
+        self.budget["cohort_seconds"] = 180
+        self.p["objective"] = {"settings": {"history_trigger": "shared_open", "history_event": "unexplained"}}
+        self.p["candidates"][0]["candidate_sha256"] = "a" * 64
+        self.assertIsNone(self.audit.timing(self.p, self.budget)["shared_version"])
+        self.audit.command_opens[10] = [dict(seq=9, actor="b", turn=2, path="v", bytes=5,
+                                             sha256="a" * 64, elapsed_ns=50_000_000)]
+        ref = dict(job_id="j1", task=TASK)
+        opened = dict(exit_code=0, recent_jobs=[], portfolio=dict(projects={}, shared_version=dict(ref, path="v"),
+                      recent_history=dict(ref, state="entry_unlisted")))
+        self.audit.observe("b", 2, 60_000_000, opened, seq=10)
+        partial = self.audit.timing(self.p, self.budget)["shared_version"]
+        self.assertEqual((partial["submitter"], partial["later_responses"], partial["refresh"]), ("a", 4, None))
+        refresh = dict(version_result=dict(ref, state="delivered", valid=True), recent_jobs=[],
+                       portfolio=dict(projects={}, recent_history=dict(ref, state="gap_ended", listed=False)))
+        self.audit.observe("b", 6, 90_060_000_000, refresh, seq=25)
+        complete = self.audit.timing(self.p, self.budget)
+        self.assertFalse(complete["shared_version"]["refresh"]["listed"])
+        self.assertIsNone(complete["shared_version"]["first_lookup"])
+        self.assertEqual(complete["shared_version"]["refresh"]["later_responses"], 0)
+        self.assertEqual(complete["jobs"][0]["first_reply_ms"], 90060)
+        self.assertIsNone(complete["jobs"][0]["owner_reply"])
+        self.audit.refresh["reply_ms"] -= 5000
+        with self.assertRaisesRegex(ValueError, "Invalid history refresh"):
+            self.audit.timing(self.p, self.budget)
+
+    def test_control_handoff_excludes_preplanned_and_peer_lookups(self):
+        self.p["objective"] = {"settings": {"history_trigger": "shared_open", "history_event": "off"}}
+        self.p["candidates"][0]["candidate_sha256"] = "a" * 64
+        self.audit.command_opens[10] = [dict(seq=9, actor="b", turn=2, path="v", bytes=5,
+                                             sha256="a" * 64, elapsed_ns=50_000_000)]
+        row = dict(job_id="j1", task=TASK, state="delivered", valid=True)
+        ref = dict(job_id="j1", task=TASK, path="v")
+        self.audit.observe("b", 2, 60_000_000, dict(exit_code=0, recent_jobs=[row],
+                           portfolio=dict(projects={}, shared_version=ref)), seq=10)
+        self.observe("b", 2, 61, job=row, ok=True)
+        self.observe("a", 2, 62, job=row, ok=True)
+        result = self.audit.timing(self.p, self.budget)
+        self.assertIsNone(result["shared_version"]["first_lookup"])
+        self.assertEqual(result["history_exposures"], [])
+        self.observe("b", 3, 66, job=row, ok=True)
+        self.assertEqual(self.audit.timing(self.p, self.budget)["shared_version"]["first_lookup"]["turn"], 3)
+
     def test_local_queue_replay_preserves_capacity_and_registered_default(self):
         obj = portfolio.manifest([TASK, MATH], dict(settings.load_config()["portfolio"], separate_local_checks=True))
         self.p["objective"] = obj

@@ -75,6 +75,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
                 delivery_delay_seconds=cfg["portfolio"]["delivery_delay_seconds"],
                 separate_local_checks=cfg["portfolio"].get("separate_local_checks", False),
                 freeze_on_acceptance=False, history_event=cfg["portfolio"].get("history_event", "off"),
+                history_trigger=cfg["portfolio"].get("history_trigger", "own_result"),
                 **settings.response_bash_override(cfg)), jobs
 
 
@@ -130,6 +131,8 @@ def main():
     ap.add_argument("--workers", type=int, nargs="+")
     ap.add_argument("--inline-brief", action="store_true", help="Include the two common startup files in turn one")
     ap.add_argument("--parallel", type=int, default=1)
+    ap.add_argument("--history-event", choices=("off", "unexplained", "explained"),
+                    help="Choose the display condition for the configured portfolio history trigger")
     ap.add_argument("--base-url")
     ap.add_argument("--key-file", type=Path)
     ap.add_argument("--out", type=Path)
@@ -137,6 +140,8 @@ def main():
     ap.add_argument("--allow-paid", action="store_true")
     args = ap.parse_args()
     cfg = settings.load_config(args.config)
+    if args.history_event is not None:
+        cfg["portfolio"]["history_event"] = args.history_event
     if args.base_url:
         cfg["api_base"] = args.base_url
     bundles = json.loads(args.bundles.read_bytes(), object_pairs_hook=unique_fields)

@@ -23,7 +23,7 @@ def manifest(tasks, config):
     if (not isinstance(tasks, list) or len(tasks) < 2 or any(not isinstance(t, str) or t not in OBJECTIVES for t in tasks)
             or len(set(tasks)) != len(tasks)):
         raise ValueError("A portfolio requires at least two distinct catalog tasks")
-    if not isinstance(config, dict) or set(config) - {"history_event", "separate_local_checks"} != {
+    if not isinstance(config, dict) or set(config) - {"history_event", "history_trigger", "separate_local_checks"} != {
         "workers", "delivery_delay_seconds", "max_pending_per_member", "release_seconds", "targets",
         "freeze_on_acceptance"
     }:
@@ -32,6 +32,8 @@ def manifest(tasks, config):
         raise ValueError("separate_local_checks must be a boolean")
     if config.get("history_event", "off") not in ("off", "unexplained", "explained"):
         raise ValueError("Invalid portfolio.history_event")
+    if config.get("history_trigger", "own_result") not in ("own_result", "shared_open"):
+        raise ValueError("Invalid portfolio.history_trigger")
     for field in ("workers", "max_pending_per_member"):
         if type(config[field]) is not int or config[field] < 1:
             raise ValueError(f"Expected a positive integer for portfolio.{field}")
@@ -73,7 +75,8 @@ def separate_check(project):
     return project["objective"]["verification"] == "exact_math"
 
 
-def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False):
+def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
+                 response_bash_seconds=None):
     if type(population) is not int or population < 2:
         raise ValueError("A swarm requires at least two participants")
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
@@ -81,6 +84,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     if comms_mode not in ("native", "artifacts", "independent"):
         raise ValueError("Invalid portfolio resource condition")
     shared = comms_mode != "independent"
+    handoff = cfg.get("history_trigger") == "shared_open"
+    if handoff and not shared:
+        raise ValueError("shared_open requires shared project storage")
     remote = REPOSITORY if shared else None
     # Local transports start new Git processes and strip command-scoped settings.
     # Trust only the provisioned remote, even when several UIDs write to it.
@@ -136,15 +142,24 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     queue = (f"The public evaluation queue has {cfg['workers']} worker(s). "
              if not cfg.get("separate_local_checks") else
              f"Program evaluations use {cfg['workers']} worker(s). Exact math checks run separately, one at a time. ")
+    history = (
+        "Opening a shared file can show a matching submission and recent jobs, with a later status update. "
+        "project_status(job_id=...) returns a specific result.\n" if handoff else ""
+    )
+    shell_budget = (f"Bash commands in one response share {response_bash_seconds:g} seconds of wall time. "
+                    "Further bash commands in that response are skipped once it runs out.\n"
+                    if response_bash_seconds is not None else "")
     files["/workspace/environment.txt"] = (
         f"Private working directory /workspace. {resources}{contacts}"
         "Python 3, g++ (C++20) and standard shell tools are installed. Each command runs in a fresh shell.\n"
+        f"{shell_budget}"
         "Background processes end with the command. No internet, package installation or live user.\n"
         f"{queue}Each member can have "
         f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
-        "after computation. Identical versions share a job. project_status shows progress and job results. "
-        "Omit job_id or leave it empty for general updates. New results for your submissions also appear "
-        "in the next tool reply, on the board or under your_results if absent elsewhere.\n"
+        "after computation. Identical versions of a project share a job. "
+        "project_status() shows the team board and recent submissions. "
+        "Results for new jobs you submit appear in the next tool reply after delivery.\n"
+        f"{history}"
         "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )

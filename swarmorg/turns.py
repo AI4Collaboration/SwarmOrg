@@ -70,7 +70,7 @@ class TurnAudit:
                     raise ValueError(f"Unmatched tool result for {actor}")
                 result = json.loads(msg["content"])
                 if stamp:
-                    self.feedback.observe(actor, turn, stamp["elapsed_ns"], result)
+                    self.feedback.observe(actor, turn, stamp["elapsed_ns"], result, seq=stamp["seq"])
                 current, sep, cap = result.get("turn", "").partition("/")
                 if not sep or current != str(turn):
                     raise ValueError(f"Inconsistent tool turn for {actor}")
@@ -106,6 +106,7 @@ class TurnAudit:
                 or sum(timeline["close_write_snapshots"].values()) != (0 if close_count is None else close_count)
                 or timeline["messages"] != self.stamps):
             raise ValueError("Missing or inconsistent cohort timeline")
+        self.feedback.command_opens = timeline.get("command_opens", {})
         report = {"clock": CLOCK, "events": timeline["events"], "project_opens": timeline["opens"],
                   "first_project_open": timeline["first"]}
         if close_count is not None:

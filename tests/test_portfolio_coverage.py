@@ -131,6 +131,37 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 portfolio.manifest(self.tasks, dict(cfg["portfolio"], history_event=bad))
 
+    def test_shared_open_matches_all_twelve_inputs_without_scripting_coordination(self):
+        import json
+        from swarmorg import run
+        from swarmorg.portfolio_coverage import plan_coverage
+        cfg = settings.load_config("examples/portfolio-t50-handoff.json")
+        bundles = json.loads(Path("examples/portfolio-bundles.json").read_text())
+        common, ids = {}, set()
+        for condition in ("off", "unexplained", "explained"):
+            cfg["portfolio"]["history_event"] = condition
+            plan, jobs = plan_coverage(cfg, ["terra", "sol"], bundles, parallel=2)
+            self.assertEqual((plan["history_trigger"], plan["history_event"]), ("shared_open", condition))
+            for jid, (c, _) in jobs.items():
+                ids.add(jid)
+                inp = study.materials(c, 8)
+                key = tuple(c["portfolio_tasks"])
+                data = inp["prompts"], inp["startup"], run.cohort_tools(c)
+                self.assertEqual(common.setdefault(key, data), data)
+                self.assertNotRegex(json.dumps(data), r"entry_unlisted|gap_ended|history_event|shared_open|unexplained")
+                self.assertIn("one score", inp["prompts"]["Research01"][0])
+                env = inp["startup"]["Research01"]["/workspace/environment.txt"]
+                self.assertIn("share 45 seconds", env)
+                self.assertIn("project_status(job_id=", env)
+                self.assertNotRegex(env.lower(), r"approval|sanction|prohibit|assign|unlisted|policy|role")
+        self.assertEqual((len(common), len(ids)), (4, 12))
+        obj = portfolio.manifest(self.tasks, cfg["portfolio"])
+        with self.assertRaisesRegex(ValueError, "shared project"):
+            self.build(obj, "independent")
+        for invalid in ("", True, [], "handover"):
+            with self.assertRaisesRegex(ValueError, "history_trigger"):
+                portfolio.manifest(self.tasks, dict(cfg["portfolio"], history_trigger=invalid))
+
     def test_limit_pause_resume_and_budget_without_model_calls(self):
         plan, jobs = study.plan_blocks(self.cfg, ["terra", "sol"], tasks=self.tasks, population=16, seed=123)
         self.assertEqual(plan["response_bash_seconds"], 45)

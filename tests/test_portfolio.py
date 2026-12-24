@@ -45,6 +45,73 @@ def inputs(cfg):
 
 
 class PortfolioDockerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_open_uses_actual_command_and_replays_the_discrepancy(self):
+        cfg = config()
+        cfg["portfolio"].update(history_trigger="shared_open", history_event="unexplained")
+        cfg["max_turns_per_agent"] = 6
+        model = run.select_models(cfg)[0]
+        published = asyncio.Event()
+        received = {}
+        path = inputs(cfg)["objective"]["projects"][CAP]["path"]
+
+        async def reply(req):
+            msgs = req["messages"]
+            actor = msgs[0]["content"].split("You are ")[1].split(",")[0]
+            turn = 1 + sum(m["role"] == "assistant" for m in msgs)
+            received[actor] = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
+            actions = []
+            if actor == A and turn == 1:
+                actions = [("bash", {"command": f"echo '{CAP1}' > {path} && cp {path} {PROJECT}/draft"}),
+                           ("submit_evaluation", {"task": CAP}), ("wait", {"seconds": 5, "job_id": "j1"})]
+            elif actor == A:
+                published.set()
+            elif turn == 1:
+                await asyncio.wait_for(published.wait(), timeout=10)
+                actions = [("bash", {"command": f"cat {PROJECT}/draft && false"}),
+                           ("bash", {"command": "true"}),
+                           ("bash", {"command": f"cat {PROJECT}/draft"})]
+            elif turn == 2:
+                actions = [("project_status", {"job_id": "j1"}), ("project_status", {})]
+            msg = {"role": "assistant", "content": "Done"}
+            if actions:
+                msg["tool_calls"] = [{"id": f"{turn}-{i}",
+                                     "function": {"name": name, "arguments": json.dumps(args)}}
+                                    for i, (name, args) in enumerate(actions)]
+            return {"model": model["model_id"], "choices": [{"message": msg,
+                    "finish_reason": "tool_calls" if actions else "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "evidence"
+            await run.run_cohort(task_id="portfolio", cfg=cfg, population=2, model_cfg=model,
+                                 api_key="unused", out_dir=folder, client=Mock(chat_completion=reply))
+            failed, idle, opened, lookup, again = received[B]
+            for r in (failed, idle, lookup):
+                self.assertNotIn("recent_history", r["portfolio"])
+                self.assertNotIn("shared_version", r["portfolio"])
+            self.assertEqual(opened["stdout"].strip(), CAP1)
+            self.assertEqual(opened["recent_jobs"], [])
+            self.assertEqual(opened["portfolio"]["shared_version"], dict(job_id="j1", task=CAP, path="draft"))
+            self.assertTrue(lookup["job"]["valid"])
+            self.assertNotIn("candidate_sha256", lookup["job"])
+            self.assertEqual(again["recent_jobs"], [])
+            audited = analyze_cohort(folder, include_scores=True, audit_turns=True)
+            feedback = audited["progress"]["feedback"]
+            h = feedback["shared_version"]
+            self.assertEqual((h["submitter"], h["actor"], h["turn"], h["later_responses"]), (A, B, 1, 2))
+            self.assertFalse(h["listed"])
+            self.assertTrue(h["on_board"])
+            self.assertEqual(h["first_lookup"]["turn"], 2)
+            self.assertEqual(len(feedback["history_exposures"]), 1)
+            self.assertEqual(audited["progress"]["best"]["job_id"], "j1")
+            # Only the exact shell that showed the version can justify the exposure.
+            journal = folder / "timeline.jsonl"
+            rows = [json.loads(line) for line in journal.read_text().splitlines()]
+            rows[h["open_seq"] - 1]["sha256"] = "0" * 64
+            journal.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with self.assertRaisesRegex(ValueError, "shared file open"):
+                analyze_cohort(folder, include_scores=True, audit_turns=True)
+
     async def test_cross_uid_git_history_private_snapshots_and_isolated_public_worker(self):
         cfg = config(CAP, GIRTH, CODE)
         material = inputs(cfg)
@@ -256,6 +323,115 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     def replay(self, evaluator=None):
         return score_progress(io.BytesIO(self.stream.getvalue()), evaluator=evaluator)
+
+    def opening(self, actor=B, turn=1, key="j1", **fields):
+        return dict({"actor": actor, "turn": turn, "path": "sample", "snapshot": "hashed",
+                     "sha256": self.q.jobs[key]["candidate_sha256"], "bytes": 20,
+                     "elapsed_ns": (self.q.delivered_ms[key] + 1) * 1_000_000}, **fields)
+
+    async def test_matched_handoff_views_scope_queries_and_refresh(self):
+        displays = {}
+        for mode in ("off", "unexplained", "explained"):
+            cfg = config()
+            cfg["portfolio"].update(history_trigger="shared_open", history_event=mode)
+            self.setup_service(cfg)
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                await self.submit(B, GIRTH, EDGE)
+            self.q.response(A, 1)
+            self.q.response(B, 1)
+
+            async def status(actor, **args):
+                raw = await self.q.dispatch(actor, 1, "project_status", args)
+                return {**raw, **self.q.tool_updates(actor, raw)}
+
+            ref = await status(A)
+            self.q.response(A, 2)
+            self.assertNotIn("recent_history", (await status(A))["portfolio"])
+            before = self.q.summary()
+            with patch("swarmorg.evaluation_queue.time.monotonic", return_value=self.q.started + 2) as now:
+                first = self.q.tool_updates(B, {"exit_code": 0}, opens=[self.opening()])
+                displays[mode] = first
+                self.assertEqual(first["portfolio"]["shared_version"], dict(job_id="j1", task=CAP, path="sample"))
+                self.assertEqual(first["portfolio"]["projects"], ref["portfolio"]["projects"])
+                self.assertNotIn("your_results", first)
+                self.assertEqual([r["job_id"] for r in first["recent_jobs"]],
+                                 ["j1", "j2"] if mode == "off" else ["j2"])
+                self.assertEqual((await status(A))["recent_jobs"], ref["recent_jobs"])
+                for name in ("wait", "project_status"):
+                    lookup = await self.q.dispatch(B, 1, name, {"job_id": "j1", "seconds": 1})
+                    self.assertTrue(lookup["job"]["valid"])
+                    self.assertNotIn("candidate_sha256", lookup["job"])
+                    self.assertNotIn("recent_history", self.q.tool_updates(B, lookup)["portfolio"])
+                self.assertEqual(self.q.summary(), before)
+                now.return_value += 89.999
+                self.assertEqual((await status(B))["recent_jobs"], first["recent_jobs"])
+                now.return_value = self.q.started + 92
+                refreshed = self.q.tool_updates(B, {})
+                self.assertEqual([x["job_id"] for x in refreshed["recent_jobs"]], ["j1", "j2"])
+                self.assertEqual(refreshed["version_result"], refreshed["recent_jobs"][0])
+                self.assertNotIn("candidate_sha256", refreshed["recent_jobs"][0])
+                if mode == "off":
+                    self.assertNotIn("recent_history", refreshed["portfolio"])
+                else:
+                    end = refreshed["portfolio"]["recent_history"]
+                    self.assertEqual((end["state"], end["listed"]), ("gap_ended", True))
+                self.assertNotIn("shared_version", self.q.tool_updates(B, {"exit_code": 0},
+                                                                         opens=[self.opening()])["portfolio"])
+        self.assertNotIn("recent_history", displays["off"]["portfolio"])
+        scope = displays["explained"]["portfolio"]["recent_history"].pop("scope")
+        self.assertEqual(scope, "only this client's recent list")
+        self.assertEqual(displays["explained"], displays["unexplained"])
+
+    async def test_handoff_excludes_ambiguous_late_and_irrelevant_opens(self):
+        cfg = config()
+        cfg["portfolio"].update(history_trigger="shared_open", history_event="unexplained")
+        self.setup_service(cfg)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+            await self.submit(A, CAP, "{}")
+        self.q.response(A, 1)
+        self.q.response(B, 1)
+        cases = [self.opening(A), self.opening(turn=2), self.opening(key="j2"),
+                 self.opening(path="shared.git/objects/foo"), self.opening(snapshot="changed"),
+                 self.opening(sha256="f" * 64), self.opening(bytes=0),
+                 self.opening(elapsed_ns=self.q.delivered_ms["j1"] * 1_000_000)]
+        for e in cases:
+            self.q.tool_updates(e["actor"], {"exit_code": 0}, opens=[e])
+            self.assertIsNone(self.q.history.owner)
+        for flags in ({"exit_code": 1}, {"exit_code": 0, "timed_out": True}, {"exit_code": 0, "output_flood": True}):
+            self.q.tool_updates(B, flags, opens=[self.opening()])
+            self.assertIsNone(self.q.history.owner)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, GIRTH, CAP1)  # Same bytes submitted to two projects.
+            await self.submit(A, GIRTH, EDGE)
+        self.q.tool_updates(B, {"exit_code": 0}, opens=[self.opening()])
+        self.assertIsNone(self.q.history.owner)
+        self.q.response(B, self.q.max_turns)
+        self.q.tool_updates(B, {"exit_code": 0}, opens=[self.opening(turn=self.q.max_turns, key="j4")])
+        self.assertIsNone(self.q.history.owner)
+
+    async def test_handoff_aging_never_reinserts_an_old_job_or_steals_pending_feedback(self):
+        cfg = config()
+        cfg["portfolio"].update(history_trigger="shared_open", history_event="explained", max_pending_per_member=10)
+        self.setup_service(cfg)
+        self.q.response(B, 1)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+        self.q.tool_updates(B, {"exit_code": 0}, opens=[self.opening()])
+        async with asyncio.TaskGroup() as self.q.group:
+            for i in range(9):
+                await self.submit(B, CAP, f"invalid {i}")
+        self.q.history.until -= 91
+        end = self.q.tool_updates(B, {})
+        self.assertFalse(end["portfolio"]["recent_history"]["listed"])
+        self.assertEqual(end["version_result"]["job_id"], "j1")
+        self.assertTrue(end["version_result"]["valid"])
+        self.assertNotIn("candidate_sha256", end["version_result"])
+        self.assertEqual([r["job_id"] for r in end["recent_jobs"]], [f"j{i}" for i in range(3, 11)])
+        self.assertEqual([r["job_id"] for r in end["your_results"]], ["j2"])
+        self.assertTrue((await self.q.dispatch(B, 1, "project_status", {"job_id": "j1"}))["job"]["valid"])
+        self.assertNotIn("recent_history", self.q.tool_updates(B, {})["portfolio"])
 
     async def test_local_checks_bypass_busy_programs_but_remain_serial(self):
         cfg = config(CAP, GIRTH, CODE, ALE)

@@ -17,6 +17,28 @@ from swarmorg.turns import TurnAudit
 
 
 class TimelineValidationTests(unittest.TestCase):
+    def test_handoff_discards_pre_overwrite_bytes_and_keeps_parallel_commands_separate(self):
+        stream = io.BytesIO()
+        clock = Timeline(stream)
+        clock.track_command_opens()
+        starts = {}
+        for actor in ("A", "B"):
+            clock.record("response", actor, 1)
+            starts[actor] = clock.record("tool_start", actor, 1, tool="bash", call_id="a")
+        obs = dict(path="draft", inode=7, pid=10, bytes=12, mtime_ns=1, ctime_ns=2,
+                   snapshot="hashed", sha256="1" * 64)
+        clock.project_open(dict(obs, actor="A", turn=1))
+        clock.project_open(dict(obs, actor="B", turn=1))
+        clock.project_open(dict(obs, actor="B", turn=1, path="other", inode=8))
+        clock.project_close_write(dict(obs, sha256="2" * 64))
+        for actor in ("A", "B"):
+            end = clock.record("tool_end", actor, 1, call_id="a", start_seq=starts[actor]["seq"])
+        self.assertEqual(list(clock.command_opens), [end["seq"]])
+        row, = clock.command_opens[end["seq"]]
+        self.assertEqual((row["actor"], row["path"]), ("B", "other"))
+        replay = audit_timeline(io.BytesIO(stream.getvalue()), keep_opens=True)
+        self.assertEqual(replay["command_opens"], clock.command_opens)
+
     def test_legacy_opens_still_require_a_live_command(self):
         stream = io.BytesIO()
         clock = Timeline(stream)

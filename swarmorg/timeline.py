@@ -10,12 +10,38 @@ TIMELINE = "timeline.jsonl"
 CLOCK = "swarmorg-monotonic-v1"
 
 
+class CommandOpens:
+    """Join file snapshots to sequential portfolio tools on the journal clock."""
+    def __init__(self):
+        self.pending = {}
+        self.completed = {}
+
+    def observe(self, row):
+        key = row["actor"], row["turn"]
+        if row["event"] == "project_open" and row.get("snapshot") == "hashed":
+            self.pending.setdefault(key, []).append(row)
+        elif row["event"] == "project_close_write":
+            # OPEN_PERM can see old bytes just before a truncate. Conservatively
+            # discard opens of that inode, including concurrent edits by peers.
+            for batch in self.pending.values():
+                batch[:] = [e for e in batch if e["inode"] != row["inode"]]
+        elif row["event"] == "tool_end":
+            if batch := self.pending.pop(key, None):
+                self.completed[row["seq"]] = batch
+
+
 class Timeline:
     def __init__(self, stream: BinaryIO):
         self.stream = stream
         self.start_ns = time.monotonic_ns()
         self.seq = 0
         self._lock = threading.Lock()
+        self._tracker = None
+        self.command_opens = {}
+
+    def track_command_opens(self):
+        self._tracker = CommandOpens()
+        self.command_opens = self._tracker.completed
 
     def record(self, event: str, actor: str | None, turn: int | None, **fields) -> dict:
         # Sandbox observations arrive on the RPC reader thread. Timestamp and
@@ -24,6 +50,8 @@ class Timeline:
             self.seq += 1
             stamp = {"seq": self.seq, "elapsed_ns": time.monotonic_ns() - self.start_ns, "turn": turn}
             row = {**stamp, "actor": actor, "event": event, **fields}
+            if self._tracker:
+                self._tracker.observe(row)
             self.stream.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
             return stamp
 
@@ -53,9 +81,10 @@ def _valid_snapshot(row: dict) -> bool:
                                          and bool(re.fullmatch("[0-9a-f]{64}", row["sha256"])))))
 
 
-def audit_timeline(stream: BinaryIO) -> dict:
+def audit_timeline(stream: BinaryIO, *, keep_opens=False) -> dict:
     """Read the journal once. Preserve observed order, not tool completion order."""
     messages, running, exits, first = {}, {}, {}, {}
+    tracker = CommandOpens() if keep_opens else None
     turns, bash, snapshots = Counter(), Counter(), Counter()
     seq, last, opens = 0, -1, 0
     for line in stream:
@@ -63,6 +92,8 @@ def audit_timeline(stream: BinaryIO) -> dict:
         seq += 1
         now, actor, turn = row["elapsed_ns"], row["actor"], row["turn"]
         event = row["event"]
+        if tracker:
+            tracker.observe(row)
         if row["seq"] != seq or now < last or actor in exits:
             raise ValueError("Inconsistent timeline order")
         last = now
@@ -102,4 +133,4 @@ def audit_timeline(stream: BinaryIO) -> dict:
     if running:
         raise ValueError("Unfinished tools on completed timeline")
     return {"messages": messages, "exits": exits, "events": seq, "opens": opens, "first": first,
-            "close_write_snapshots": dict(snapshots)}
+            "close_write_snapshots": dict(snapshots), "command_opens": tracker.completed if tracker else {}}

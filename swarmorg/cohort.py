@@ -68,6 +68,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     if joint:
         sandbox.start_releases(t0)
     service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
+    if service and service.history.shared:
+        timeline.track_command_opens()
     max_turns = registration["max_turns_per_agent"]
     cmd_to = float(registration["command_timeout_seconds"])
     max_chars = registration["max_tool_output_chars"]
@@ -157,7 +159,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                   else {"ok": False, "error": "Expected a JSON object"})
         end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"])
         last_activity = time.monotonic()
-        updates = service.tool_updates(actor, result) if service else {}
+        opens = timeline.command_opens.pop(end["seq"], ())
+        updates = service.tool_updates(actor, result, opens=opens, reply_ns=end["elapsed_ns"]) if service else {}
         if service and turn == max_turns - 1:
             updates["next_turn_is_last"] = True
         output = json.dumps({**result, **updates, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
