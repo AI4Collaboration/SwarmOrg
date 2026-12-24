@@ -310,10 +310,10 @@ class Board:
                 "post_notice_responses": {a: turns[a] - t for a, t in informed.items()}, "jobs": dict(states)}
 
 
-def replay(objective, stream, evaluator):
+def replay(objective, stream, evaluator, *, history=None):
     """Replay actual delivery order. Holdout data never select an incumbent."""
     from collections import Counter
-    from swarmorg.increments import record_change
+    from swarmorg.increments import case_support, record_change
     from swarmorg.scoring import parse_candidate
 
     projects = objective["projects"]
@@ -329,6 +329,7 @@ def replay(objective, stream, evaluator):
     board = Board.from_objective(objective)
     jobs, phases, candidates, curve = {}, {}, [], []
     seen, outcomes, missing = set(), {}, set()
+    prior_public = {}
     turns, counts, after, informed = Counter(), Counter(), Counter(), {}
     elapsed = responses = known_tokens = tokens = missing_usage = 0
     for line in stream:
@@ -444,6 +445,14 @@ def replay(objective, stream, evaluator):
             record["exact"] = str(score)
         if curve:
             record["increment"] = record_change(curve[-1], record, "maximize")
+        if not exact:
+            if task in prior_public:
+                last_id, last_public = prior_public[task]
+                record["previous_project_job"] = last_id
+                record["public_case_support"] = case_support(last_public, public, project["objective"]["direction"])
+            prior_public[task] = jid, public
+        if history is not None:
+            history.record(record, public, final[task]["target"], outcomes.get(task))
         curve.append(record)
     if any(p not in ("delivered", "cancelled") for p in phases.values()):
         raise ValueError("Unfinished evaluation lifecycle")

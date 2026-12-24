@@ -4,6 +4,7 @@ import gzip
 import json
 from statistics import median
 
+from swarmorg.feedback import FeedbackAudit
 from swarmorg.timeline import CLOCK
 
 
@@ -40,6 +41,7 @@ class TurnAudit:
     """Join tool results to bus receipts by ID and check observation order on the swarm clock."""
 
     def __init__(self):
+        self.feedback = FeedbackAudit()
         self.responses = {}
         self.caps = set()
         self.sent = {}
@@ -67,6 +69,8 @@ class TurnAudit:
                 if not name:
                     raise ValueError(f"Unmatched tool result for {actor}")
                 result = json.loads(msg["content"])
+                if stamp:
+                    self.feedback.observe(actor, turn, stamp["elapsed_ns"], result)
                 current, sep, cap = result.get("turn", "").partition("/")
                 if not sep or current != str(turn):
                     raise ValueError(f"Inconsistent tool turn for {actor}")

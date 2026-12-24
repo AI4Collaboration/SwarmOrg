@@ -38,12 +38,29 @@ def freeman_centralization(degs: list[int], n: int) -> float:
 
 
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
-                   evaluator: Any = None) -> dict[str, Any]:
+                   evaluator: Any = None, score_archive: Path | None = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
     timeline = None
     audit = TurnAudit() if audit_turns else None
     if evaluator is not None and not include_scores:
         raise ValueError("Benchmark evaluation requires --score")
+    # Preflight the sealed public evidence before evaluating or publishing a single private grade.
+    if include_scores and evaluator is not None and path.is_file():
+        if score_archive is None and isinstance(evaluator, BenchmarkEvaluator):
+            score_archive = evaluator.private_root.with_name(evaluator.private_root.name + ".scores")
+        if score_archive is not None:
+            with tarfile.open(path) as arc:
+                header = json.load(arc.extractfile("registration.json"))
+            if header["task"] == "portfolio":
+                from swarmorg.score_history import rescore
+                public = analyze_cohort(path, include_scores=True, audit_turns=audit_turns)
+                if (evaluator.image_id != header["sandbox"]["image_id"]
+                        or evaluator.public_sha256 != header["sandbox"]["public_sha256"]):
+                    raise ValueError("Different evaluator image or public assets for portfolio")
+                root = score_archive.expanduser().resolve()
+                if isinstance(evaluator, BenchmarkEvaluator) and root.is_relative_to(evaluator.private_root):
+                    raise ValueError("Keep score history outside the benchmark directory")
+                return rescore(path, public, evaluator, root)
     if path.is_dir():
         reg, summ = json.loads((path / "registration.json").read_text()), json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()))
@@ -199,6 +216,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if evaluator is not None and (evaluator.image_id != reg["sandbox"]["image_id"]
                                       or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
             raise ValueError("Different evaluator image or public assets for portfolio")
+        if audit and budget and summ.get("complete"):
+            progress["feedback"] = audit.feedback.timing(progress, budget)
     if include_scores and (not progress or progress["task"] != reg["task"]
                            or (not joint and reg.get("objective") != OBJECTIVES[reg["task"]].metadata())
                            or progress["responses"] != tresp
@@ -251,11 +270,15 @@ def main() -> None:
     ap.add_argument("--score", action="store_true", help="Compute exact math scores and evaluate ADRS/ALE code")
     ap.add_argument("--benchmarks", type=Path, default=None,
                     help="Path to private held-out benchmarks (e.g. ../swarmorg-benchmarks-private) for ADRS/ALE scoring")
+    ap.add_argument("--score-archive", type=Path,
+                    help="Directory for resumable portfolio receipts (default: sibling of private benchmarks)")
     ap.add_argument("--at-tokens", type=int, action="append", metavar="N",
                     help="Report a group token checkpoint. Repeat for additional budgets.")
     ap.add_argument("--audit-turns", action="store_true",
                     help="Check v5 transcripts for peer reads and opportunities to respond before the turn cap")
     args = ap.parse_args()
+    if args.score_archive and not args.benchmarks:
+        ap.error("--score-archive requires --benchmarks")
     if not args.score and (args.benchmarks is not None or args.at_tokens is not None):
         ap.error("--benchmarks and --at-tokens require --score")
     if args.at_tokens and any(b <= 0 for b in args.at_tokens):
@@ -267,13 +290,18 @@ def main() -> None:
         bench_dir = args.benchmarks.expanduser().resolve() if args.benchmarks else None
         if output and (output == root or (bench_dir and output.is_relative_to(bench_dir))):
             ap.error("Choose a report path separate from the source and benchmark data")
+        if args.score_archive and (raw_attempt or args.score_archive.resolve().is_relative_to(bench_dir)):
+            ap.error("Choose a sealed source and a score archive outside private benchmarks")
+        if bench_dir and output and output.is_relative_to(
+                (args.score_archive or bench_dir.with_name(bench_dir.name + ".scores")).resolve()):
+            ap.error("Choose an aggregate report outside the score archive")
         targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
         ctx = BenchmarkEvaluator(bench_dir) if bench_dir else nullcontext()
         with ctx as evaluator:
-            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns, evaluator=evaluator)
-                    for path in targets]
+            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns,
+                                   evaluator=evaluator, score_archive=args.score_archive) for path in targets]
             validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:

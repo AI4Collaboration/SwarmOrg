@@ -714,9 +714,15 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.replies[A][1]["your_results"][0]["valid"])
         self.assertNotIn("your_results", self.replies[A][2])
         self.assertTrue(all("your_results" not in r for r in self.replies[B]))
+        audit = analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
+        feedback = audit["progress"]["feedback"]
+        self.assertEqual(feedback["jobs"][0]["owner_reply"]["turn"], 2)
+        self.assertFalse(feedback["jobs"][0]["valid"])
+        self.assertEqual(feedback["jobs"][0]["viewers"], 1)
         self.assertEqual(result["portfolio"]["public_team_score"], 0)
 
     async def test_partial_then_full_acceptance_continues_until_voluntary_exit_and_replays(self):
+        self.sb.start.return_value = {"image_id": "image", "public_sha256": "public"}
         self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE, CAP2)]
         async def steps(actor, n):
             if actor == B:
@@ -755,6 +761,21 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["progress"]["incremental"]["projects_with_valid_results"], 2)
             self.assertEqual(row["progress"]["incremental"]["within_project_improvements"], 1)
             self.assertEqual(sum(a["unused_turns"] for a in row["turn_budget"]["agents"].values()), 94)
+            self.assertEqual(row["progress"]["feedback"]["subsequent_strict"], 1)
+        evaluator = Mock(image_id="wrong", public_sha256="public", worker_sha256="worker",
+                         manifest_sha256="private", edition="calibration")
+        receipts = self.root / "receipts"
+        with self.assertRaisesRegex(ValueError, "Different evaluator"):
+            analyze_cohort(target, include_scores=True, evaluator=evaluator, score_archive=receipts)
+        self.assertFalse(receipts.exists())
+        evaluator.image_id = "image"
+        replay = analyze_cohort(target, include_scores=True, audit_turns=True,
+                                evaluator=evaluator, score_archive=receipts)
+        self.assertEqual(replay["progress"]["feedback"], row["progress"]["feedback"])
+        self.assertEqual(replay["progress"]["team_score"], row["progress"]["team_score"])
+        self.assertEqual(replay["progress"]["history"]["records"], 3)
+        self.assertEqual(len(list(receipts.rglob("record-*.json"))), 3)
+        evaluator.evaluate.assert_not_called()
         summary = path / "summary.json"
         altered = json.loads(summary.read_bytes())
         altered["portfolio"]["all_accepted_ms"] = 0
@@ -779,6 +800,7 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_final_delivery_locks_score_but_not_tools_or_new_diagnostic_jobs(self):
         self.cfg["portfolio"]["freeze_on_acceptance"] = True
+        self.sb.start.return_value = {"image_id": "image", "public_sha256": "public"}
         self.sb.snapshot.side_effect = [{"ok": True, "candidate": s} for s in (CAP1, EDGE, CAP2)]
         async def steps(actor, n):
             if actor == B or n > 3:

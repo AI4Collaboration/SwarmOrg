@@ -142,3 +142,17 @@ def summarize(events, records, direction, reference=None):
         result["quality"] = {"metric": metric, **series(
             "quality", _details(first).get(metric), _details(last).get(metric))}
     return result
+
+
+def case_support(before, after, direction):
+    """Matched public case changes. A deletion drops the same case on both sides."""
+    a, b = before.get("details") or {}, after.get("details") or {}
+    x, y = a.get("case_values"), b.get("case_values")
+    if (not x or not y or len(x) != len(y) or a.get("case_ids") != b.get("case_ids")
+            or a.get("quality_metric") != b.get("quality_metric")):
+        return None
+    sign = 1 if direction == "maximize" else -1
+    delta = [(Fraction(str(v)) - Fraction(str(u))) * sign for u, v in zip(x, y)]
+    total = sum(delta)
+    return {"n": len(delta), **_counts([(d > 0) - (d < 0) for d in delta]),
+            "leave_one_out_positive": sum(total > d for d in delta) if len(delta) > 1 else None}

@@ -60,7 +60,7 @@ class ProgressLog:
         self.stream.flush()
 
 
-def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
+def score_progress(stream: BinaryIO, *, evaluator: Any = None, history=None) -> dict:
     """Replay in host observation order, not filesystem timestamp.
 
     For `exact_math` tasks, every candidate is scored exactly in Python.
@@ -72,7 +72,7 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None) -> dict:
     task = header.get("task")
     if task == "portfolio" and header.get("schema") == PROTOCOL:
         from swarmorg.portfolio import replay
-        return replay(header["objective"], stream, evaluator)
+        return replay(header["objective"], stream, evaluator, history=history)
     spec = OBJECTIVES.get(task)
     if not spec or header.get("schema") != PROTOCOL or header.get("objective") != spec.metadata():
         raise ValueError("Progress log does not match the current objective")

@@ -322,6 +322,39 @@ A general wait returns `no_pending_events` when every peer has exited, all relea
 
 The example limits each participant to 45 seconds of cumulative shell time per response. The 30-second per-command limit still applies. Further shell calls in that response return exit 125 with an explanation. Message, status and wait calls use no shell time. Command teardown can add overhead. The optional setting changes the tool description and experiment fingerprint. Use a new output root for diagnostic data. The default study has no cumulative shell limit.
 
+### Public reliability checks
+
+These commands only read a sealed portfolio archive and public benchmark assets. No model calls or private evaluations are involved. Supply a new output filename in an existing directory.
+
+```bash
+python3.12 -m swarmorg.public_checks /path/to/cohort.tar.gz --out ../coverage.json --parallel 2
+python3.12 -m swarmorg.public_checks /path/to/cohort.tar.gz --out ../choices.json --selection-only
+```
+
+Each registered project has an adapter in [public_scenarios.py](swarmorg/public_scenarios.py). It enumerates public case IDs, supported settings and a scalar quality for each feasible result. A missed hard constraint is recorded separately. An unconfigured task is labelled `not_configured`. The first adapter uses the twenty public Spot traces, crosses them with the four existing deadlines, then repeats from an eight-hour offset within each trace. Each program runs in a disposable container with no private or workspace mount. The audit checks source hashes and public assets, verifies the frozen reference and reproduces the original public quality before reporting alternatives. The report identifies the diagnostic image and the historical image separately.
+
+The full audit includes every publicly valid submission for the registered projects. `cumulative_checks` replays final choices under successively wider feasibility checks, retaining the original eligibility, public quality, delivery order and tie nominations. A failed or irreproducible check on an eligible candidate makes that choice unknown. Selection-only mode visits eligible quality levels from best to worst, checking every tie at a visited level. It stops once a level contains a version feasible under all checks. Use full mode for failure rates. The real board, acceptances, group objective and recorded trajectory are unchanged.
+
+For every task with matched public case values, the regular scored replay also reports `public_case_support` between consecutive selected versions of the same project. The counts describe individual improvements and regressions. `leave_one_out_positive` counts deletions of one matched case for which the mean case change remains positive in the task's direction. Missing or differently ordered case data leave the diagnostic unavailable.
+
+### Feedback and evaluation time
+
+Use `swarmorg-analyze ARCHIVE --score --audit-turns --json-out REPORT.json` for `progress.feedback` on complete portfolios. Each delivered job has a queue, compute and delivery interval. Tool receipts distinguish delivery, the first reply showing the result to its submitter, budget remaining at that reply and actual subsequent responses. The audit matches leaders, explicit lookups, recent results and submitter notifications. A version counts as subsequent once if its submitter saw a result of their own on that project in a strictly earlier turn. Public validity, strict record changes and same-response activity are separate. These are opportunities to use feedback. The logs do not establish that feedback caused the next edit.
+
+`python3.12 -m swarmorg.queue_replay ARCHIVE --workers 1 2 3 --delay-ms 5000` overrides only the hypothetical time between computation and delivery. Omit the delay override to retain the measured intervals. A potential feedback opportunity requires a recorded tool reply strictly after simulated delivery and another observed response. Ties at millisecond resolution are excluded. The estimated queue drain counts only the interval beyond the last recorded member exit. Both quantities condition on the recorded workload and member timing. Different arrival times, contention, and changes in behavior require separate validation.
+
+### Resumable score histories
+
+```bash
+swarmorg-analyze /path/to/cohort.tar.gz --score --audit-turns \
+  --benchmarks ../swarmorg-benchmarks-private --score-archive ../portfolio.scores \
+  --json-out ../portfolio-report.json
+```
+
+For sealed portfolios scored with a benchmark evaluator, the default history directory is a sibling of the private benchmark directory with `.scores` appended to its name. Keep it private and outside the data inventory, run evidence and Git. Use the same command and history directory to resume. The original seal, public replay, image and public assets must match before the first offline grade.
+
+Within each archive digest and scoring fingerprint, `basis.json` binds the worker, image, data edition, manifests, baseline table and scorer. Each successful evaluation call writes an immutable, checksummed grade receipt, including invalid verdicts. Each selected version writes `record-JOB.json` with the candidate hash, exact target, public verdict, offline outcome, available per-case measurements or failure information, incumbents and team score. This includes exact math and explicit tie replacements. `index.json` appears after a complete scoring pass, even if the source attempt itself was partial. The basis records source completion separately. Interrupted grading can resume without recomputing prior grades. A damaged or conflicting receipt stops reuse. Historical timing-sensitive programs evaluated under a different image belong in a separate diagnostic report.
+
 ## Twelve measurable tasks (4 + 4 + 4)
 
 Agents run concurrently with private workspaces, shared storage and messaging. [Objectives](swarmorg/objectives.py) are fixed with no online grader. Public dev materials live read-only at `/opt/swarmorg/benchmarks`; held-out private test cases stay outside the container.

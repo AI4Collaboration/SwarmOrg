@@ -204,7 +204,9 @@ def report_path(path: Path) -> Path:
             or target.name.endswith((".archive.json", ".gz", ".partial", ".tmp"))
             or re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}\.json", target.name)
             or any(parent.name == "invocations" or _ATTEMPT.fullmatch(parent.name)
-                   or (parent / "registration.json").is_file() for parent in target.parents)):
+                   or (parent / "registration.json").is_file()
+                   or ((parent / "basis.json").is_file() and re.fullmatch(r"[0-9a-f]{64}", parent.name))
+                   for parent in target.parents)):
         raise ValueError(f"Refusing to overwrite evidence: {path}; choose a separate report path")
     return target
 
