@@ -56,7 +56,9 @@ class HandoffTests(unittest.TestCase):
         pilot_total = pairs * len(sizes)
         turns_per_pair = sum(sizes) * config["max_turns_per_agent"]
         top = text.split("## Model lineup", 1)[0]
-        self.assertIn("Tonight's assignment: PILOT ONLY", top)
+        self.assertIn("Historical protocol, pilot only", top)
+        self.assertLess(top.index("main portfolio experiment"), top.index("Historical single-problem pilot"))
+        self.assertIn("reallocation audit", top)
         for command in pilot_commands[::2]:
             self.assertIn(f"`{command}`", top)
         self.assertLess(top.index("before any paid call"), top.index("--execute --allow-paid"))

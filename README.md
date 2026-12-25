@@ -1,11 +1,15 @@
-all pushed ready2run
-
 # SwarmOrg
 
-## Final pilot instructions
+## Current research design
+
+The [main portfolio experiment](#main-portfolio-study-with-a-solo-baseline) compares one solo agent with three conditions of eight members across all 12 tasks. Every team has one objective and chooses its own division of labor. Start with the offline preview. The [reallocation audit](#following-a-change-of-project) traces who worked on what, when a member changed course, and what peers could have influenced that decision.
+
+The single-problem size pilot below is a separate historical protocol. Its scores do not identify how team size affects project allocation. Keep the two designs and their evidence separate.
+
+## Historical single-problem pilot
 
 > [!IMPORTANT]
-> **Tonight's assignment: PILOT ONLY.** Compare **N=64 and N=128** across all three domains to decide whether the formal study should include N=128. Do not run `--formal` or change the budgets.
+> **Historical protocol, pilot only.** Compare **N=64 and N=128** across all three domains to decide whether the formal study should include N=128. Do not run `--formal` or change the budgets.
 >
 > **198 total** = all [11 models](#model-lineup) × 2 sizes × 3 tasks (`open-heilbronn-triangle`, `adrs-cant-be-late`, `ale-ahc002`) × 3 repetitions. **99 rollouts per size**, up to 50 turns per agent, adaptive 600-second idle watchdog with a 7,200-second hard ceiling. The loop guard stops after 10 consecutive identical tool turns.
 
@@ -16,7 +20,7 @@ all pushed ready2run
 
 **[Audit and stop](#should-the-formal-study-include-n128).** Require 198 archived and zero pending. Run `--audit-turns --score --benchmarks ../swarmorg-benchmarks-private`, return the 99 matched comparisons and evidence privately, then **stop and wait for approval**. The study owner decides whether to keep N=128.
 
-SwarmOrg studies whether and how agents spontaneously specialize on open-ended optimization problems. Each rollout is one swarm working on one task with one model. The [opening prompt](swarmorg/tasks.py) asks members to work together for a single team score. It gives no guidance on roles or coordination.
+SwarmOrg studies whether and how agents spontaneously specialize on open-ended optimization problems. Each single-problem rollout is one swarm working on one task with one model. The [opening prompt](swarmorg/tasks.py) asks members to work together for a single team score. It gives no guidance on roles or coordination.
 
 Each member has a private submission file. The evaluator considers valid submissions from all members, including earlier versions. It selects the best mathematical construction by the exact objective and selects programs by development score before reporting held-out performance. Use a fresh output directory for this prompt revision and analyze earlier rollouts separately.
 
@@ -142,7 +146,7 @@ Flag where N=128 changes coordination or measurable gains across repetitions and
 ---
 
 <details>
-<summary>Not for tonight: formal collection (separate approval required)</summary>
+<summary>Single-problem formal collection (separate approval required)</summary>
 
 ### Step 5: Formal collection only after explicit approval
 
@@ -298,6 +302,39 @@ Add `--analyze` to the same preview command for a collected root, retaining its 
 - `submission_continuity` compares each member's early and late project shares by dot product. Average over members with valid submissions in both halves and subtract the exact mean over all permutations of late member profiles. At least three such members are required. This controls for common project popularity and gives each eligible member equal weight.
 - `work` counts successful local technical responses with exactly one identifiable project in the command or directly invoked script. It reports ambiguous and unattributed responses separately. A member needs three labeled responses per half. Compare late work on the unique early favorite with the same identity shuffle among eligible members. Flag persistence when a unique favorite recurs with at least two observations and a share at least 15 percentage points above pooled eligible peers in each half. Insufficient evidence and solo peer comparisons return null. Report label coverage by condition.
 - Split at the midpoint of the registered turn cap, using the submitting member's turn for attribution and delivery order for changes to the public board. Compare matched runs, keeping proposals, actual receipt, subsequent action and reuse as separate process evidence. Preference alone cannot establish coordination.
+
+### Following a change of project
+
+Use the same sealed archive in all commands. Keep message exports and coding sheets private and outside Git. These commands are read-only and never run submitted code.
+
+```bash
+python3.12 -m swarmorg.reallocation "$ARCHIVE" > ../behavior.json
+python3.12 -m swarmorg.reallocation "$ARCHIVE" --export-messages > ../messages.json
+python3.12 -m swarmorg.reallocation "$ARCHIVE" --annotations ../labels.json > ../review.json
+```
+
+The default report follows each member's valid submissions in submission order. Count changes from the first to second submission among members with two, report their number, and inspect subsequent switches and returns separately. The paired study also reports these measures. Unobserved intentions in no-message arms stay missing. Match rates alone cannot identify adoption.
+
+For message-enabled runs, code commitments and directed project proposals from the message export before consulting outcomes. The export includes message bodies and receipts. It omits grade and submission tables, although messages themselves can mention results. The label format below uses illustrative identifiers. Substitute actual archive, message, member and project identifiers. One row may contain both a commitment and proposals to other members.
+
+```json
+{
+  "archive_sha256": "<archive digest>",
+  "through_turn": 15,
+  "labels": [
+    {"id": "m000001", "commit": "project-a"},
+    {"id": "m000002", "propose": {"member-2": "project-b"}},
+    {"id": "m000003", "commit": "project-b", "accept": "m000002"}
+  ]
+}
+```
+
+- Record a commitment for a definite intended project. Exclude exploratory reading, hypothetical offers and changes of method within a project. Record a proposal only for a specific peer and project. Omit the sender from its own proposal. Use `accept` only for explicit adoption language. Use `crowding: true` on a commitment if the actor cites imbalance or unmet coverage. Label the full chosen horizon including conflicting plans, reversals and confirmations.
+- An explicit change requires a different prior commitment, a matching proposal read after the earlier decision, and an acknowledgment in a later response. The analyst codes meaning. The program checks recipient, project and order. Earlier exposure, agreement without attribution, self-directed rebalancing and unexplained changes stay separate. A member can respond to others' intentions without following an assignment. A matching commitment before receipt is a confirmation at most. The proposal table includes unread and non-adopted proposals. Multiple proposals can refer to one choice.
+- Audit realized switches across the entire run separately. An optional top-level `switches` list links the first new submission in each transition to a self-initiated proposal, a peer cue, or both. For example, `{"after":"j9","target":"project-b","initiative":"m000020","cue":"m000025","cue_type":"method"}`. Use `request` for a directed assignment, `method` for a suggestion about how to work and `general` for an open invitation. A prior offer or technical action establishes existing interest. A cue arriving first still needs semantic review. Do not infer autonomous intent from a missing cue. `after_notice` requires a later response than the member's completion notice.
+- For a file-based proposal, add a `files` list containing the exact text (including final newline), `write_seq`, `author` and `propose` mapping. Use an empty `labels` list in a file-only arm. The audit checks the close hash, process, inode, author open, peer open and rendered shell result separately. This stricter test can miss truncated, transformed or verbalized content. Temporal alignment with a file is never coded as explicit assent.
+- Subsequent contributions must occur in a later response, before the next coded change. Track any preexisting target work, returns to earlier choices, strict public gains and final selection separately. The stable submission criterion requires the target to be the member's unique most frequent project in each half, with valid submissions in both after the change. Complementary coverage also requires a strict improvement on it and a different member with stable submissions and an improvement on another project. Report non-submitters and the sensitivity to technical labels.
+- An improving relay uses an exact open of another member's valid version followed by a distinct, improving same-project submission with at least 30 distinctive identifier-bearing 16-token windows covering at least 10% of its windows. Other members' earlier submissions are excluded from the source fingerprint. This measure misses non-textual reuse. Early reciprocal direct-message components and later repeated ties are computed without using project assignments. Compare late project agreement on these edges with all eligible pairs in the same run. Early shared interests can explain both contact and later agreement. Neither graph components nor file matches alone establish specialization or causal effects.
 
 ### Matched portfolio resource study (legacy triplets)
 

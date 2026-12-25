@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from swarmorg import portfolio_study as study, run, settings
+from swarmorg import evidence, portfolio_study as study, reallocation, run, settings
 from swarmorg.tasks import PROJECT, TASKS
 
 
@@ -130,4 +130,20 @@ class StudyDocker(unittest.IsolatedAsyncioTestCase):
             report = study.verify(dest, block, arm, c)
             self.assertEqual(report["portfolio"]["jobs"]["delivered"], 1)
             self.assertEqual(bool(report["total_msgs"]), arm == "interactive")
+            archive, = evidence.archive_targets(dest)
+            audit = reallocation.analyze(archive)
+            self.assertEqual(audit["archive_sha256"], report["archive_sha256"])
+            self.assertIsNone(audit["changes"])
+            self.assertIsNone(audit["first_two_switch_share"])
+            self.assertEqual(audit["contacts"] is not None, arm == "interactive")
+            if arm == "interactive":
+                coding = reallocation.analyze(archive, export=True)
+                self.assertNotIn("jobs", coding)
+                mid = next(iter(coding["messages"]))
+                notes = dict(archive_sha256=coding["archive_sha256"], through_turn=1,
+                             labels=[dict(id=mid, commit=coding["projects"][0])])
+                self.assertEqual(reallocation.analyze(archive, annotations=notes)["changes"], [])
+                notes["archive_sha256"] = "a" * 64
+                with self.assertRaises(ValueError):
+                    reallocation.analyze(archive, annotations=notes)
         self.assertEqual(study.preflight(root, plan, jobs)[0], {})

@@ -16,6 +16,7 @@ from swarmorg import evidence, portfolio, run, settings
 from swarmorg.ablation import pair_id
 from swarmorg.analyze import analyze_cohort
 from swarmorg.interaction import digest
+from swarmorg.reallocation import switch_counts
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS
 
@@ -332,6 +333,7 @@ def summarize_cell(report):
         "strict_gains": sum(m["strict_gains"] for r in projects for m in r["members"].values()),
         "submission_excess": ownership["submission_continuity"]["excess"],
         "work_excess": work["excess"],
+        **switch_counts(p["candidates"]),
     }
     return dict(archive_sha256=report["archive_sha256"], metrics=metrics, ownership=ownership,
                 tokens=report["usage"]["tokens"], responses=report["usage"]["responses"])
