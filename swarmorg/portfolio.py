@@ -94,7 +94,8 @@ def separate_check(project):
 def submission_limits(cfg):
     return (f"Up to {cfg['max_pending_per_member']} pending jobs per member. "
             "Identical versions of a project share a job. "
-            f"Results arrive {cfg['delivery_delay_seconds']:g} seconds after computation.")
+            f"Results arrive {cfg['delivery_delay_seconds']:g} seconds after computation. "
+            "New versions require enough time for this delay before the deadline.")
 
 
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
@@ -194,7 +195,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "Public evaluations run outside shell limits. Local tests use shell time. "
         "Your results, including reused jobs, appear in the next tool reply after delivery.\n"
         "project_status() lists recent jobs. The board shows points and pending jobs per project, "
-        "split into queued, running and awaiting_delivery. scoring_open means new submissions can score. "
+        "split into queued, running and awaiting_delivery. scoring_open means new submissions can still score "
+        "if delivered in time. "
         "public_team_delta measures team points gained at delivery.\n"
         "oldest_queued_seconds is the current longest wait for a worker. max_queue_wait_seconds "
         "is the longest wait that ended since your previous tool reply, in whole seconds.\n"

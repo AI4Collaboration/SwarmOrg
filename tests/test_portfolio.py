@@ -632,6 +632,52 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(item["started_ms"], item["computed_ms"])
             self.assertGreaterEqual(item["elapsed_ms"] - item["computed_ms"], 9)
 
+    async def test_delivery_cutoff_rejects_only_new_versions_after_snapshot(self):
+        cfg = config()
+        cfg["portfolio"]["delivery_delay_seconds"] = 5
+        self.setup_service(cfg)
+        # Simulate a snapshot that starts before the cutoff and completes on it.
+        with patch("swarmorg.evaluation_queue.time") as clock:
+            cutoff = self.q.started + self.q.horizon - 5
+            clock.monotonic.return_value = cutoff - 1
+            self.assertTrue(self.q.state()["scoring_open"])
+
+            async def snapshot(*args):
+                clock.monotonic.return_value = cutoff
+                return {"ok": True, "candidate": CAP1}
+
+            self.sandbox.snapshot.side_effect = snapshot
+            late = await self.q.submit(A, 1, CAP)
+            self.assertFalse(late["ok"])
+            self.assertIn("deadline", late["error"])
+            for now in (cutoff, cutoff + 3):
+                clock.monotonic.return_value = now
+                status = self.q.state()
+                self.assertFalse(status["scoring_open"])
+                self.assertEqual(status["seconds_remaining"], 5 - (now - cutoff))
+                self.assertEqual(status["pending_jobs"], 0)
+            self.assertFalse(self.q.jobs or self.q.versions or self.q.busy)
+            self.assertNotIn("since_last_reply", self.q.tool_updates(B, {})["portfolio"])
+        self.assertEqual(self.replay()["candidates"], [])
+
+    async def test_late_reuse_needs_no_new_worker_and_keeps_existing_feedback(self):
+        cfg = config()
+        cfg["portfolio"]["delivery_delay_seconds"] = .01
+        self.setup_service(cfg)
+        async with asyncio.TaskGroup() as self.q.group:
+            job = await self.submit(A, CAP, CAP1)
+        with patch("swarmorg.evaluation_queue.time") as clock:
+            clock.monotonic.return_value = self.q.started + self.q.horizon - .005
+            self.assertFalse(self.q.state()["scoring_open"])
+            reused = await self.submit(B, CAP, CAP1)
+            self.assertTrue(reused["reused"])
+            self.assertEqual(reused["job_id"], job["job_id"])
+            self.assertEqual(reused["state"], "delivered")
+            self.assertNotIn("candidate_sha256", reused)
+            self.assertFalse((await self.submit(B, CAP, CAP2))["ok"])
+            self.assertEqual(len(self.q.jobs), 1)
+            self.assertEqual(self.q.state()["projects"][CAP]["job_id"], job["job_id"])
+
     async def test_own_nonleading_and_invalid_results_once_without_polling(self):
         self.setup_service(config())
         async with asyncio.TaskGroup() as self.q.group:
@@ -1746,13 +1792,18 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_deadline_cancels_undelivered_results_and_preserves_evidence(self):
         self.cfg.update(cohort_seconds=.12, cohort_idle_seconds=.02)
-        self.cfg["portfolio"]["delivery_delay_seconds"] = 10
         self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
 
         async def steps(actor, n):
             return [("submit_evaluation", {"task": CAP})] if actor == A and n == 1 else []
 
-        result = await self.fixture(steps)
+        # The job fits at admission but its actual computation runs too long.
+        async def slow(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=slow) as evaluate:
+            result = await self.fixture(steps)
+        evaluate.assert_awaited_once()
         self.assertEqual(result["reason"], "time_limit")
         self.assertEqual(result["portfolio"]["jobs"], {"cancelled": 1})
         row = analyze_cohort(self.root / "fixture", include_scores=True)

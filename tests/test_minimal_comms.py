@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 from swarmorg import interaction, portfolio, portfolio_coverage, portfolio_study, run, settings
-from swarmorg.comms import MessageBus, comms_tools, tool_evidence
+from swarmorg.comms import MAX_BODY_CHARS, MessageBus, comms_tools, tool_evidence
 from swarmorg.evaluation_queue import EvaluationQueue
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
@@ -82,6 +82,45 @@ class MinimalMessages(unittest.TestCase):
         self.assertFalse(self.send(A, C, "late")["ok"])
         self.assertEqual(before, self.bus.unread_counts(C))
         self.assertEqual(self.bus.total_messages, 7)
+
+    def test_success_requires_a_distinct_open_inbox(self):
+        before = self.bus.export()
+        for target in (A, "r1,R01", "research1"):
+            self.assertFalse(self.send(A, target, "self")["ok"])
+        self.assertEqual(self.bus.export(), before)
+        self.bus.mark_exited(B)
+        failed = self.send(A, "R1, R2", "unreachable")
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["direct_exited"], [B])
+        self.assertNotIn("_message_ids", failed)
+        sent = self.send(A, "R1, R2, R3, R03", "reachable")
+        self.assertEqual(sent, dict(ok=True, direct_exited=[B], _message_ids=["m000001"]))
+        self.assertEqual(self.read(C)["messages"], [dict(sender=A, recipients=[C], body="reachable")])
+        self.assertEqual(self.read(A)["messages"], [])
+        self.bus.mark_exited(C)
+        self.assertTrue(self.send(A, "all", "one peer")["ok"])
+        self.assertEqual(self.read(D)["messages"], [dict(sender=A, recipients=["all"], body="one peer")])
+        self.bus.mark_exited(D)
+        before = self.bus.export()
+        self.assertFalse(self.send(A, "all", "nobody")["ok"])
+        self.assertEqual(self.bus.export(), before)
+        self.assertEqual(self.bus.total_messages, 2)
+        self.assertEqual([r["op"] for r in before["receipts"] if r["op"].startswith("direct")],
+                         ["direct_exited", "direct_exited"])
+
+    def test_invalid_text_never_partially_publishes_or_consumes_a_sequence_number(self):
+        self.bus.mark_exited(C)
+        before = self.bus.export()
+        for target in ("all", "r2,r3"):
+            for body in (None, 1, "\ud83d", "one\udc00", " " * MAX_BODY_CHARS + "outside"):
+                self.assertFalse(self.send(A, target, body)["ok"])
+        self.assertEqual(self.bus.export(), before)
+        self.assertFalse(any(self.bus.unread_badge(a) for a in ACTORS))
+        text = "好" * (MAX_BODY_CHARS - 1) + "🧪"
+        sent = self.send(A, B, text + "!")
+        self.assertEqual(sent, dict(ok=True, body_truncated=True, _message_ids=["m000001"]))
+        self.assertEqual(self.bus.export()["receipts"][0]["bytes"], len(text.encode()))
+        self.assertEqual(self.read(B)["messages"], [dict(sender=A, recipients=[B], body=text)])
 
     def test_hidden_traffic_does_not_change_page_boundaries(self):
         length = len(json.dumps(dict(sender=A, recipients=[B], body="sample")))

@@ -239,6 +239,11 @@ class EvaluationQueue:
             if self.bus.unread_badge(actor):
                 self.wake[actor].set()
 
+    def _time_for_new_job(self, elapsed):
+        # Even instantaneous computation needs the full delivery delay.
+        # Delivery at the hard deadline is already too late.
+        return elapsed < self.horizon - self.cfg["delivery_delay_seconds"]
+
     def state(self):
         elapsed = time.monotonic() - self.started
         state = self.board.status()
@@ -263,7 +268,7 @@ class EvaluationQueue:
                 state["projects"][task]["opens_in_seconds"] = math.ceil(delay)
         # With a frozen board, queued jobs can still settle after the cutoff.
         # Keep the live UI fields out of the sealed Board.summary schema.
-        state["scoring_open"] = elapsed < self.horizon and not (
+        state["scoring_open"] = self._time_for_new_job(elapsed) and not (
             self.board.freeze and self.board.completed_ms is not None
         )
         return {**state, "pending_jobs": self.pending.total(),
@@ -392,6 +397,10 @@ class EvaluationQueue:
                 if existing in self._inflight:
                     self._followers.setdefault(existing, set()).add(actor)
             return {"ok": True, "reused": True, **self._job_view(actor, existing)}
+        # Snapshotting may itself cross the cutoff. Existing versions above
+        # need no new evaluation and keep their original delivery time.
+        if not self._time_for_new_job(time.monotonic() - self.started):
+            return {"ok": False, "error": "Too little time remains to deliver a new evaluation before the deadline."}
         if target is not None and target != self.board.leaders.get(task):
             return {"ok": False, "error": "Expected this project's current job ID in replace_if_tied_with, "
                     "or an empty string for a standard submission"}

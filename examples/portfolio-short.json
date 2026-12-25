@@ -8,5 +8,11 @@
   "max_retries": 4,
   "max_run_tokens": 20000000,
   "gateway_limits": {"initial_inflight": 16, "max_inflight": 16},
-  "portfolio": {"workers": 1, "freeze_on_acceptance": false}
+  "portfolio": {
+    "workers": 2,
+    "dev_case_workers": 2,
+    "separate_local_checks": true,
+    "delivery_delay_seconds": 5,
+    "freeze_on_acceptance": false
+  }
 }

@@ -23,6 +23,31 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
     def plan(self, widths=None):
         return cover.plan_coverage(self.cfg, MODELS, self.bundles, widths)
 
+    def test_short_uses_current_inputs_for_every_project_without_overrides(self):
+        full = settings.load_config(EXAMPLES / "portfolio-t50-coverage.json")
+        main = settings.load_config(EXAMPLES / "portfolio-main.json")
+        for key in ("portfolio", "comms", "sandbox", "command_timeout_seconds", "response_bash_seconds"):
+            self.assertEqual(self.cfg[key], full[key])
+        plan, jobs = cover.plan_coverage(self.cfg, ["sol"], self.bundles)
+        self.assertEqual((plan["population"], plan["turns"], plan["seconds"]), (8, 15, 900))
+        self.assertEqual((plan["service_tier"], plan["response_bash_seconds"]), ("default", 45))
+        self.assertTrue(plan["minimal_comms"])
+        self.assertFalse(plan["async_shell"] or plan["inline_brief"] or plan["freeze_on_acceptance"])
+        self.assertEqual(len(jobs), 4)
+        self.assertCountEqual([t for b in plan["blocks"] for t in b["projects"]], TASKS)
+        for cfg, row in jobs.values():
+            self.assertEqual(row["population"], 8)
+            self.assertEqual(len(cfg["portfolio_tasks"]), 3)
+            ref = dict(main, portfolio_tasks=cfg["portfolio_tasks"], interaction_arm="interactive")
+            short, long = (study.materials(c, 8) for c in (cfg, ref))
+            self.assertEqual(short["startup"], long["startup"])
+            self.assertEqual(run.cohort_tools(cfg), run.cohort_tools(ref))
+            self.assertEqual([tool["function"]["name"] for tool in run.cohort_tools(cfg)],
+                             ["bash", "send", "read", "submit_evaluation", "project_status", "wait"])
+            for actor, (prompt,) in short["prompts"].items():
+                self.assertEqual(prompt.replace("15 turns and 900 seconds", "50 turns and 7200 seconds"),
+                                 long["prompts"][actor][0])
+
     def test_single_pass_unlocked_and_rotating(self):
         original = deepcopy(self.cfg)
         widths = [1, 2, 2, 1]
@@ -69,7 +94,7 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotRegex(prompt.lower(), "speciali[sz]|roles?|leaders?|divide|workflow|assign")
 
     def test_switch_records_width_and_reserves_memory(self):
-        (one, _), (two, _) = [next(iter(self.plan(w)[1].values())) for w in (None, [2])]
+        (one, _), (two, _) = [next(iter(self.plan(w)[1].values())) for w in ([1], [2])]
         self.assertNotEqual(run._matrix_digest(one), run._matrix_digest(two))
         a, b = [study.materials(c, 8) for c in (one, two)]
         self.assertEqual(a["prompts"], b["prompts"])
@@ -81,8 +106,9 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
                 self.plan(w)
 
     def test_dev_case_workers_are_bounded_and_registered_per_job(self):
-        default, jobs = self.plan()
-        self.assertEqual(default["dev_case_workers"], 1)
+        self.cfg["portfolio"]["dev_case_workers"] = 1
+        single, jobs = self.plan()
+        self.assertEqual(single["dev_case_workers"], 1)
         serial = next(iter(jobs.values()))[0]
         self.cfg["portfolio"]["dev_case_workers"] = 2
         parallel, jobs = self.plan()

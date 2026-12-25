@@ -9,8 +9,8 @@ from typing import Any
 
 CHANNEL_RE = re.compile(r"^#[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 MAX_BODY_CHARS = 8000
-MINIMAL_INFO = ("send(to, body) accepts comma-separated participant IDs or 'all'. "
-                "read() returns unread messages.")
+MINIMAL_INFO = ("send(to, body) accepts comma-separated peer IDs or 'all' alone. "
+                "read() returns unread messages from other participants.")
 
 
 def _visible_post(entry):
@@ -128,8 +128,17 @@ class MessageBus:
         tokens = [str(x).strip() for x in (to if isinstance(to, list) else (to.split(",") if isinstance(to, str) else [])) if str(x).strip()]
         if not tokens:
             return {"ok": False, "error": "Recipient `to` must be 'all', peer ID(s), or '#channel' name(s)."}
-        if not isinstance(body, str) or not body.strip():
+        if not isinstance(body, str) or not (trimmed := body[:MAX_BODY_CHARS]).strip():
             return {"ok": False, "error": "Message `body` must be a non-empty string."}
+        subj = str(subject).strip()[:200] if subject else None
+        # A JSON escape can decode to a lone surrogate. Validate before any
+        # inbox, counter or receipt changes, including on partial deliveries.
+        try:
+            body_bytes = len(trimmed.encode())
+            if subj:
+                subj.encode()
+        except UnicodeEncodeError:
+            return {"ok": False, "error": "Expected valid UTF-8 message text."}
 
         # Channels preserve first mention; direct recipients are sorted below.
         want_pub, chans, peers, bad = False, {}, set(), []
@@ -148,12 +157,19 @@ class MessageBus:
                 bad.append(tok)
         if bad:
             return {"ok": False, "error": f"Invalid target(s): {bad}"}
-        trimmed, subj = body[:MAX_BODY_CHARS], (str(subject).strip()[:200] if subject else None)
+        if self.minimal:
+            # read() only returns unread peer messages. The sender's own
+            # history never constitutes delivery, even under an alias.
+            peers.discard(sender)
+            if not want_pub and not peers:
+                return {"ok": False, "error": "Address at least one other participant."}
         envelopes = ([("public", None, ["all"])] if want_pub else []) + [("channel", c, [c]) for c in chans]
         ids: list[str] = []
         with self._lock:
             if sender in self._exited:
                 return {"ok": False, "error": "Sender has exited"}
+            if self.minimal and want_pub and len(self.actor_set) == len(self._exited) + 1:
+                return {"ok": False, "error": "No other active participants."}
             now_s, now_u = round(time.monotonic() - self._t0, 3), time.time()
             recipients = sorted(peers - self._exited)
             exited = sorted(peers & self._exited)
@@ -198,7 +214,7 @@ class MessageBus:
                         if r != sender:
                             self._direct[r].append(msg)
                             self._unread[r]["direct"] += 1
-                self._receipts.append({"op": "send", "seq": seq, "id": mid, "t_s": now_s, "actor": sender, "scope": scope, "channel": ch, "recipients": recs, "bytes": len(trimmed.encode())})
+                self._receipts.append({"op": "send", "seq": seq, "id": mid, "t_s": now_s, "actor": sender, "scope": scope, "channel": ch, "recipients": recs, "bytes": body_bytes})
         return {"ok": bool(ids), "ids": ids, "posted": len(ids),
                 **({"id": ids[0]} if ids else {"error": "All direct recipients have exited"}),
                 # The sender's own copy is history, never an unread peer delivery.
@@ -298,8 +314,9 @@ def comms_tools(*, minimal=False) -> list[dict[str, Any]]:
     if minimal:
         return [
             {"name": "send",
-             "description": (f"Send up to {MAX_BODY_CHARS} characters to comma-separated participant IDs or 'all'. "
-                             "Recipients see the addresses on this message."),
+             "description": (f"Send up to {MAX_BODY_CHARS} characters to one or more comma-separated peer IDs "
+                             "or 'all' alone. Recipients see the addresses on this message. "
+                             "Success means delivery to at least one other inbox."),
              "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}},
                             "required": ["to", "body"], "additionalProperties": False}},
             {"name": "read", "description": "Read unread messages, oldest first. Call again if remaining_unread is positive.",
