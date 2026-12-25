@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Verify every size and bundle on this Docker host without agent calls."""
+import asyncio
+from hashlib import sha256
+import json
+import shlex
+import time
+
+from swarmorg import portfolio, portfolio_pilot, run
+from swarmorg.objectives import OBJECTIVES
+from swarmorg.sandbox import SwarmOrgSandbox
+
+
+async def probe(cell, cfg):
+    n, b = cell["population"], cell["bundle"]
+    data = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
+    memory = run._memory_plan(cfg, [n], docker=True)
+    sb = SwarmOrgSandbox(data, cfg, budget_mb=memory["budget_mb"])
+    try:
+        meta = sb.start()
+        sb.start_releases(time.monotonic())
+        checks = ['set -e', 'test "$PWD" = /workspace']
+        for task in cell["tasks"]:
+            directory = OBJECTIVES[task].benchmark_dir
+            if directory:
+                checks.append("test -d " + shlex.quote(directory))
+        if n > 1:
+            checks += ["test -w " + portfolio.PROJECT, "test -f " + portfolio.REPOSITORY + "/HEAD"]
+        else:
+            checks += ["test ! -e " + portfolio.PROJECT]
+        files = data["startup"][data["actors"][0]]
+        checks.append("sha256sum " + " ".join(shlex.quote(name) for name in files))
+        command = "\n".join(checks)
+        results = await asyncio.gather(*(
+            sb.exec_command(actor, command, turn=1, candidate_path=None) for actor in data["actors"]
+        ))
+        expected = [sha256(text.encode()).hexdigest() + "  " + name for name, text in files.items()]
+        for actor, result in zip(data["actors"], results, strict=True):
+            if not result.get("ok") or result.get("exit_code") or result["stdout"].splitlines() != expected:
+                raise RuntimeError(f"Failed input check for N{n}, bundle {b}, member {actor}")
+        if len(results) != n:
+            raise RuntimeError("Member count mismatch")
+        return dict(population=n, bundle=b, verified_workspaces=len(results), image=meta["image_id"],
+                    public_sha256=meta["public_sha256"], startup_seconds=meta["startup_seconds"],
+                    reserved_mib=memory["per_cohort_mb"][n], budget_mib=memory["budget_mb"])
+    finally:
+        sb.close()
+
+
+async def main():
+    plan, configs = portfolio_pilot._build(portfolio_pilot.DEFAULT)
+    seen, checks = set(), []
+    for cell in plan["cells"]:
+        key = (cell["population"], cell["bundle"])
+        if key in seen:
+            continue
+        seen.add(key)
+        checks.append(await probe(cell, configs[cell["id"]]))
+    if len({(c["image"], c["public_sha256"]) for c in checks}) != 1:
+        raise RuntimeError("Mixed sandbox images or public data")
+    if len(checks) != len(plan["populations"]) * len(plan["bundles"]):
+        raise RuntimeError("Incomplete size coverage")
+    print(json.dumps(dict(cells=len(plan["cells"]), settings=len(checks),
+                          workspaces=sum(c["verified_workspaces"] for c in checks),
+                          checks=checks), indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

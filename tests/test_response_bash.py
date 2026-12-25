@@ -13,7 +13,7 @@ class ResponseBashTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cfg = settings.load_config()
-        self.cfg["portfolio_tasks"] = self.cfg["pilot"]["tasks"]
+        self.cfg["portfolio_tasks"] = json.loads(Path("examples/portfolio-bundles.json").read_bytes())[0]
         self.model = run.select_models(self.cfg)[0]
 
     def test_opt_in_is_registered_and_fingerprinted_only_for_portfolios(self):

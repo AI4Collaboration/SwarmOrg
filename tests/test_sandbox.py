@@ -238,7 +238,7 @@ class SandboxDockerTests(unittest.TestCase):
         finally:
             sb.close()
 
-    def test_highs_default_thread_count_at_pilot_concurrency(self):
+    def test_highs_default_thread_count_at_large_populations(self):
         # Exercise the installed wrapper as an ordinary sandbox user. No solver
         # options or task data. A host-sized HiGHS pool can exceed RLIMIT_NPROC.
         command = """python3 - <<'PY'

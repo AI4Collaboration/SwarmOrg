@@ -24,10 +24,6 @@
       "sol": { "model_id": "openai/gpt-6.1-sol" }
     }
   },
-  "pilot": {
-    "populations": [64, 128],
-    "tasks": ["open-heilbronn-triangle", "adrs-cant-be-late", "ale-ahc002"]
-  },
   "focused": {
     "populations": [16, 64],
     "stress_population": 128,

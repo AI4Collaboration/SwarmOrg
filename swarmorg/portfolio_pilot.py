@@ -1,6 +1,11 @@
-"""Matched portfolio sizes for caller-supplied agents. The CLI only previews or checks."""
+"""Preview the matched portfolio schedule, audit results or run your own agent."""
 import argparse
+import asyncio
+from contextlib import contextmanager
 import fcntl
+from functools import partial
+from importlib import import_module
+import inspect
 from itertools import product
 import json
 import os
@@ -8,9 +13,10 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, portfolio_study, run
+from swarmorg import environment, evidence, portfolio, run
 from swarmorg.scoring import unique_fields
 
+DEFAULT = Path(__file__).with_name("inputs") / "size-pilot.json"
 _TAG = ("id", "phase", "model", "seed", "bundle", "population", "arm", "tasks")
 
 
@@ -53,7 +59,7 @@ def _design(path, selected, seeds):
         sizes = selected
     config = path.parent / spec["config"]
     bundles = _read(path.parent / spec["bundles"])
-    portfolio_study._check_bundles(bundles)
+    portfolio.check_bundles(bundles)
     return phase, config, bundles, models, sizes, seeds
 
 
@@ -66,14 +72,14 @@ def _inputs(cfg, n):
             or p["workers"] != 2 or p.get("dev_case_workers") != 2 or not p.get("separate_local_checks")
             or p["delivery_delay_seconds"] != 5 or p["max_pending_per_member"] != 2):
         raise ValueError("Use the unlocked minimal T50 portfolio environment")
-    inputs = portfolio_study.materials(cfg, n)
+    inputs = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
     return dict(opening_sha256=inputs["opening_sha256"], prompt_sha256=evidence.json_digest(inputs["prompts"]),
                 tools_sha256=evidence.json_digest(run.cohort_tools(cfg)), objective_sha256=evidence.json_digest(inputs["objective"]))
 
 
 def _check_matrix(manifest):
     """Reconstruct the full product independently of launch order."""
-    portfolio_study._check_bundles(manifest["bundles"])
+    portfolio.check_bundles(manifest["bundles"])
     expected = set(product(manifest["seeds"], manifest["models"], range(1, len(manifest["bundles"]) + 1),
                            manifest["populations"]))
     seen, objectives, openings = set(), {}, {}
@@ -133,7 +139,7 @@ def _build(design, selected=None, seeds=None):
     return plan, configs
 
 
-def plan(design, *, selected=None, seeds=None):
+def plan(design=DEFAULT, *, selected=None, seeds=None):
     """Return a read-only schedule. A three-seed run requires an explicit subset."""
     return _build(design, selected, seeds)[0]
 
@@ -153,7 +159,21 @@ def _check_root(root, manifest):
         raise ValueError("Use an empty output directory")
 
 
-async def run_cell(bind, *, design, manifest, cell_id, out):
+@contextmanager
+def _registered(root, manifest):
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _check_root(root, manifest)
+        if not (root / "plan.json").exists():
+            evidence.write_json(root / "plan.json", manifest)
+        yield
+    finally:
+        os.close(fd)
+
+
+async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out):
     """Run one cell. bind(model, seed, bundle) returns a fresh make_agent factory."""
     confirm = manifest.get("phase") == "confirmation"
     expected, configs = _build(design, manifest["populations"] if confirm else None,
@@ -161,76 +181,124 @@ async def run_cell(bind, *, design, manifest, cell_id, out):
     if evidence.json_digest(expected) != evidence.json_digest(manifest) or cell_id not in configs:
         raise ValueError("Unregistered or changed size cell")
     root = _root(out)
-    root.mkdir(parents=True, exist_ok=True)
-    fd = os.open(root, os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        _check_root(root, expected)
-        folder = root / cell_id
+    folder = root / cell_id
+    with _registered(root, expected):
         if folder.exists() or folder.is_symlink():
             raise FileExistsError(folder)
-        if not (root / "plan.json").exists():
-            evidence.write_json(root / "plan.json", expected)
-    finally:
-        os.close(fd)
     cfg = configs[cell_id]
     cell = cfg["size_cell"]
     make_agent = bind(cell["model"], cell["seed"], cell["bundle"])
     return await environment._run(make_agent, cfg, cell["population"], folder)
 
 
-def check(manifest, out):
-    """Keep partial, mislabelled and missing cells separate from complete matched blocks."""
-    root = _root(out)
+def _status(root, manifest, cell, images):
+    folder = root / cell["id"]
+    if not folder.exists() and not folder.is_symlink():
+        return "pending"
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Invalid output path")
+    if any((folder / f).is_symlink() for f in ("registration.json", "summary.json")):
+        raise ValueError("Redirected size cell metadata")
+    if not all((folder / f).is_file() for f in ("registration.json", "summary.json")):
+        return "incomplete"
+    reg, summary = _read(folder / "registration.json"), _read(folder / "summary.json")
+    if (reg.get("size_cell") != {k: cell[k] for k in _TAG}
+            or reg.get("population") != cell["population"] or reg.get("interaction_arm") != cell["arm"]
+            or not reg.get("external_agent") or reg.get("max_turns_per_agent") != manifest["turns"]
+            or reg.get("cohort_seconds") != manifest["seconds"] or summary.get("population") != cell["population"]
+            or reg.get("task") != "portfolio" or reg.get("model_alias") != "external-agent"
+            or reg.get("command_timeout_seconds") != 30 or reg.get("response_bash_seconds") != 45
+            or reg["comms"]["mode"] != ("native" if cell["population"] > 1 else "solo")
+            or reg["comms"].get("unread_badge") != (cell["population"] > 1)
+            or reg["comms"].get("minimal") != (cell["population"] > 1)
+            or list(reg["objective"]["projects"]) != cell["tasks"]
+            or evidence.json_digest(reg["objective"]) != cell["objective_sha256"]
+            or any(reg.get(k) != cell[k] for k in ("matrix_sha256", "tools_sha256", "prompt_sha256", "opening_sha256"))):
+        raise ValueError(f"Wrong inputs for {cell['id']}")
+    images.add((reg["sandbox"]["image_id"], reg["sandbox"]["public_sha256"]))
+    if len(images) > 1:
+        raise ValueError("Mixed sandbox images or public benchmarks")
+    if not summary["complete"]:
+        return "incomplete"
+    evidence.require_complete_source(folder, summary)
+    return "complete"
+
+
+def _audit(root, manifest, images):
     _check_matrix(manifest)
     _check_root(root, manifest)
-    pending, complete, incomplete, images = [], [], [], set()
+    groups = dict(complete=[], pending=[], incomplete=[])
     for cell in manifest["cells"]:
-        folder = root / cell["id"]
-        if not folder.exists() and not folder.is_symlink():
-            pending.append(cell["id"])
-            continue
-        if folder.is_symlink() or not folder.is_dir():
-            raise ValueError("Invalid output path")
-        if any((folder / f).is_symlink() for f in ("registration.json", "summary.json")):
-            raise ValueError("Redirected size cell metadata")
-        if not all((folder / f).is_file() for f in ("registration.json", "summary.json")):
-            incomplete.append(cell["id"])
-            continue
-        reg, summary = _read(folder / "registration.json"), _read(folder / "summary.json")
-        if (reg.get("size_cell") != {k: cell[k] for k in _TAG}
-                or reg.get("population") != cell["population"] or reg.get("interaction_arm") != cell["arm"]
-                or not reg.get("external_agent") or reg.get("max_turns_per_agent") != manifest["turns"]
-                or reg.get("cohort_seconds") != manifest["seconds"] or summary.get("population") != cell["population"]
-                or reg.get("task") != "portfolio" or reg.get("model_alias") != "external-agent"
-                or reg.get("command_timeout_seconds") != 30 or reg.get("response_bash_seconds") != 45
-                or reg["comms"]["mode"] != ("native" if cell["population"] > 1 else "solo")
-                or reg["comms"].get("unread_badge") != (cell["population"] > 1)
-                or reg["comms"].get("minimal") != (cell["population"] > 1)
-                or list(reg["objective"]["projects"]) != cell["tasks"]
-                or evidence.json_digest(reg["objective"]) != cell["objective_sha256"]
-                or any(reg.get(k) != cell[k] for k in ("matrix_sha256", "tools_sha256", "prompt_sha256", "opening_sha256"))):
-            raise ValueError(f"Wrong inputs for {cell['id']}")
-        images.add((reg["sandbox"]["image_id"], reg["sandbox"]["public_sha256"]))
-        if len(images) > 1:
-            raise ValueError("Mixed sandbox images or public benchmarks")
-        if not summary["complete"]:
-            incomplete.append(cell["id"])
-            continue
-        evidence.require_complete_source(folder, summary)
-        complete.append(cell["id"])
-    return dict(ready=not pending and not incomplete, complete=complete, pending=pending, incomplete=incomplete)
+        groups[_status(root, manifest, cell, images)].append(cell["id"])
+    return dict(ready=not groups["pending"] and not groups["incomplete"], **groups)
+
+
+def check(manifest, out):
+    """Audit the entire registered schedule without importing the caller's agent."""
+    return _audit(_root(out), manifest, set())
+
+
+async def _collect(module, root, manifest, configs):
+    """One team at a time. Never restart a partial attempt or silently extend the matrix."""
+    with _registered(root, manifest):
+        images = set()
+        state = _audit(root, manifest, images)
+        if state["incomplete"]:
+            raise ValueError(f"Review incomplete cell {state['incomplete'][0]} before resuming")
+        if state["ready"]:
+            return state
+        todo = set(state["pending"])
+        pending = [cell for cell in manifest["cells"] if cell["id"] in todo]
+        # Size the workers and the largest swarm of each bundle before any inference.
+        for bundle in {c["bundle"] for c in pending}:
+            cells = [c for c in pending if c["bundle"] == bundle]
+            run._memory_plan(configs[cells[0]["id"]], [c["population"] for c in cells], docker=True)
+        image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
+        if images and image != next(iter(images))[0]:
+            raise ValueError("Sandbox image changed since the previous run")
+        factory = getattr(import_module(module), "make_agent", None)
+        if not callable(factory) or inspect.iscoroutinefunction(factory):
+            raise ValueError("Define a synchronous make_agent returning an async step function")
+        inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
+        for cell in pending:
+            cfg = configs[cell["id"]]
+            folder = root / cell["id"]
+            if folder.exists() or folder.is_symlink():
+                raise FileExistsError(folder)
+            make_agent = partial(factory, model=cell["model"], seed=cell["seed"], bundle=cell["bundle"])
+            print(f"Starting {cell['id']}", flush=True)
+            await environment._run(make_agent, cfg, cell["population"], folder)
+            if _status(root, manifest, cell, images) != "complete":
+                raise RuntimeError(f"Incomplete cell {cell['id']}. Preserved {folder}")
+        return _audit(root, manifest, images)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--design", type=Path, default=Path("examples/size-pilot.json"))
-    parser.add_argument("--selected", type=int, nargs="+")
-    parser.add_argument("--seeds", type=int, nargs="+")
-    parser.add_argument("--check", type=Path)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--design", type=Path, default=DEFAULT)
+    parser.add_argument("--selected", type=int, nargs="+", help="Confirmation sizes only")
+    parser.add_argument("--seeds", type=int, nargs="+", help="Three fresh confirmation seeds")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", type=Path, metavar="DIR", help="Validate existing outputs offline")
+    mode.add_argument("--execute", action="store_true", help="Collect missing cells in schedule order")
+    parser.add_argument("--agent", metavar="MODULE", help="Trusted Python module defining make_agent")
+    parser.add_argument("--out", type=Path, help="Results directory outside this checkout")
+    parser.add_argument("--allow-paid", action="store_true", help="Acknowledge potential inference charges")
     args = parser.parse_args()
-    manifest = plan(args.design, selected=args.selected, seeds=args.seeds)
-    report = check(manifest, args.check) if args.check else manifest
+    if args.execute and not (args.allow_paid and args.agent and args.out):
+        parser.error("Execution requires --agent MODULE, --out DIR and --allow-paid")
+    if args.check and (args.out or args.agent or args.allow_paid):
+        parser.error("Use --check DIR alone with the selected design")
+    try:
+        manifest, configs = _build(args.design, args.selected, args.seeds)
+        if args.execute:
+            report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs))
+        elif args.check:
+            report = check(manifest, args.check)
+        else:
+            report = manifest
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
+        parser.error(str(exc))
     print(json.dumps(report, indent=2))
     if args.check and not report["ready"]:
         raise SystemExit(1)

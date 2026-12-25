@@ -31,7 +31,7 @@ def plan_arms(cfg, root, aliases, *, tasks=None, populations=None, repeats=None,
     """Select identical cells independently of their outcomes or communication."""
     spec = cfg["turn_ablation"]
     limits = spec["arms"]
-    if (cfg.get("pilot_stage") or not cfg["archiving"]["enabled"] or len(limits) != 2
+    if (not cfg["archiving"]["enabled"] or len(limits) != 2
             or not 0 < limits[0] < limits[1] or cfg["max_turns_per_agent"] != limits[0]):
         raise ValueError("Expected archived arms with the main turn limit as baseline")
     if not aliases:
@@ -47,7 +47,7 @@ def plan_arms(cfg, root, aliases, *, tasks=None, populations=None, repeats=None,
             raise ValueError("Smoke mode fixes N and uses one task, one repeat and at most two models")
         populations = cfg["focused"]["populations"] = [spec["smoke_population"]]
         repeats = 1
-        tasks = tasks or cfg["pilot"]["tasks"][:1]
+        tasks = tasks or list(TASKS[:1])
     arms, matrices = {}, {}
     for turns in limits:
         arm_cfg = {**cfg, "max_turns_per_agent": turns}
@@ -72,7 +72,7 @@ def plan_arms(cfg, root, aliases, *, tasks=None, populations=None, repeats=None,
 def preflight(root, manifest, arms):
     """Check both arms before any send, including resumes with one arm already sealed."""
     path = root / "plan.json"
-    if root.is_relative_to(run.REPO) or root.name == run.PROTOCOL or root.name.startswith("swarmorg-pilot-"):
+    if root.is_relative_to(run.REPO) or root.name == run.PROTOCOL:
         raise ValueError("Use a dedicated ablation output directory outside the repository")
     if path.is_file():
         if json.loads(path.read_bytes(), object_pairs_hook=unique_fields) != manifest:

@@ -249,7 +249,7 @@ class PortfolioTests(unittest.TestCase):
             self.assertEqual(set(report["objectives"]["portfolio"]["projects"]), {CAP, GIRTH})
             self.assertTrue(report["requires_allow_paid"])
             self.assertFalse(out.exists())
-            for extra in (["--pilot", "check"], ["--execute"]):
+            for extra in (["--execute"], ["--execute", "--formal"]):
                 with patch("sys.argv", cmd + extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     run.main()
             self.assertFalse(out.exists())
@@ -293,7 +293,7 @@ class PortfolioTests(unittest.TestCase):
         cfg["portfolio"]["delivery_delay_seconds"] = 9
         self.assertNotEqual(ident, run._matrix_digest(cfg))
         self.assertNotEqual(ident, run._matrix_digest(config(GIRTH, CAP)))
-        cfg["pilot_stage"] = "check"
+        cfg["ablation_mode"] = "paired"
         with self.assertRaises(ValueError):
             run._matrix_digest(cfg)
 

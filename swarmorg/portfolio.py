@@ -1,4 +1,5 @@
 """One set of deliverables, a single team score and public acceptance milestones."""
+from collections import Counter
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -9,7 +10,7 @@ from swarmorg.comms import MINIMAL_INFO
 from swarmorg.increments import baseline_for
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict
-from swarmorg.tasks import PROJECT
+from swarmorg.tasks import PROJECT, TASKS
 
 KEY = "portfolio"
 SCHEMA = "swarmorg-portfolio-v2"
@@ -25,6 +26,13 @@ ASYNC_SHELL_INFO = (
     "completion. The original time limits still apply.")
 WORKER_MB = 4096
 NORMALIZATION = "swarmorg-split-reference-v1"
+
+
+def check_bundles(bundles):
+    if (not isinstance(bundles, list) or len(bundles) != 4
+            or not all(isinstance(b, list) and len(b) == 3 and all(isinstance(t, str) for t in b)
+                       for b in bundles) or Counter(t for b in bundles for t in b) != Counter(TASKS)):
+        raise ValueError("Expected four disjoint triples covering the entire catalog")
 
 
 def manifest(tasks, config):

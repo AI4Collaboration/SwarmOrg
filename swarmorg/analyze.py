@@ -245,7 +245,6 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     served_models = summ.get("served_models")
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
-        "pilot_stage": reg.get("pilot_stage"),
         **({"portfolio": summ["portfolio"]} if joint else {}),
         **({"ownership": ownership} if ownership else {}),
         **({"interaction_arm": reg["interaction_arm"]} if joint and "interaction_arm" in reg else {}),

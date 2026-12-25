@@ -1,7 +1,6 @@
 """Matched solo and swarm portfolios for the built-in gateway runner."""
 import argparse
 import asyncio
-from collections import Counter
 from copy import deepcopy
 import fcntl
 import gzip
@@ -17,7 +16,6 @@ from swarmorg.ablation import pair_id
 from swarmorg.analyze import analyze_cohort
 from swarmorg.reallocation import switch_counts
 from swarmorg.scoring import unique_fields
-from swarmorg.tasks import TASKS
 
 MAIN_SCHEMA = "swarmorg-portfolio-main-v2"
 MAIN_SIZES = {"solo": 1, "interactive": 8}
@@ -28,7 +26,7 @@ def materials(cfg, n):
 
 
 def _base(cfg, aliases, repeats, seed):
-    if (not aliases or not cfg["archiving"]["enabled"] or cfg.get("pilot_stage") or cfg.get("ablation_mode")
+    if (not aliases or not cfg["archiving"]["enabled"] or cfg.get("ablation_mode")
             or cfg.get("interaction_arm") or cfg["comms"]["mode"] != "native"
             or cfg["portfolio"]["freeze_on_acceptance"] or type(seed) is not int or seed < 0):
         raise ValueError("Expected an archived, unlocked portfolio study with a non-negative seed")
@@ -60,16 +58,9 @@ def _block(base, model, projects, rep, sizes, jobs, arm_order):
                 repeat=rep, projects=projects, order=arm_order, ids=ids, inputs=registrations)
 
 
-def _check_bundles(bundles):
-    if (not isinstance(bundles, list) or len(bundles) != 4
-            or not all(isinstance(b, list) and len(b) == 3 and all(isinstance(t, str) for t in b)
-                       for b in bundles) or Counter(t for b in bundles for t in b) != Counter(TASKS)):
-        raise ValueError("Expected four disjoint triples covering the entire catalog")
-
-
 def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
     """One fresh pair per deployment, portfolio and replicate."""
-    _check_bundles(bundles)
+    portfolio.check_bundles(bundles)
     base, selection = _base(cfg, aliases, repeats, seed)
     p = cfg["portfolio"]
     sizes = cfg["portfolio_main"]
@@ -116,7 +107,7 @@ def label(block, arm):
 def cells(root, plan, jobs):
     if plan.get("schema") != MAIN_SCHEMA or not plan["blocks"] or plan["service_tier"] != "default":
         raise ValueError("Invalid portfolio study")
-    _check_bundles(plan["bundles"])
+    portfolio.check_bundles(plan["bundles"])
     if plan["populations"] != MAIN_SIZES or plan["turns"] != 50:
         raise ValueError("Changed main-study populations or turn horizon")
     expected = {(m, i, r) for m in plan["models"] for i in range(1, len(plan["bundles"]) + 1)

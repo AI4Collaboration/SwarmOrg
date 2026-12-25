@@ -54,7 +54,7 @@ def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) 
                         raise ValueError("Only comms.minimal can be overridden")
                 cfg[key].update(value)
                 minimal_comms(cfg)
-            elif key in ("default_suite", "pilot", "turn_ablation", "portfolio_main",
+            elif key in ("default_suite", "turn_ablation", "portfolio_main",
                          "portfolio_extra_models", "focused", "repeats", "oss_only"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")

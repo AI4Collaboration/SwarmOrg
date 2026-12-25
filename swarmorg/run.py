@@ -45,7 +45,7 @@ BASH_TOOL = {
 def _interaction_arm(cfg):
     arm = cfg.get("interaction_arm")
     if arm is not None and (arm not in ("interactive", "solo") or "portfolio_tasks" not in cfg
-                            or cfg.get("pilot_stage") or cfg.get("ablation_mode")):
+                            or cfg.get("ablation_mode")):
         raise ValueError("Invalid portfolio population label")
     comms = cfg["comms"]
     if arm == "solo":
@@ -62,7 +62,7 @@ def _portfolio(cfg):
             raise ValueError("response_bash_seconds requires a portfolio with sequential tool calls")
         return None
     _interaction_arm(cfg)
-    if cfg.get("pilot_stage") or cfg.get("ablation_mode"):
+    if cfg.get("ablation_mode"):
         raise ValueError("A portfolio requires a separate study")
     joint = portfolio.manifest(cfg["portfolio_tasks"], cfg["portfolio"])
     if cfg.get("interaction_arm") == "solo" and joint["settings"].get("history_trigger") == "shared_open":
@@ -93,9 +93,6 @@ def _matrix_digest(cfg):
     )}
     if arm := _interaction_arm(cfg):
         study_settings["interaction_arm"] = arm
-    if cfg.get("pilot_stage"):
-        # Both pilot stages reuse the first checks, never formal-study cells.
-        study_settings["pilot"] = cfg["pilot"]
     if cfg.get("ablation_mode"):
         study_settings["turn_ablation"] = [cfg["ablation_mode"], cfg["turn_ablation"]["arms"]]
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
@@ -174,9 +171,6 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
         raise ValueError(f"Select populations from {sizes}")
     if not focused["stress_tasks"] or set(focused["stress_tasks"]).difference(TASKS):
         raise ValueError("Invalid stress tasks in config.json")
-    if (cfg.get("pilot_stage") and focused["stress_population"] in cfg["pilot"]["populations"]
-            and not set(cfg["pilot"]["tasks"]).issubset(focused["stress_tasks"])):
-        raise ValueError("Every pilot task must be available at both swarm sizes")
     if tasks and set(tasks).difference(TASKS):
         raise ValueError("Unknown task in selection")
     joint = _portfolio(cfg)
@@ -220,7 +214,6 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
     cache_fields = prompt_cache.hint_fields(cfg["prompt_cache"], cfg["api_base"], catalog_id)
     return {
         "schema": PROTOCOL, "clock": CLOCK, "task": inputs["task_id"], "domain": inputs["domain"],
-        "pilot_stage": cfg.get("pilot_stage"),
         **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
         **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
         **({"external_agent": True} if cfg.get("external_agent") else
@@ -340,6 +333,8 @@ class _Plan:
 
 def _prepare(rows, cfg, out_root, *, image_id: str | None = None) -> _Plan:
     cap = settings.validate_limits(cfg)
+    if (out_root / "plan.json").exists():
+        raise ValueError("Use a separate output directory for the gateway matrix")
     history = evidence.RunHistory(out_root)
     current_scratch = evidence.scratch_root(out_root, cfg)
     roots = list(dict.fromkeys([out_root, current_scratch, *(p for p in history.scratch if p.exists())]))
@@ -409,55 +404,6 @@ def _analyze_archives(root: Path, *, audit_turns: bool = False):
         _write_json(output, rows)
 
 
-def _require_pilot_checks(rows, plan: _Plan, cfg: dict, root: Path):
-    """Do not start the second paid stage with a missing or unverifiable first stage."""
-    task = cfg["pilot"]["tasks"][0]
-    expected = {(alias, n) for alias in cfg["models"] for n in cfg["pilot"]["populations"]}
-    checks = {(r["alias"], r["population"]): state for r, state in zip(rows, plan.states, strict=True)
-              if r["task"] == task and r["repeat"] == 1}
-    blocked = [f"{alias} N={n} {state}" for (alias, n), (state, _) in checks.items() if state in evidence.DEADLINES]
-    if blocked:
-        raise ValueError("Pilot expansion blocked by recorded deadlines: " + ", ".join(blocked))
-    if checks.keys() != expected or any(state != "skipped_archived" for state, _ in checks.values()):
-        raise ValueError("Complete --pilot check for every model at both sizes before --pilot complete")
-    responses = Counter()
-    for (alias, n), (_, path) in checks.items():
-        row = analyze_cohort(path, audit_turns=True, include_scores=True)
-        if (row.get("pilot_stage") != "check" or row["model"] != alias or not row["complete"]
-                or row["task"] != task or row["repeat"] != 1
-                or row["N"] != n or row["matrix_sha256"] != plan.matrix_digest
-                or row.get("sandbox_image_id") != plan.recorded_image or not plan.recorded_image
-                or row.get("model_identity") != "matched" or not row.get("timeline")
-                or row["usage"].get("missing_usage_responses") != 0):
-            raise ValueError(f"Invalid pilot check for {alias} N={n}; inspect the evidence before expanding")
-        responses[alias] += row["usage"]["responses"]
-    passed = False
-    metered = Counter()
-    for ledger in (root / "index.json", *(root / "invocations").glob("*.json")):
-        if ledger.is_file():
-            entry = json.loads(ledger.read_bytes())
-            usage = entry.get("usage", {})
-            for u in usage.values():
-                missing = u.get("missing_usage_responses")
-                causes = u.get("missing_usage_causes")
-                records = u.get("usage_records")
-                if (type(missing) is not int or missing < 0
-                        or type(records) is not int or records < missing
-                        or (missing and (not isinstance(causes, dict)
-                                         or any(type(v) is not int or v < 0 for v in causes.values())
-                                         or sum(causes.values()) != missing
-                                         or causes.get("response", 0) != 0))):
-                    raise ValueError("Missing pilot usage; stop and report before expanding")
-            if entry.get("pilot_stage") == "check" and entry.get("matrix_sha256") == plan.matrix_digest:
-                # Resumed checks can span ledgers; only metered records discharge delivered responses.
-                metered.update({alias: u["usage_records"] - u["missing_usage_responses"] for alias, u in usage.items()})
-                if (entry.get("completed") == entry.get("total") == len(checks)
-                        and not entry.get("stop") and not entry.get("in_progress")):
-                    passed = True
-    if not passed or responses - metered:
-        raise ValueError("Missing successful --pilot check ledger; restore it before expanding")
-
-
 @dataclass
 class Invocation:
     """Pacing and spend persist across matrices. Model histories and usage reports stay separate."""
@@ -489,13 +435,6 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         # Inventory and checksum the locked root once. Only pending work needs
         # a local Docker image; compare it with the digest found in that pass.
         plan = await finish_io(asyncio.to_thread(_prepare, rows, cfg, out_root))
-        if cfg.get("pilot_stage") == "complete":
-            await finish_io(asyncio.to_thread(_require_pilot_checks, rows, plan, cfg, out_root))
-        elif cfg.get("pilot_stage") == "check":
-            for row, (status, path) in zip(rows, plan.states, strict=True):
-                if status in evidence.DEADLINES:
-                    raise ValueError(f"Pilot check stopped at {row['alias']} N={row['population']} "
-                                     f"with {status}. Review the evidence at {path}")
         image_id = plan.recorded_image
         if any(status == "pending" for status, _ in plan.states):
             resolved = await asyncio.to_thread(SwarmOrgSandbox.resolve_image, cfg)
@@ -558,7 +497,6 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
     scratch_roots = (evidence.remember_scratch_root(out_root, evidence.scratch_root(out_root, cfg), plan.scratch)
                      if queues else [str(p) for p in plan.scratch])
     index = {"protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest, "suite": cfg["default_suite"],
-             "pilot_stage": cfg.get("pilot_stage"),
              "prompt_cache": cfg["prompt_cache"],
              **({"sandbox_image_id": image_id} if image_id else {}),
              **({"scratch_roots": scratch_roots} if scratch_roots else {}),
@@ -656,9 +594,6 @@ async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str |
         results.append(result)
         if result["status"] in ("archived", "complete", "skipped_archived"):
             index["completed"] += 1
-        elif cfg.get("pilot_stage") == "check" and result["status"] in evidence.DEADLINES:
-            # Stop admissions without cancelling other swarms already in flight.
-            index["stop"] = f"Pilot check stopped at {result['path']} with {result['status']}"
 
     try:
         while queues or active or retrying or to_seal or sealing:
@@ -785,10 +720,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Preview or run the SwarmOrg focused matrix on one OpenAI-compatible gateway.",
                                  allow_abbrev=False)
     ap.add_argument("--config", type=Path, help="JSON overrides for config.json")
-    scope = ap.add_mutually_exclusive_group()
-    scope.add_argument("--pilot", choices=("check", "complete"),
-                       help="All models at both sizes: check the gateway, then complete the paired pilot")
-    scope.add_argument("--formal", action="store_true", help="Explicitly select approved formal collection")
+    ap.add_argument("--formal", action="store_true", help="Explicitly select approved formal collection")
     ap.add_argument("--base-url", dest="api_base", type=str.strip, metavar="BASE_URL",
                     help="Gateway API base URL (or OPENAI_BASE_URL); required to execute")
     ap.add_argument("--prompt-cache", choices=prompt_cache.MODES,
@@ -839,38 +771,16 @@ def main() -> int:
         if (value := getattr(args, f"gateway_{key}")) is not None:
             cfg["gateway_limits"][key] = value
 
-    if args.execute and not (args.pilot or args.formal):
-        ap.error("Select --pilot check or --pilot complete; formal collection requires explicit --formal")
-    if args.execute and args.formal and not args.populations:
-        ap.error("Specify the approved --populations for formal collection; the stress size is optional")
-    default_root = PROTOCOL
+    if args.execute and not args.formal:
+        ap.error("Collection requires explicit --formal")
+    if args.execute and not args.populations:
+        ap.error("Specify the approved --populations for formal collection")
     if args.portfolio:
-        if args.pilot or not args.tasks:
-            ap.error("--portfolio requires --tasks and runs separately from --pilot")
+        if not args.tasks:
+            ap.error("--portfolio requires --tasks")
         cfg["portfolio_tasks"] = args.tasks
-        default_root += "-portfolio"
-    if args.pilot:
-        if any((args.models, args.tasks, args.populations, args.repeats is not None, args.no_analyze)):
-            ap.error("--pilot includes all models and fixes the tasks, populations, repeats and analysis")
-        defaults = load_config()
-        if (not cfg["archiving"]["enabled"] or any(cfg[k] != defaults[k] for k in (
-                "thinking_level", "cohort_seconds", "cohort_idle_seconds", "max_turns_per_agent",
-                "max_identical_tool_turns", "command_timeout_seconds", "max_output_tokens",
-                "max_tool_output_chars", "request_timeout_seconds"))):
-            ap.error("--pilot requires archiving and the registered study budgets")
-        cfg["pilot_stage"] = args.pilot
-        args.populations = cfg["pilot"]["populations"]
-        sizes = "-".join(f"n{n}" for n in args.populations)
-        default_root = f"swarmorg-pilot-{sizes}-t{cfg['max_turns_per_agent']}"
-        args.tasks = cfg["pilot"]["tasks"]
-        if args.pilot == "check":
-            args.tasks = args.tasks[:1]
-            args.repeats = 1
+    default_root = PROTOCOL + ("-portfolio" if args.portfolio else "")
     out = (args.out or Path("..") / default_root).expanduser().resolve()
-    if not args.pilot and out.name.startswith("swarmorg-pilot-"):
-        ap.error("The pilot directory requires --pilot check or --pilot complete")
-    if args.pilot and out.name == PROTOCOL:
-        ap.error("Use a separate pilot directory, not the formal study directory")
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
@@ -894,7 +804,6 @@ def main() -> int:
         print(json.dumps({
             "protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest,
             "minimal_comms": settings.minimal_comms(cfg),
-            "pilot_stage": args.pilot,
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),
             "pending_cohorts": len(pending),

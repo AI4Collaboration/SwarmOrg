@@ -16,7 +16,7 @@ ARM = "interactive"
 
 def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_brief=False):
     if (not aliases or len(set(aliases)) != len(aliases) or not cfg["archiving"]["enabled"]
-            or cfg.get("pilot_stage") or cfg.get("ablation_mode") or cfg.get("interaction_arm")
+            or cfg.get("ablation_mode") or cfg.get("interaction_arm")
             or cfg["comms"]["mode"] != "native" or cfg["portfolio"]["freeze_on_acceptance"]
             or cfg["max_attempts"] != 1):
         raise ValueError("Use an unlocked, single-attempt diagnostic with distinct models and native communication")
