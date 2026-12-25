@@ -307,11 +307,11 @@ class PortfolioTests(unittest.TestCase):
 
 
 class QueueTests(unittest.IsolatedAsyncioTestCase):
-    def setup_service(self, cfg):
+    def setup_service(self, cfg, actors=(A, B)):
         self.stream = io.BytesIO()
         obj = run._portfolio(cfg)
         self.log = ProgressLog(self.stream, "portfolio", time.monotonic(), objective=obj)
-        self.bus = MessageBus([A, B])
+        self.bus = MessageBus(list(actors))
         self.sandbox = Mock(snapshot=AsyncMock())
         self.q = EvaluationQueue({**cfg, "objective": obj}, self.sandbox, self.log, self.bus)
         self.log.response(A, 1, 10)
@@ -569,8 +569,11 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         reply = self.q.tool_updates(B, {"exit_code": 0})
         results = {v["job_id"]: v for v in reply["your_results"]}
         self.assertEqual(set(results), {"j2", "j3"})
-        self.assertEqual(results["j2"], {"job_id": "j2", "task": CAP, "valid": True, "quality": 1})
+        self.assertEqual(results["j2"], {"job_id": "j2", "task": CAP, "valid": True, "quality": 1,
+                                         "public_points": self.q.jobs["j2"]["public_points"],
+                                         "selected_on_delivery": False, "public_team_delta": 0})
         self.assertFalse(results["j3"]["valid"])
+        self.assertNotIn("public_points", results["j3"])
         self.assertIn("error", results["j3"])
         self.assertNotIn("your_results", self.q.tool_updates(B, {}))
         self.assertEqual(self.replay()["portfolio"], self.q.summary())
@@ -608,15 +611,35 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(started[CAP2].wait(), 1)
                 self.assertTrue(started[CAP1].is_set())
                 self.assertFalse(started[EDGE].is_set())
+                state = self.q.state()
+                self.assertEqual(state["pending_jobs"], 3)
+                self.assertEqual(state["projects"][CAP]["pending_jobs"], 2)
+                self.assertEqual(state["projects"][GIRTH]["pending_jobs"], 1)
                 fast.set()
                 await asyncio.wait_for(started[EDGE].wait(), 1)
                 await self.q.dispatch(B, 1, "wait", {"job_id": "j2", "seconds": 1})
                 self.assertEqual(self.q.board.best[CAP], 2)
+                self.assertEqual(self.q.state()["projects"][CAP]["pending_jobs"], 1)
                 slow.set()
         self.assertEqual(self.q.board.best[CAP], 2)
+        self.assertTrue(all(p["pending_jobs"] == 0 for p in self.q.state()["projects"].values()))
         result = self.replay()
         self.assertEqual(result["portfolio"], self.q.summary())
         self.assertEqual(len(result["candidates"]), 3)
+
+    async def test_cancel_before_worker_start_clears_per_project_pending_counts(self):
+        self.setup_service(config())
+        # A cancelled task that never started cannot run _evaluate's finally.
+        with self.assertRaises(asyncio.CancelledError):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                self.assertEqual(self.q.state()["projects"][CAP]["pending_jobs"], 1)
+                raise asyncio.CancelledError
+        self.q.finish()
+        state = self.q.state()
+        self.assertEqual(self.q.jobs["j1"]["state"], "cancelled")
+        self.assertEqual(state["pending_jobs"], 0)
+        self.assertEqual(state["projects"][CAP]["pending_jobs"], 0)
 
     async def test_wait_without_inference_message_timeout_result_and_bad_inputs(self):
         self.setup_service(config())
@@ -654,6 +677,83 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             args = {"seconds": 5, "job_id": job["job_id"]}
             self.assertEqual((await self.q.dispatch(A, 3, "wait", args))["wake_reason"], "result")
             self.assertEqual((await self.q.dispatch(A, 4, "wait", args))["wake_reason"], "result")
+
+    async def test_everyone_waiting_unblocks_together_without_spurious_results(self):
+        self.setup_service(config())
+        for turn in (1, 2):
+            waits = [self.q.dispatch(actor, turn, "wait", {"seconds": 600}) for actor in (A, B)]
+            results = await asyncio.wait_for(asyncio.gather(*waits), 1)
+            self.assertEqual([r["wake_reason"] for r in results], ["no_pending_events"] * 2)
+            self.assertFalse(self.q.busy)
+        self.bus.send_message(B, A, "Update")
+        self.assertEqual((await self.q.dispatch(A, 3, "wait", {"seconds": 1}))["wake_reason"], "message")
+        self.assertEqual(self.bus.read_messages(A)["messages"][0]["body"], "Update")
+
+    async def test_last_nonwaiting_member_exits_or_a_project_is_due(self):
+        self.setup_service(config(), (A, B, "Research03"))
+        waits = [asyncio.create_task(self.q.dispatch(a, 1, "wait", {"seconds": 600})) for a in (A, B)]
+        await asyncio.sleep(0)
+        self.assertEqual(self.q.waiting, {A, B})
+        self.bus.mark_exited("Research03")
+        self.q.member_exited("Research03")
+        results = await asyncio.wait_for(asyncio.gather(*waits), 1)
+        self.assertEqual([r["wake_reason"] for r in results], ["no_pending_events"] * 2)
+        cfg = config()
+        cfg["portfolio"]["release_seconds"] = {GIRTH: 30}
+        self.setup_service(cfg)
+        waits = [self.q.dispatch(a, 1, "wait", {"seconds": .01}) for a in (A, B)]
+        self.assertEqual([r["wake_reason"] for r in await asyncio.gather(*waits)], ["timeout"] * 2)
+
+    async def test_everyone_waiting_respects_live_job_and_specific_wait(self):
+        self.setup_service(config())
+        done = asyncio.Event()
+
+        async def delayed(*args):
+            await done.wait()
+            return await evaluate_public(*args)
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=delayed):
+            async with asyncio.TaskGroup() as self.q.group:
+                job = await self.submit(A, CAP, CAP1)
+                general = self.q.group.create_task(self.q.dispatch(B, 1, "wait", {"seconds": 2}))
+                specific = self.q.group.create_task(self.q.dispatch(A, 1, "wait",
+                                                                     {"seconds": 2, "job_id": job["job_id"]}))
+                await asyncio.sleep(0)
+                self.assertEqual(self.q.waiting, {A, B})
+                done.set()
+            self.assertEqual(general.result()["wake_reason"], "result")
+            self.assertEqual(specific.result()["wake_reason"], "result")
+            self.assertTrue(specific.result()["job"]["selected_on_delivery"])
+
+    async def test_live_points_show_realized_gain_on_delivery_including_sub_float_differences(self):
+        cfg = config(MIN, CAP)
+        cfg["portfolio"]["targets"] = {MIN: 2, CAP: 1}
+        self.setup_service(cfg)
+        initial = self.q.state()
+        self.assertTrue(initial["scoring_open"])
+        self.assertEqual(initial["projects"][MIN]["public_points"], 0)
+        tiny = Fraction(1, 10**40)
+        qualities = [2, 2 + tiny, 2 - tiny, 2 - tiny]
+        with patch("swarmorg.evaluation_queue.evaluate_public",
+                   side_effect=[{"valid": True, "exact": str(v)} for v in qualities]):
+            for idx in range(4):
+                self.sandbox.snapshot.return_value = {"ok": True, "candidate": str(idx)}
+                async with asyncio.TaskGroup() as self.q.group:
+                    await self.q.submit(A, 1, MIN, replace_if_tied_with="j3" if idx == 3 else None)
+        first, worse, better, tie = (await self.q.dispatch(B, 1, "project_status", {}))["recent_jobs"]
+        self.assertEqual(first["public_points"], 50)
+        self.assertEqual(first["public_team_delta"], 25)
+        self.assertFalse(worse["selected_on_delivery"])
+        self.assertEqual(worse["public_team_delta"], 0)
+        self.assertEqual(better["quality"], first["quality"])
+        self.assertGreater(better["public_team_delta"], 0)
+        self.assertTrue(tie["selected_on_delivery"])
+        self.assertEqual(tie["public_team_delta"], 0)
+        self.assertEqual(self.q.state()["projects"][MIN]["job_id"], "j4")
+        lookup = await self.q.dispatch(B, 1, "project_status", {"job_id": "j1", "task": "  "})
+        self.assertEqual(lookup["job"], first)
+        self.assertNotIn("brief", lookup)
+        self.assertFalse((await self.q.dispatch(B, 1, "submit_evaluation", {"task": ""}))["ok"])
 
     async def test_last_wait_keeps_messages_pending_jobs_and_future_releases(self):
         self.setup_service(config())
@@ -727,6 +827,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                 early = await self.submit(A, CAP, CAP2)
                 await self.q.dispatch(B, 1, "wait", {"job_id": "j2", "seconds": 2})
                 self.assertTrue(self.q.state()["all_accepted"])
+                self.assertFalse(self.q.state()["scoring_open"])
                 self.assertFalse(self.q.state()["delivery_final"])
                 late = await self.submit(B, CAP, '{"vectors":["00000000","00000001","00000010"]}')
                 self.assertTrue(early["score_eligible"])
@@ -777,12 +878,14 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                     await self.submit(B, CAP, CAP2 if expired else "{}")
                     await self.q.dispatch(A, 1, "wait", {"job_id": "j2", "seconds": 2})
                     self.assertFalse(self.q.state()["delivery_final"])
+                    self.assertEqual(self.q.state()["projects"][CAP]["pending_jobs"], 1)
                     if expired:
                         self.q.started -= self.q.horizon
                     gate.set()
             replay = self.replay()
             self.assertEqual(replay["portfolio"], self.q.summary())
             self.assertEqual(replay["counts"]["cancelled" if expired else "invalid"], 1)
+            self.assertEqual(self.q.state()["projects"][CAP]["pending_jobs"], 0)
             self.assertTrue(self.q.state()["delivery_final"])
             self.assertEqual(self.q.board.leaders[CAP], "j1")
 
@@ -1038,6 +1141,14 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first["portfolio"]["projects"][CAP]["accepted"])
         self.assertFalse(first["portfolio"]["all_accepted"])
         self.assertTrue(second["portfolio"]["all_accepted"])
+        self.assertTrue(second["portfolio"]["scoring_open"])
+        self.assertEqual(second["portfolio"]["public_team_score"], 50)
+        self.assertTrue(third["job"]["selected_on_delivery"])
+        self.assertGreater(third["job"]["public_team_delta"], 0)
+        self.assertAlmostEqual(third["portfolio"]["public_team_score"],
+                               second["portfolio"]["public_team_score"] + third["job"]["public_team_delta"])
+        self.assertAlmostEqual(third["portfolio"]["public_team_score"],
+                               sum(x["public_points"] for x in third["portfolio"]["projects"].values()) / 2)
         self.assertEqual(third["portfolio"]["projects"][CAP]["best"], 2)
         self.assertEqual(fourth["wake_reason"], "no_pending_events")
         self.assertIsNone(self.sb.exec_command.call_args.kwargs["candidate_path"])

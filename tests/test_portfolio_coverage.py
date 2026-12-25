@@ -59,6 +59,28 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 late = await service.dispatch("Research01", 2, "project_status", args)
                 self.assertEqual(brief, late["brief"])
 
+    def test_public_board_tracks_each_target_and_continues_past_acceptance(self):
+        obj = portfolio.manifest(self.tasks, self.cfg["portfolio"])
+        service = EvaluationQueue({"objective": obj, "sandbox": {}, "cohort_seconds": 7200},
+                                  None, Mock(start=time.monotonic()), MessageBus(["Research01"]))
+        for i, (task, spec) in enumerate(obj["projects"].items(), start=1):
+            target = Fraction(spec["target"])
+            service.board.deliver(task, f"j{i}", target, i)
+            state = service.state()
+            self.assertEqual(state["projects"][task]["public_points"], 50)
+            self.assertAlmostEqual(state["public_team_score"], 50 * i / len(self.tasks))
+        self.assertTrue(state["all_accepted"])
+        self.assertTrue(state["scoring_open"])
+        for i, (task, spec) in enumerate(obj["projects"].items(), start=1):
+            direction = 1 if spec["objective"]["direction"] == "maximize" else -1
+            better = Fraction(spec["target"]) * Fraction(100 + direction, 100)
+            service.board.deliver(task, f"better{i}", better, i + len(self.tasks))
+            state = service.state()
+            self.assertAlmostEqual(state["projects"][task]["public_points"], 50 + 50 / 101)
+        self.assertAlmostEqual(state["public_team_score"], 50 + 50 / 101)
+        service.started -= service.horizon
+        self.assertFalse(service.state()["scoring_open"])
+
     def test_delayed_brief_is_committed_but_not_exposed(self):
         obj = portfolio.manifest(self.tasks, dict(self.cfg["portfolio"], release_seconds={self.tasks[-1]: 20}))
         base = self.build(obj)

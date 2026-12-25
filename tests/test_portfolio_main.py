@@ -62,6 +62,10 @@ class Design(unittest.TestCase):
                 prompt = inp["prompts"]["Research01"][0]
                 self.assertIn("50 turns", prompt)
                 self.assertIn("one score", prompt)
+                self.assertIn("maximize one score", prompt.lower())
+                self.assertIn("equally weighted", prompt)
+                self.assertIn(", ".join(b["projects"]), prompt)
+                self.assertIn("still improve after all projects are accepted", prompt)
                 self.assertNotRegex(prompt.lower(), "speciali[sz]|roles?|leaders?|divide|workflow|assign")
                 self.assertEqual("Work together" in prompt, n == 8)
                 self.assertEqual("only participant" in prompt, n == 1)
@@ -69,6 +73,10 @@ class Design(unittest.TestCase):
                 tools = [t["function"]["name"] for t in run.cohort_tools(c)]
                 self.assertEqual("send_message" in tools, a == "interactive")
                 self.assertEqual(tools[-3:], ["submit_evaluation", "project_status", "wait"])
+                queue = run.cohort_tools(c)[-3:]
+                for tool in queue[:2]:
+                    self.assertEqual(tool["function"]["parameters"]["properties"]["task"]["enum"], b["projects"])
+                self.assertEqual("message" in queue[-1]["function"]["description"], a == "interactive")
 
     def test_cli_preview_does_not_write_or_start_collection(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "study"

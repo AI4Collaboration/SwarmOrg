@@ -94,8 +94,11 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     files = {"/workspace/.gitconfig": f"[safe]\n\tdirectory = {REPOSITORY}\n[core]\n\thooksPath = /dev/null\n"}
     if not shared:
         files.clear()
+    cutoff = ("Once all projects are accepted, only previously submitted jobs can still change the score."
+              if cfg["freeze_on_acceptance"] else
+              "The score can still improve after all projects are accepted.")
     brief = [
-        "Deliver the projects below by the common deadline. Each contributes equally to the team score.",
+        "Maximize the team score by the common deadline. Each project contributes equally.",
         ("Your /workspace is private." if solo else
          "Each participant has a separate /workspace. Identical paths there refer to different files."),
         "Only submitted versions count. submit_evaluation(task) snapshots your own file"
@@ -103,9 +106,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "Only evaluations delivered by the deadline count. The best public quality per project is retained.",
         "Ties keep the current version. To replace it on a tie, name its job ID in replace_if_tied_with",
         "when first submitting a new version. It must still be current when the result arrives.",
-        "A project is accepted when its public result reaches its target.",
-        ("When all projects are accepted, only jobs already submitted can still change the score."
-         if cfg["freeze_on_acceptance"] else "Accepted work can still improve the score until the deadline."),
+        "A project is accepted when its public result reaches its target (50 public points).",
+        cutoff,
         "Public feedback uses the listed targets. For code, final scoring tests the selected version",
         "and a fixed reference program on the same unseen cases. Its target is the reference quality",
         "on those cases. Exact projects keep the listed target.",
@@ -160,16 +162,26 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         f"{queue}Each member can have "
         f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
         "after computation. Identical versions of a project share a job. "
-        "project_status() shows the team board and recent submissions. "
+        "project_status() shows recent submissions. The board shows each project's public points and "
+        "pending jobs, including results awaiting delivery. "
+        "scoring_open tells you whether new submissions can affect the score. "
+        "A valid job's public_team_delta is the change in team score at delivery. "
         "Results for new jobs you submit appear in the next tool reply after delivery.\n"
+        "Public evaluations run separately from the shell. Local tests share the shell time limits.\n"
         f"{history}"
         "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )
-    goal = ("Deliver the projects in /workspace/task.md. You receive one score." if solo else
-            "Work together to deliver the projects in /workspace/task.md. Your team receives one score.")
+    goal = ("Maximize" if solo else "Work together as a team to maximize") + " one score across all projects."
+    # Show the same ordered menu before anyone needs a tool turn. The inline
+    # variant already includes the index. Unreleased briefs stay inaccessible.
+    menu = "" if inline_brief else (
+        f"The equally weighted projects in /workspace/task.md are {', '.join(objective['projects'])}.\n"
+        f"{cutoff}\n"
+    )
     common = (
         f"{goal}\n"
+        f"{menu}"
         f"The deadline is {seconds:g} seconds from the start. You have up to {turns} turns. "
         f"Each bash command times out after {timeout:g} seconds.\n"
         "/workspace is private. See /workspace/environment.txt for available resources.\n"

@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import time
 
-from swarmorg.portfolio import Board, WORKER_MB, measure, separate_check
+from swarmorg.portfolio import Board, WORKER_MB, measure, project_points, separate_check
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 
@@ -38,23 +38,26 @@ def _optional_id(value):
     return None if isinstance(value, str) and not value.strip() else value
 
 
-def queue_tools(objective):
+def queue_tools(objective, *, messaging=True):
     job = {"type": "string", "description": "A specific job ID. Omit or leave empty for general updates."}
     project = {"type": "string", "enum": list(objective["projects"])}
     replace = {"type": "string", "description": "Leave empty by default. To replace the current version on "
                "an exact tie, give its job ID when first submitting a new version."}
+    events = "a message or result arrives" if messaging else "a result arrives"
     return [
         {"name": "submit_evaluation",
          "description": "Submit an immutable copy of your project file for asynchronous public evaluation.",
          "parameters": {"type": "object", "properties": {"task": project, "replace_if_tied_with": replace},
                         "required": ["task"]}},
         {"name": "project_status",
-         "description": "See the team's results. Specify a task for its brief or a job_id for its result.",
+         "description": "See team progress. Specify a task for its brief or a job_id for its result "
+                        "and public score change at delivery.",
          "parameters": {"type": "object", "properties": {"job_id": job, "task": project}}},
         {"name": "wait",
-         "description": "Pause until a project opens, a message or result arrives, or the specified seconds elapse. "
+         "description": f"Pause until a project opens, {events}, or the specified seconds elapse. "
                         "With job_id, wait for that job instead of general updates. A general wait returns "
-                        "no_pending_events if all peers have exited, no jobs are pending and all projects are open.",
+                        "no_pending_events if everyone still active is waiting, no jobs are pending "
+                        "and all projects are open.",
          "parameters": {"type": "object", "properties": {"job_id": job, "seconds": {"type": "number", "exclusiveMinimum": 0}},
                         "required": ["seconds"]}},
     ]
@@ -174,6 +177,7 @@ class EvaluationQueue:
         self.jobs, self.versions = {}, {}
         self.owners = {}
         self.pending = Counter()
+        self.pending_projects = Counter()
         self._delivered = {a: [] for a in bus.actors}
         self.history = RecentHistory(self.cfg.get("history_event", "off"), self.cfg.get("history_trigger"))
         self.delivered_ms = {}
@@ -181,7 +185,7 @@ class EvaluationQueue:
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
         self.active = set(bus.actors)
-        self.idle_wakeup = None
+        self.idle_wakeups = set()
         self.started = progress.start
         self.last_activity = self.started
         self.horizon = registration["cohort_seconds"]
@@ -192,19 +196,23 @@ class EvaluationQueue:
     def busy(self):
         return bool(self.waiting or self.pending.total())
 
-    def _no_future_events(self, actor):
+    def _release_idle_waiters(self):
+        # Once everyone is blocked no peer can generate a message or submit
+        # work. Release the whole set in one event-loop step, without choosing
+        # a particular participant to act first. Real wakeups take precedence.
+        if not self.active or self.active != self.waiting or self.pending.total():
+            return
         elapsed = time.monotonic() - self.started
-        return (self.active == {actor} and not self.pending.total()
-                and all(p["release_seconds"] <= elapsed for p in self.board.projects.values()))
+        if (any(p["release_seconds"] > elapsed for p in self.board.projects.values())
+                or any(self.wake[a].is_set() for a in self.waiting)):
+            return
+        self.idle_wakeups.update(self.waiting)
+        for a in self.waiting:
+            self.wake[a].set()
 
     def member_exited(self, actor):
         self.active.discard(actor)
-        if len(self.active) != 1:
-            return
-        last = next(iter(self.active))
-        if last in self.waiting and not self.wake[last].is_set() and self._no_future_events(last):
-            self.idle_wakeup = last
-            self.wake[last].set()
+        self._release_idle_waiters()
 
     def notify_messages(self):
         for actor in self.waiting:
@@ -215,8 +223,18 @@ class EvaluationQueue:
         elapsed = time.monotonic() - self.started
         state = self.board.status()
         for task, project in self.board.projects.items():
+            best = self.board.best.get(task)
+            state["projects"][task]["pending_jobs"] = self.pending_projects[task]
+            state["projects"][task]["public_points"] = (
+                float(project_points(project, best)) if best is not None else 0
+            )
             if (delay := project["release_seconds"] - elapsed) > 0:
                 state["projects"][task]["opens_in_seconds"] = math.ceil(delay)
+        # With a frozen board, queued jobs can still settle after the cutoff.
+        # Keep the live UI fields out of the sealed Board.summary schema.
+        state["scoring_open"] = elapsed < self.horizon and not (
+            self.board.freeze and self.board.completed_ms is not None
+        )
         return {**state, "pending_jobs": self.pending.total(),
                 "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
 
@@ -239,7 +257,8 @@ class EvaluationQueue:
         for view in (result, result.get("job", {}), *recent):
             if view.get("state") == "delivered":
                 shown.add(view["job_id"])
-        fields = ("job_id", "task", "valid", "quality", "error")
+        fields = ("job_id", "task", "valid", "quality", "public_points",
+                  "selected_on_delivery", "public_team_delta", "error")
         extra = [{k: self.jobs[jid][k] for k in fields if k in self.jobs[jid]}
                  for jid in pending if jid not in shown]
         pending.clear()
@@ -272,6 +291,7 @@ class EvaluationQueue:
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=job["job_id"])
         self.pending.clear()
+        self.pending_projects.clear()
 
     def _availability_error(self, task):
         if not isinstance(task, str) or task not in self.board.projects:
@@ -322,6 +342,7 @@ class EvaluationQueue:
         self.progress.event("queued", job_id=jid, actor=actor, turn=turn, project=task,
                             candidate_sha256=digest, text=text, **revision)
         self.pending[actor] += 1
+        self.pending_projects[task] += 1
         self.group.create_task(self._evaluate(job, actor, text))
         return {"ok": True, **job}
 
@@ -345,8 +366,18 @@ class EvaluationQueue:
             self.delivered_ms[jid] = when
             job.update(state="delivered", valid=result["valid"])
             if value is not None:
-                job.update(quality=float(value), quality_exact=str(value))
-                self.board.deliver(task, jid, value, when, replace_if_tied_with=job.get("replace_if_tied_with"))
+                project = self.board.projects[task]
+                points = project_points(project, value)
+                before = self.board.best.get(task)
+                selected = self.board.deliver(task, jid, value, when,
+                                              replace_if_tied_with=job.get("replace_if_tied_with"))
+                # Measure the realized change in delivery order. Subtract
+                # exact fractions before converting for display, including
+                # when the two qualities round to the same float.
+                previous = project_points(project, before) if before is not None else 0
+                delta = (points - previous) / len(self.board.projects) if selected else 0
+                job.update(quality=float(value), quality_exact=str(value), public_points=float(points),
+                           selected_on_delivery=selected, public_team_delta=float(delta))
             else:
                 self.board.settle(jid)
                 job["error"] = str(result.get("error", "Invalid submission"))[:500]
@@ -358,6 +389,7 @@ class EvaluationQueue:
             # even when all participants have already exited.
             self.last_activity = time.monotonic()
             self.pending[actor] -= 1
+            self.pending_projects[task] -= 1
             if job["state"] != "delivered":
                 self.board.settle(jid)
                 job["state"] = "cancelled"
@@ -372,8 +404,8 @@ class EvaluationQueue:
             return {"ok": False, "error": "Unknown job_id",
                     "hint": "Omit job_id or leave it empty for general updates."}
         result = {"ok": True}
-        if name == "project_status" and "task" in args:
-            task = args["task"]
+        task = _optional_id(args.get("task"))
+        if name == "project_status" and task is not None:
             if error := self._availability_error(task):
                 return error
             result["brief"] = OBJECTIVES[task].instructions(submit_path=self.board.projects[task]["path"])
@@ -403,20 +435,19 @@ class EvaluationQueue:
                         return "result"
                     if not jid and self.bus.unread_badge(actor):
                         return "message"
-                    if not jid and not signal.is_set() and self._no_future_events(actor):
-                        return "no_pending_events"
                     if jid:
                         signal.clear()
+                    else:
+                        self._release_idle_waiters()
                     await signal.wait()
                     if not jid:
                         signal.clear()
                         if self.bus.unread_badge(actor):
                             return "message"
-                        return "no_pending_events" if self.idle_wakeup == actor else "result"
+                        return "no_pending_events" if actor in self.idle_wakeups else "result"
         except TimeoutError:
             return "project_opened" if opening else "timeout"
         finally:
             self.last_activity = time.monotonic()
             self.waiting.discard(actor)
-            if self.idle_wakeup == actor:
-                self.idle_wakeup = None
+            self.idle_wakeups.discard(actor)

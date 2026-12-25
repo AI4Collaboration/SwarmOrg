@@ -114,7 +114,7 @@ def _matrix_digest(cfg):
         study_settings["portfolio"] = objective
         if cfg.get("interaction_arm"):
             study_settings["service_tier"] = "default"
-        study_settings["queue_tools"] = queue_tools(objective)
+        study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
         inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
             "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
         ))
@@ -253,7 +253,7 @@ def cohort_tools(cfg):
         bash["description"] += " Each participant has a separate /workspace."
         if cfg["comms"]["mode"] != "independent":
             bash["description"] += f" Shared directory: {portfolio.PROJECT}. Shared Git remote: {portfolio.REPOSITORY}."
-    extra = queue_tools(joint) if joint else []
+    extra = queue_tools(joint, messaging=bool(messaging)) if joint else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 
 
