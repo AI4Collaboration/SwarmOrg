@@ -15,6 +15,7 @@ from swarmorg.evidence import (
 )
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
+from swarmorg.ownership import measure as measure_ownership, work_turns
 from swarmorg.progress import JOURNAL, PROTOCOL, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
 from swarmorg.timeline import TIMELINE, audit_timeline
@@ -42,6 +43,14 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     reg = summ = final = comms = progress = digest = None
     timeline = None
     audit = TurnAudit() if audit_turns else None
+
+    project_work = {}
+
+    def read_transcript(actor, compressed):
+        messages = audit.add(actor, compressed)
+        if include_scores and (not reg or reg["task"] == "portfolio"):
+            projects = reg["objective"]["projects"] if reg else OBJECTIVES
+            project_work[actor] = work_turns(messages, projects)
 
     def read_timeline(stream):
         settings = (reg or {}).get("objective", {}).get("settings", {})
@@ -78,7 +87,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 with (path / TIMELINE).open("rb") as stream:
                     timeline = read_timeline(stream)
             for transcript in (path / "transcripts").glob("*.json.gz"):
-                audit.add(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
+                read_transcript(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
         digest = verified_archive_digest(path)
         with tarfile.open(path, "r|gz") as tf:
@@ -93,7 +102,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 elif audit and n == TIMELINE and (not summ or summ.get("complete")):
                     timeline = read_timeline(tf.extractfile(m))
                 elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
-                    audit.add(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
+                    read_transcript(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
                 if not audit and reg is not None and summ is not None and final is not None and comms is not None and (
                     not include_scores or progress is not None
                 ):
@@ -214,6 +223,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     uvals = list(summ.get("usage", {}).values())
     usage = aggregate_usage(uvals)
     tresp = usage.get("responses", 0)
+    ownership = None
     if include_scores and joint:
         if (not progress or reg["objective"] != progress.get("objective")
                 or summ.get("portfolio") != progress.get("portfolio")):
@@ -221,6 +231,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if evaluator is not None and (evaluator.image_id != reg["sandbox"]["image_id"]
                                       or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
             raise ValueError("Different evaluator image or public assets for portfolio")
+        if budget and summ.get("complete"):
+            ownership = measure_ownership(progress, actors, budget["max_turns_per_agent"],
+                                          project_work if audit else None)
         if audit and budget and summ.get("complete"):
             progress["feedback"] = audit.feedback.timing(progress, budget)
     if include_scores and (not progress or progress["task"] != reg["task"]
@@ -234,6 +247,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         "pilot_stage": reg.get("pilot_stage"),
         **({"portfolio": summ["portfolio"]} if joint else {}),
+        **({"ownership": ownership} if ownership else {}),
+        **({"interaction_arm": reg["interaction_arm"]} if joint and "interaction_arm" in reg else {}),
         **identity,
         **({"turn_budget": budget} if budget else {}),
         **({"timeline": timeline} if timeline else {}),

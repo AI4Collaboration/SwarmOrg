@@ -1,0 +1,231 @@
+"""Planned mixed-size blocks and public portfolio ownership."""
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from swarmorg import ownership, portfolio_study as study, run, settings
+from swarmorg.tasks import TASKS
+
+
+def config():
+    return settings.load_config(Path("examples/portfolio-main.json"))
+
+
+def bundles():
+    return json.loads(Path("examples/portfolio-bundles.json").read_bytes())
+
+
+class Design(unittest.TestCase):
+    def test_balanced_quartets(self):
+        cfg = config()
+        original = deepcopy(cfg)
+        plan, jobs = study.plan_main(cfg, ["sol", "terra"], bundles=bundles(), seed=7281)
+        self.assertEqual(cfg, original)
+        self.assertEqual(plan, study.plan_main(cfg, ["sol", "terra"], bundles=bundles(), seed=7281)[0])
+        self.assertEqual(len(jobs), 96)
+        self.assertEqual(plan["max_member_responses"], 30000)
+        self.assertEqual(plan["populations"], dict(solo=1, independent=8, artifacts=8, interactive=8))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
+        self.assertEqual(len(study.preflight(root, plan, jobs)[0]), 24)
+        cells = list(study.cells(root, plan, jobs))
+        self.assertEqual(len(set(folder for _, _, folder in cells)), 96)
+        self.assertFalse(root.exists())
+        for model in plan["models"]:
+            blocks = [b for b in plan["blocks"] if b["model"] == model]
+            for rep in (1, 2, 3):
+                group = [b for b in blocks if b["repeat"] == rep]
+                self.assertEqual(Counter(t for b in group for t in b["projects"]), Counter(TASKS))
+                for col in zip(*(b["order"] for b in group)):
+                    self.assertEqual(set(col), set(study.MAIN_SIZES))
+            for i in range(1, 5):
+                for col in zip(*(b["projects"] for b in blocks if b["bundle"] == i)):
+                    self.assertEqual(set(col), set(bundles()[i-1]))
+        for b in plan["blocks"]:
+            self.assertEqual(len({b["inputs"][a]["prompt_sha256"] for a in study.ARMS}), 1)
+            objective = None
+            for a, ident in b["ids"].items():
+                c, row = jobs[ident]
+                n = row["population"]
+                self.assertEqual(n, study.MAIN_SIZES[a])
+                inp = study.materials(c, n)
+                objective = objective or inp["objective"]
+                self.assertEqual(objective, inp["objective"])
+                self.assertEqual(list(objective["projects"]), b["projects"])
+                self.assertFalse(objective["settings"]["freeze_on_acceptance"])
+                self.assertEqual(len(inp["actors"]), n)
+                prompt = inp["prompts"]["Research01"][0]
+                self.assertIn("50 turns", prompt)
+                self.assertIn("one score", prompt)
+                self.assertNotRegex(prompt.lower(), "speciali[sz]|roles?|leaders?|divide|workflow|assign")
+                self.assertEqual("Work together" in prompt, n == 8)
+                self.assertEqual("only participant" in prompt, n == 1)
+                self.assertEqual(bool(inp["repository"]), a in ("interactive", "artifacts"))
+                tools = [t["function"]["name"] for t in run.cohort_tools(c)]
+                self.assertEqual("send_message" in tools, a == "interactive")
+                self.assertEqual(tools[-3:], ["submit_evaluation", "project_status", "wait"])
+
+    def test_cli_preview_does_not_write_or_start_collection(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "study"
+        args = ["portfolio-study", "--config", "examples/portfolio-main.json", "--models", "sol",
+                "--seed", "1", "--repeats", "1", "--out", str(root), "--bundles",
+                "examples/portfolio-bundles.json", "--max-blocks", "1", "--populations", "1", "8"]
+        output = StringIO()
+        with patch("swarmorg.portfolio_study.execute") as execute:
+            with patch("sys.argv", args), redirect_stdout(output):
+                study.main()
+            preview = json.loads(output.getvalue())
+            self.assertEqual((preview["pending"], preview["scheduled"]), (16, 4))
+            for wrong in (args[:-1], args + ["--execute"], args + ["--execute", "--analyze"]):
+                with patch("sys.argv", wrong), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    study.main()
+            execute.assert_not_called()
+        self.assertFalse(root.exists())
+
+    def test_changed_design_and_solo_scope(self):
+        args = dict(bundles=bundles(), seed=1, repeats=1)
+        cfg = config()
+        plan, jobs = study.plan_main(cfg, ["sol"], **args)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
+        for key, value in (("max_turns_per_agent", 60), ("response_bash_seconds", 46),
+                           ("portfolio_main", dict(study.MAIN_SIZES, independent=16)),
+                           ("portfolio", dict(cfg["portfolio"], freeze_on_acceptance=True))):
+            with self.assertRaises(ValueError):
+                study.plan_main(dict(cfg, **{key: value}), ["sol"], **args)
+        with self.assertRaises(ValueError):
+            study.plan_main(cfg, ["sol"], bundles=[bundles()[0]] * 4, seed=1)
+        with self.assertRaises(ValueError):
+            study.plan_main(cfg, ["sol", "sol"], **args)
+        with self.assertRaises(ValueError):
+            study.preflight(root, dict(plan, blocks=plan["blocks"][1:]), jobs)
+        changed = deepcopy(plan)
+        changed["blocks"][0]["order"][1] = changed["blocks"][0]["order"][0]
+        with self.assertRaises(ValueError):
+            study.preflight(root, changed, jobs)
+        b = plan["blocks"][0]
+        solo, row = jobs[b["ids"]["solo"]]
+        with self.assertRaises(ValueError):
+            study.materials(solo, 8)
+        with self.assertRaises(ValueError):
+            study.materials(jobs[b["ids"]["independent"]][0], 1)
+        with self.assertRaises(ValueError):
+            run._prepare([dict(row, task=b["projects"][0])], solo, root)
+        with self.assertRaises(ValueError):
+            run.build_suite_plan(cfg=settings.load_config(), models=[row["model_cfg"]], populations=[1])
+        todo, _ = study.preflight(root, plan, jobs)
+        self.assertEqual(len(list(study.pending_blocks(todo, root, 1))[0]), 4)
+        root.mkdir()
+        (root / "plan.json").write_text(json.dumps(plan))
+        (root / "PAUSE").touch()
+        self.assertEqual(list(study.pending_blocks(study.preflight(root, plan, jobs)[0], root)), [])
+
+
+class Allocation(unittest.TestCase):
+    def test_paired_deltas_never_impute_solo_specialization(self):
+        rows = {a: dict(metrics=dict(public_score=i, work_excess=None if a == "solo" else i * .1))
+                for i, a in enumerate(["solo", "independent", "artifacts", "interactive"])}
+        diff = study.contrasts(rows)
+        self.assertEqual(diff["interactive_minus_solo"]["public_score"], 3)
+        self.assertIsNone(diff["interactive_minus_solo"]["work_excess"])
+        self.assertAlmostEqual(diff["interactive_minus_independent"]["work_excess"], .2)
+        self.assertAlmostEqual(diff["artifacts_minus_independent"]["work_excess"], .1)
+        self.assertAlmostEqual(diff["interactive_minus_artifacts"]["work_excess"], .1)
+
+    def test_unattributed_and_ambiguous_work(self):
+        messages = []
+        for cmd in ("cat alpha.md", "cat > work.py <<'PY'\nprint('alpha')\nPY", "python work.py",
+                    "python bad.py beta", "echo alpha beta > out", "python x.py alphabeta"):
+            messages.extend([dict(role="assistant", content="beta", tool_calls=[dict(id="c", function=dict(
+                name="bash", arguments=json.dumps(dict(command=cmd))))]),
+                dict(role="tool", tool_call_id="c", content=json.dumps(dict(exit_code=int("bad" in cmd))))])
+        self.assertEqual(ownership.work_turns(messages, ["alpha", "beta"]),
+                         {2: ["alpha"], 3: ["alpha"], 5: ["alpha", "beta"], 6: []})
+
+    def test_no_forced_owner_and_no_tie_inflation(self):
+        def job(i, actor, t, p, value, **kw):
+            return dict(job_id=f"j{i}", actor=actor, turn=t, elapsed_ms=i, project=p, public_quality=value, **kw)
+        changes = [job(1, "a", 25, "x", "1"), job(2, "b", 26, "x", "2"),
+                   job(3, "c", 28, "x", "2", replaced_tie=True)]
+        jobs = changes + [dict(actor="b", turn=24, project="x"), job(4, "a", 40, "x", "1")]
+        result = ownership.measure(dict(objective=dict(projects=["x", "y"]), candidates=jobs,
+                                        best_so_far=changes), ["a", "b", "c"], 50)
+        x = result["projects"]["x"]
+        self.assertIsNone(result["work"])
+        self.assertEqual(x["initial"]["actor"], "a")
+        self.assertEqual(x["repeat_submitters"], ["a"])
+        self.assertEqual(x["members"]["b"]["strict_gains"], 1)
+        self.assertEqual(x["members"]["b"]["valid"], 1)
+        self.assertEqual(x["members"]["c"]["strict_gains"], 0)
+        self.assertEqual(x["selected"]["actor"], "c")
+        self.assertIsNone(result["projects"]["y"]["selected"])
+        self.assertIsNone(result["submission_continuity"]["excess"])
+
+    def test_persistence_and_null(self):
+        actors = ["a", "b", "c"]
+        work = {a: {t: [a] for t in (1, 2, 25, 26, 27, 28)} for a in actors}
+        jobs = [dict(actor=a, project=a, turn=t, public_quality="1") for a in actors for t in (25, 26)]
+        p = dict(objective=dict(projects=actors), candidates=jobs, best_so_far=[])
+        result = ownership.measure(p, actors, 50, work)
+        for key in ("work", "submission_continuity"):
+            self.assertAlmostEqual(result[key]["excess"], 2/3)
+        self.assertEqual(result["work"]["persistent_by_project"], {a: [a] for a in actors})
+        for a in actors:
+            work[a] = dict.fromkeys(work[a], ["a"])
+        for j in jobs:
+            j["project"] = "a"
+        result = ownership.measure(p, actors, 50, work)
+        self.assertEqual(result["work"]["excess"], 0)
+        self.assertEqual(result["submission_continuity"]["excess"], 0)
+        self.assertFalse(any(result["work"]["persistent_by_project"].values()))
+
+
+class SoloDocker(unittest.IsolatedAsyncioTestCase):
+    async def test_archive_and_resume_with_mock_provider(self):
+        cfg = config()
+        cfg.update(models={"fixture": {"model_id": "fixture"}}, api_base="https://example.invalid/v1")
+        plan, jobs = study.plan_main(cfg, ["fixture"], bundles=bundles(), seed=4, repeats=1)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "plan.json").write_text(json.dumps(plan))
+        b, arm, dest = next((b, a, d) for b, a, d in study.cells(root, plan, jobs) if a == "solo" and b["bundle"] == 1)
+        c, row = jobs[b["ids"][arm]]
+
+        async def respond(req):
+            self.assertEqual(req["service_tier"], "default")
+            steps = [("bash", {"command": """echo '{"vectors":["00000000"]}' > /workspace/open-cap-set.json"""}),
+                     ("submit_evaluation", {"task": "open-cap-set", "replace_if_tied_with": ""}),
+                     ("wait", {"job_id": "j1", "seconds": 10})]
+            n = sum(x["role"] == "assistant" for x in req["messages"])
+            if n == 1:
+                self.assertEqual(json.loads(req["messages"][-1]["content"])["exit_code"], 0)
+            elif n > 1:
+                self.assertTrue(json.loads(req["messages"][-1]["content"])["ok"])
+            msg = {"role": "assistant", "content": "Done."}
+            if n < len(steps):
+                name, args = steps[n]
+                msg["tool_calls"] = [{"id": f"t{n}", "function": {"name": name, "arguments": json.dumps(args)}}]
+            return {"model": "fixture", "usage": {"total_tokens": 10},
+                    "choices": [{"message": msg, "finish_reason": "tool_calls" if n < len(steps) else "stop"}]}
+
+        path = root / row["cohort_id"]
+        await run.run_cohort(task_id="portfolio", population=1, model_cfg=row["model_cfg"], cfg=c,
+                             api_key="unused", client=Mock(chat_completion=respond), out_dir=path)
+        summary = json.loads((path / "summary.json").read_bytes())
+        self.assertTrue(summary["complete"], summary)
+        run.archive_cohort(path, dest / "fixture" / "n1", require_complete=True)
+        report = study.verify(dest, b, arm, c)
+        self.assertEqual(report["interaction_arm"], "solo")
+        self.assertIsNone(report["ownership"]["work"]["excess"])
+        self.assertEqual(report["ownership"]["projects"]["open-cap-set"]["selected"]["job_id"], "j1")
+        todo, used = study.preflight(root, plan, jobs)
+        self.assertEqual(sum(map(len, todo.values())), 15)
+        self.assertEqual(used, 40)
+        reviewed = study.review(root, plan, jobs)
+        self.assertTrue(all(r["contrasts"] is None for r in reviewed["blocks"]))
+        current, = [r for r in reviewed["blocks"] if r["arms"]]
+        self.assertEqual(current["arms"]["solo"]["metrics"]["covered"], 1)
+        self.assertEqual(set(current["missing"]), set(study.ARMS))

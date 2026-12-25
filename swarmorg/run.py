@@ -48,10 +48,10 @@ def _interaction_arm(cfg):
     if arm is None:
         if mode != "native":
             raise ValueError("The focused matrix requires native messaging")
-    elif (arm not in ("interactive", "independent", "artifacts")
+    elif (arm not in ("interactive", "independent", "artifacts", "solo")
           or cfg.get("pilot_stage") or cfg.get("ablation_mode")
-          or (arm == "artifacts" and "portfolio_tasks" not in cfg)
-          or mode != ("native" if arm == "interactive" else arm)
+          or (arm in ("artifacts", "solo") and "portfolio_tasks" not in cfg)
+          or mode != {"interactive": "native", "solo": "independent"}.get(arm, arm)
           or (arm != "interactive" and cfg["comms"]["unread_badge"])):
         raise ValueError("Inconsistent interaction study condition")
     return arm
@@ -75,6 +75,8 @@ def _portfolio(cfg):
 
 def portfolio_inputs(cfg, joint, population):
     """Build exactly the same opening for the preview and the live cohort."""
+    if (population == 1) != (cfg.get("interaction_arm") == "solo"):
+        raise ValueError("Only the solo portfolio baseline has one participant")
     return portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
                                   turns=cfg["max_turns_per_agent"], timeout=cfg["command_timeout_seconds"],
                                   seconds=cfg["cohort_seconds"], inline_brief=cfg.get("portfolio_inline_brief", False),
@@ -153,7 +155,11 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
     cap = settings.validate_limits(cfg)
     focused = cfg["focused"]
     sizes = [*focused["populations"], focused["stress_population"]]
-    if any(type(n) is not int or n < 2 for n in sizes) or len(set(sizes)) != len(sizes):
+    if _interaction_arm(cfg) == "solo":
+        if focused["populations"] != [1] or populations != [1] or type(sizes[0]) is not int:
+            raise ValueError("Select exactly one participant for the portfolio baseline")
+        sizes = [1]
+    elif any(type(n) is not int or n < 2 for n in sizes) or len(set(sizes)) != len(sizes):
         raise ValueError("Expected distinct swarm sizes of at least two agents")
     if populations is not None and set(populations).difference(sizes):
         raise ValueError(f"Select populations from {sizes}")
@@ -329,7 +335,10 @@ def _prepare(rows, cfg, out_root, *, image_id: str | None = None) -> _Plan:
     deployments = {m["alias"]: m for m in select_models(cfg)}
     states = []
     for row in rows:
-        if not 2 <= row["population"] <= cap:
+        n = row["population"]
+        solo = cfg.get("interaction_arm") == "solo"
+        if (type(n) is not int or not 1 <= n <= cap or (n == 1) != solo
+                or (solo and row["task"] != portfolio.KEY)):
             raise ValueError("Cohort exceeds configured concurrency")
         cid = row["cohort_id"]
         model = row["model_cfg"]["model_id"]
@@ -365,7 +374,7 @@ def _analyze_archives(root: Path, *, audit_turns: bool = False):
     output = root / "analysis.json"
     components = ("analyze.py", "progress.py", "scoring.py", "objectives.py", "benchmarks.py", "eval_worker.py",
                   "identity.py", "telemetry.py", "evidence.py", "turns.py", "timeline.py",
-                  "portfolio.py", "increments.py", "baselines.json")
+                  "portfolio.py", "increments.py", "baselines.json", "ownership.py", "episodes.py", "script_context.py")
     version = hashlib.sha256("".join(file_sha256(Path(__file__).with_name(f)) for f in components).encode()).hexdigest()
     if audit_turns:
         version += "-turns"

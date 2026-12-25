@@ -267,7 +267,39 @@ The default [configuration](config.json) opens all projects immediately and keep
 
 `progress.jsonl` records submission hashes, immutable text, queueing, computation, delivery and cancellation. The analyzed `portfolio` block separates per-project acceptance times, all-project acceptance, each member's first tool reply containing that notice, and responses after that notice. A response already in flight may finish after acceptance without prior exposure. Runs ending before acceptance have no post-completion opportunity. Distinguish voluntary exit, a turn cap and the cohort deadline when comparing these observations.
 
-### Matched portfolio resource study
+### Main portfolio study with a solo baseline
+
+Preview the [four conditions](examples/portfolio-main.json) without creating the output directory or contacting a model.
+
+```bash
+python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
+  --bundles examples/portfolio-bundles.json --models terra sol --populations 1 8 \
+  --seed 7281 --out ../portfolio-main
+```
+
+Each [bundle](examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains four fresh runs.
+
+| Condition | Members | Shared files and Git | Peer messaging |
+|---|---:|---|---|
+| solo | 1 | no | no |
+| independent | 8 | no | no |
+| artifacts | 8 | yes | no |
+| interactive | 8 | yes | yes |
+
+All conditions use a public results board, two evaluation workers, 5 seconds of additional delivery delay and 45 seconds of cumulative bash time per response. Acceptance leaves the score open. Each participant gets up to 50 responses within the common 7200-second deadline. The solo comparison measures scaling at fixed per-member turns. Aggregate tokens can differ. The three N8 conditions isolate access to files and messaging **given** public feedback, deduplication and queue delays. Files can carry messages. No history event is injected.
+
+Three repeats rotate project positions. The launch order balances arm positions across bundles. The default preview has 24 matched blocks, 96 runs and at most 30,000 responses. A seed controls order only. Collection also requires a gateway, credentials and `--formal --execute --allow-paid`. Use `--max-blocks` for bounded collection. A `PAUSE` file stops launches between blocks. Resume with the original arguments, environment, image and plan. The older single-portfolio CLI below stays separate.
+
+#### Offline ownership and paired comparisons
+
+Add `--analyze` to the same preview command for a collected root, retaining its gateway URL for fingerprint matching. This reads seals, checks the plan, prompts, clock, image and communication permissions, and prints member-by-project evidence and within-block differences. Partial blocks list missing arms and have no contrasts. For any single historical archive, use `python3.12 -m swarmorg.analyze ARCHIVE.tar.gz --score --audit-turns --json-out ../report.json`. Neither command calls a model. Public updates and selection do not establish private-test improvements.
+
+- `ownership.projects` includes every member, delivered distinct versions, valid submissions by half, first selection, subsequent strict gains, explicit tie replacements, repeat submitters and final selection. Submission credit identifies who submitted a version. Authors and collaborators can differ.
+- `submission_continuity` compares each member's early and late project shares by dot product. Average over members with valid submissions in both halves and subtract the exact mean over all permutations of late member profiles. At least three such members are required. This controls for common project popularity and gives each eligible member equal weight.
+- `work` counts successful local technical responses with exactly one identifiable project in the command or directly invoked script. It reports ambiguous and unattributed responses separately. A member needs three labeled responses per half. Compare late work on the unique early favorite with the same identity shuffle among eligible members. Flag persistence when a unique favorite recurs with at least two observations and a share at least 15 percentage points above pooled eligible peers in each half. Insufficient evidence and solo peer comparisons return null. Report label coverage by condition.
+- Split at the midpoint of the registered turn cap, using the submitting member's turn for attribution and delivery order for changes to the public board. Compare matched runs, keeping proposals, actual receipt, subsequent action and reuse as separate process evidence. Preference alone cannot establish coordination.
+
+### Matched portfolio resource study (legacy triplets)
 
 Use one group objective, identical project materials, the same public board, queue and budgets. The three conditions vary only the available resources.
 

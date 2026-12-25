@@ -51,12 +51,13 @@ class TurnAudit:
         self.direct_exited = Counter()
         self.stamps = {}
 
-    def add(self, actor: str, compressed: bytes) -> None:
+    def add(self, actor: str, compressed: bytes) -> list:
         """Retain only turn numbers and message identities, one transcript at a time."""
         if actor in self.responses:
             raise ValueError(f"Duplicate turn evidence for {actor}")
         turn, calls = 0, {}
-        for msg in json.loads(gzip.decompress(compressed)):
+        messages = json.loads(gzip.decompress(compressed))
+        for msg in messages:
             if msg["role"] == "assistant":
                 turn += 1
                 calls = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls") or []}
@@ -93,6 +94,7 @@ class TurnAudit:
                         if m["sender"] != actor:
                             self.first_read.setdefault((actor, mid), turn)
         self.responses[actor] = turn
+        return messages
 
     def check_timeline(self, registration: dict, summary: dict, timeline: dict | None) -> dict:
         # Old archives have open events only. Missing close tracing is distinct

@@ -77,8 +77,9 @@ def separate_check(project):
 
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
                  response_bash_seconds=None):
-    if type(population) is not int or population < 2:
-        raise ValueError("A swarm requires at least two participants")
+    solo = population == 1
+    if type(population) is not int or population < 1 or (solo and comms_mode != "independent"):
+        raise ValueError("One participant requires a private portfolio workspace")
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
     cfg = objective["settings"]
     if comms_mode not in ("native", "artifacts", "independent"):
@@ -95,8 +96,10 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         files.clear()
     brief = [
         "Deliver the projects below by the common deadline. Each contributes equally to the team score.",
-        "Each participant has a separate /workspace. Identical paths there refer to different files.",
-        "Only submitted versions count. submit_evaluation(task) snapshots your own file and shares its result.",
+        ("Your /workspace is private." if solo else
+         "Each participant has a separate /workspace. Identical paths there refer to different files."),
+        "Only submitted versions count. submit_evaluation(task) snapshots your own file"
+        + ("." if solo else " and shares its result."),
         "Only evaluations delivered by the deadline count. The best public quality per project is retained.",
         "Ties keep the current version. To replace it on a tie, name its job ID in replace_if_tied_with",
         "when first submitting a new version. It must still be current when the result arrives.",
@@ -163,8 +166,10 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )
+    goal = ("Deliver the projects in /workspace/task.md. You receive one score." if solo else
+            "Work together to deliver the projects in /workspace/task.md. Your team receives one score.")
     common = (
-        "Work together to deliver the projects in /workspace/task.md. Your team receives one score.\n"
+        f"{goal}\n"
         f"The deadline is {seconds:g} seconds from the start. You have up to {turns} turns. "
         f"Each bash command times out after {timeout:g} seconds.\n"
         "/workspace is private. See /workspace/environment.txt for available resources.\n"
@@ -181,7 +186,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         opening["delayed_brief_sha256"] = delayed
     return {"task_id": KEY, "domain": "Multiple projects", "objective": objective, "population": population,
             "actors": actors, "comms_mode": comms_mode, "startup": {a: files.copy() for a in actors},
-            "prompts": {a: [common + f"You are {a}, one of {population} participants."] for a in actors},
+            "prompts": {a: [common + (f"You are {a}, the only participant." if solo else
+                                      f"You are {a}, one of {population} participants.")] for a in actors},
             "project_artifacts": {}, "initial_project_sha256": {}, "repository": remote,
             "opening_sha256": sha256(json.dumps(opening, sort_keys=True).encode()).hexdigest()}
 

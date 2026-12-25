@@ -754,9 +754,9 @@ class SwarmOrgSandbox:
         arm = self.cfg.get("interaction_arm") or ("interactive" if self._portfolio else None)
         modes = {None: "native", "interactive": "native", "independent": "independent"}
         if self._portfolio:
-            modes["artifacts"] = "artifacts"
+            modes.update(artifacts="artifacts", solo="independent")
         if (arm not in modes or self.inputs["comms_mode"] != modes[arm]
-                or bool(self.inputs.get("repository")) != (self._portfolio and arm != "independent")):
+                or bool(self.inputs.get("repository")) != (self._portfolio and arm in ("interactive", "artifacts"))):
             raise ValueError("Mismatched workspace isolation")
         masked = {}
         if self._portfolio:

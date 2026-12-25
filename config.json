@@ -11,6 +11,7 @@
     "freeze_on_acceptance": false,
     "targets": {}
   },
+  "portfolio_main": {"solo": 1, "independent": 8, "artifacts": 8, "interactive": 8},
   "interaction": { "population": 8 },
   "turn_ablation": {
     "arms": [50, 60],
