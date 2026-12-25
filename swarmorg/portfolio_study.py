@@ -54,7 +54,7 @@ def _block(base, model, projects, rep, sizes, jobs, arm_order):
         c = deepcopy(base)
         c.update(portfolio_tasks=projects.copy(), interaction_arm=arm)
         if arm != "interactive":
-            c["comms"].update(mode="independent" if arm == "solo" else arm, unread_badge=False)
+            c["comms"].update(mode="independent" if arm == "solo" else arm, unread_badge=False, minimal=False)
         if arm == "solo":
             c["focused"]["populations"] = [1]
         rows = run.build_suite_plan(cfg=c, models=[model], populations=[population], repeats=rep, tasks=projects)
@@ -92,6 +92,7 @@ def plan_blocks(cfg, aliases, *, tasks, population, seed, repeats=None):
             blocks.append(_block(base, model, projects, rep, dict.fromkeys(ARMS, population), jobs, order_arms))
     rng.shuffle(blocks)
     return dict(schema=SCHEMA, seed=seed, tasks=tasks.copy(), population=population,
+                minimal_comms=settings.minimal_comms(base),
                 turns=base["max_turns_per_agent"], service_tier="default",
                 portfolio=deepcopy(base["portfolio"]), blocks=blocks, **settings.response_bash_override(base)), jobs
 
@@ -138,6 +139,7 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
                 projects = projects[1:] + projects[:1]
     rng.shuffle(blocks)
     return dict(schema=MAIN_SCHEMA, seed=seed, bundles=deepcopy(bundles), repeats=repeats,
+                minimal_comms=settings.minimal_comms(base),
                 models=[m["alias"] for m in selection], populations=sizes.copy(),
                 turns=50, service_tier="default", portfolio=deepcopy(p), blocks=blocks,
                 max_member_responses=len(blocks) * sum(sizes.values()) * 50,
@@ -176,6 +178,7 @@ def cells(root, plan, jobs):
             inputs = materials(cfg, row["population"])
             if (dest.parent != root or dest.is_symlink() or ident in seen or ident != row["cohort_id"]
                     or arm != cfg["interaction_arm"] or cfg["portfolio_tasks"] != b["projects"]
+                    or settings.minimal_comms(cfg) != (arm == "interactive" and plan.get("minimal_comms", False))
                     or cfg["portfolio"] != plan["portfolio"] or cfg["max_turns_per_agent"] != plan["turns"]
                     or settings.response_bash_override(cfg) != settings.response_bash_override(plan)
                     or b["inputs"][arm] != dict(matrix_sha256=run._matrix_digest(cfg),

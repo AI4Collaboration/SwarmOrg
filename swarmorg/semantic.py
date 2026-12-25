@@ -13,6 +13,7 @@ from statistics import mean
 import tarfile
 
 from swarmorg import episodes, evidence, interaction
+from swarmorg.comms import tool_evidence
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import PROJECT
 
@@ -129,8 +130,8 @@ def _observations(path, reg):
                     turn = row['_clock']['turn']
                     f = funcs[row['tool_call_id']]
                     end = bisect_right(responses, row['_clock']['seq'])
-                    result = json.loads(row['content'])
-                    if f['name'] == 'send_message' and result.get('ok'):
+                    name, result = tool_evidence(f['name'], row)
+                    if name == 'send_message' and result.get('ok'):
                         for mid in result.get('ids', []):
                             sender, body = bodies.pop(mid)
                             if actor != sender:

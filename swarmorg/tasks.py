@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 
+from swarmorg.comms import MINIMAL_INFO
 from swarmorg.objectives import OBJECTIVES
 
 
@@ -10,7 +11,8 @@ TASKS = tuple(OBJECTIVES)
 
 
 def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None = None,
-                        command_timeout: int | float | None = None, comms_mode: str = "native") -> dict:
+                        command_timeout: int | float | None = None, comms_mode: str = "native",
+                        minimal_comms: bool = False) -> dict:
     """Build the same opening materials for every participant except their own ID."""
     if task_id not in OBJECTIVES:
         raise ValueError(f"Unknown task: {task_id}")
@@ -34,6 +36,8 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
                if interactive else private)
     messaging = (f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
                  if interactive else "")
+    if interactive and minimal_comms:
+        messaging = f"Participant addresses {actors[0]} through {actors[-1]}. {MINIMAL_INFO}\n"
     env_txt = (
         "Working directory: /workspace. Python 3, g++ (C++20), and standard system tools are available.\n"
         f"{storage}"
@@ -44,10 +48,12 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         f"{messaging}"
         f"{turn_line}{timeout_line}"
     )
+    targets = (MINIMAL_INFO + "\n" if minimal_comms else
+               "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
+               "Targets: 'all', comma-separated peer IDs, or any '#channel'\n")
     iface_txt = (
         f"Cohort size: {population}\nParticipant addresses: {actors[0]} through {actors[-1]} ({population} participants)\n"
-        "Messaging tools: send_message(to, body, subject?), read_messages(unread_only?, scope?, limit?), list_channels()\n"
-        "Targets: 'all', comma-separated peer IDs, or any '#channel'\n"
+        f"{targets}"
         f"Shared project workspace: {PROJECT}\n"
     )
 

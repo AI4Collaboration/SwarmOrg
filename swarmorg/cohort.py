@@ -18,6 +18,8 @@ from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
 from swarmorg.progress import ProgressLog, checked_outcome
+from swarmorg.scoring import unique_fields
+from swarmorg.settings import minimal_comms
 from swarmorg.telemetry import actor_counts, response_metrics, timing_counts, usage_counts
 from swarmorg.timeline import Timeline
 
@@ -52,7 +54,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     ccfg = registration["comms"]
     population = registration["population"]
     t0 = timeline.start_ns / 1e9
-    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"], start=t0)
+    bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"], start=t0,
+                     minimal=minimal_comms(registration))
     sandbox.on_project_open = timeline.project_open
     sandbox.on_project_close_write = timeline.project_close_write
     repeat_limit = registration["max_identical_tool_turns"]
@@ -130,9 +133,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             return await service.dispatch(actor, usage[actor]["responses"], name, args)
         if ccfg["mode"] != "native":
             return {"ok": False, "error": "Messaging is unavailable" if service else "Only bash is available"}
-        if name == "send_message":
-            receipt = bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject"))
-            if service and receipt.get("ok"):
+        if bus.minimal or name == "send_message":
+            receipt = (bus.minimal_call(actor, name, args) if bus.minimal else
+                       bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject")))
+            if service and name in ("send", "send_message") and receipt.get("ok"):
                 service.notify_messages()
             return receipt
         if name == "read_messages":
@@ -154,7 +158,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         turn = usage[actor]["responses"]
         start = timeline.record("tool_start", actor, turn, tool=fn["name"], call_id=tc["id"])
         try:
-            args = json.loads(fn.get("arguments") or "{}")
+            strict = bus.minimal and fn["name"] in ("send", "read")
+            args = json.loads(fn.get("arguments") or "{}", object_pairs_hook=unique_fields if strict else None)
         except (ValueError, TypeError):
             args = None
 
@@ -176,7 +181,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         updates = service.tool_updates(actor, result, opens=opens, reply_ns=end["elapsed_ns"]) if service else {}
         if service and turn == max_turns - 1:
             updates["next_turn_is_last"] = True
-        output = json.dumps({**result, **updates, "turn": turn_label}, ensure_ascii=False, separators=(",", ":"))
+        visible = {**result, **updates, "turn": turn_label}
+        visible.pop("_message_ids", None)
+        output = json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
         return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
     saves = {}
@@ -249,9 +256,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                     async with asyncio.TaskGroup() as group:
                         pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
                     paired = [task.result() for task in pending]
-                for _, reply, stamp in paired:
+                for raw, reply, stamp in paired:
                     msgs.append(reply)
-                    transcript.append({**reply, "_clock": stamp})
+                    metadata = {"_message_ids": raw["_message_ids"]} if "_message_ids" in raw else {}
+                    transcript.append({**reply, "_clock": stamp, **metadata})
                 if service:
                     service.notice(actor, counts["responses"])
                 if repeat_limit:

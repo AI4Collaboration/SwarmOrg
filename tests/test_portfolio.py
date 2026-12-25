@@ -1228,6 +1228,8 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
     async def fixture(self, steps):
         async def respond(req):
             actor = req["messages"][0]["content"].split("You are ")[1].split(",")[0]
+            for msg in req["messages"]:
+                self.assertNotIn("_message_ids", msg)
             self.n[actor] += 1
             if req["messages"][-1]["role"] == "tool":
                 self.replies[actor].append(json.loads(req["messages"][-1]["content"]))
@@ -1243,6 +1245,55 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
 
         return await run.run_cohort(task_id="portfolio", cfg=self.cfg, population=2, model_cfg=self.model,
                                     api_key="unused", out_dir=self.root / "fixture", client=Mock(chat_completion=respond))
+
+    async def test_minimal_tools_private_ids_and_archive_replay(self):
+        from swarmorg import reallocation, semantic
+        self.cfg["comms"]["minimal"] = True
+        self.cfg["portfolio"]["async_shell"] = True
+        sent, replied = asyncio.Event(), asyncio.Event()
+
+        async def steps(actor, turn):
+            if actor == A:
+                if turn == 1:
+                    return [("send", {"to": B, "body": "one"})]
+                sent.set()
+                await replied.wait()
+                return [("read", {})] if turn == 2 else []
+            await sent.wait()
+            if turn == 5:
+                replied.set()
+                return []
+            return [[("read_messages", {})], [("read", {})],
+                    [("send_message", {"to": "#test", "body": "invalid"})],
+                    [("send", {"to": "all", "body": "two"})]][turn - 1]
+
+        summary = await asyncio.wait_for(self.fixture(steps), 4)
+        self.assertTrue(summary["complete"], summary.get("errors"))
+        self.assertEqual(summary["messages"], 2)
+        bad_read, read, bad_send, sent_to_all = self.replies[B]
+        self.assertFalse(bad_read["ok"] or bad_send["ok"])
+        self.assertEqual(bad_read["notifications"], "[messages: 1 unread]")
+        self.assertEqual(read["messages"], [{"sender": A, "recipients": [B], "body": "one"}])
+        self.assertTrue(sent_to_all["ok"])
+        self.assertEqual(self.replies[A][-1]["messages"], [{"sender": B, "recipients": ["all"], "body": "two"}])
+        self.assertNotRegex(json.dumps(self.replies), r"m00000|message_ids|active_channels|after_seq|#test")
+        folder = self.root / "fixture"
+        reg = json.loads((folder / "registration.json").read_bytes())
+        self.assertTrue(reg["comms"]["minimal"])
+        archive = self.root / "sealed"
+        path = archive / run.archive_cohort(folder, archive, require_complete=True, remove_source=False)["archive"]
+        report = analyze_cohort(path, audit_turns=True, include_scores=True)
+        self.assertEqual((report["dm_msgs"], report["broadcast_msgs"], report["channel_msgs"]), (1, 1, 0))
+        self.assertEqual(report["turn_budget"]["communication"]["peer_readers"], 2)
+        with tarfile.open(path) as arc:
+            posts, *_ = reallocation._messages(arc, [A, B], reg["objective"]["projects"])
+            self.assertEqual([list(m["reads"]) for m in posts.values()], [[B], [A]])
+        self.assertEqual(len(semantic._observations(path, reg)[2]), 2)
+        bus = json.loads(gzip.decompress((folder / "comms.json.gz").read_bytes()))
+        bus["messages"][0]["recipients"] = [A]
+        (folder / "comms.json.gz").write_bytes(gzip.compress(json.dumps(bus).encode()))
+        with self.assertRaisesRegex(ValueError, "recipients"):
+            analyze_cohort(folder, audit_turns=True)
 
     async def test_async_shell_allows_peer_updates_and_private_completion(self):
         self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .005))

@@ -63,6 +63,7 @@ class Design(unittest.TestCase):
         self.assertEqual(len(jobs), 96)
         self.assertEqual(plan["max_member_responses"], 30000)
         self.assertEqual(plan["populations"], dict(solo=1, independent=8, artifacts=8, interactive=8))
+        self.assertTrue(plan["minimal_comms"])
         self.assertEqual(plan["portfolio"]["dev_case_workers"], 2)
         self.assertTrue(plan["portfolio"]["separate_local_checks"])
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
@@ -123,7 +124,9 @@ class Design(unittest.TestCase):
                 self.assertEqual("only participant" in prompt, n == 1)
                 self.assertEqual(bool(inp["repository"]), a in ("interactive", "artifacts"))
                 tools = [t["function"]["name"] for t in run.cohort_tools(c)]
-                self.assertEqual("send_message" in tools, a == "interactive")
+                self.assertEqual(tools[1:-3], ["send", "read"] if a == "interactive" else [])
+                self.assertNotRegex(files["/workspace/environment.txt"], r"#channel|list_channels|send_message")
+                self.assertEqual("send(to, body)" in files["/workspace/environment.txt"], a == "interactive")
                 self.assertEqual(tools[-3:], ["submit_evaluation", "project_status", "wait"])
                 queue = run.cohort_tools(c)[-3:]
                 for tool in queue[:2]:

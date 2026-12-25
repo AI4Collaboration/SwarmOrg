@@ -78,6 +78,7 @@ def portfolio_inputs(cfg, joint, population):
     if (population == 1) != (cfg.get("interaction_arm") == "solo"):
         raise ValueError("Only the solo portfolio baseline has one participant")
     return portfolio.build_inputs(joint, population, comms_mode=cfg["comms"]["mode"],
+                                  minimal_comms=settings.minimal_comms(cfg),
                                   turns=cfg["max_turns_per_agent"], timeout=cfg["command_timeout_seconds"],
                                   seconds=cfg["cohort_seconds"], inline_brief=cfg.get("portfolio_inline_brief", False),
                                   **settings.response_bash_override(cfg))
@@ -121,7 +122,8 @@ def _matrix_digest(cfg):
         inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
             "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
         ))
-    identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL, comms_tools()]
+    identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL,
+                comms_tools(minimal=settings.minimal_comms(cfg))]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -259,7 +261,8 @@ def cohort_tools(cfg):
             " Other tools use none of this budget.")
     if joint and joint["settings"].get("async_shell"):
         bash["description"] += " " + portfolio.ASYNC_SHELL_INFO
-    messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
+    minimal = settings.minimal_comms(cfg)
+    messaging = comms_tools(minimal=minimal) if cfg["comms"]["mode"] == "native" else []
     extra = queue_tools(joint, messaging=bool(messaging)) if joint else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 
@@ -306,6 +309,7 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
         inputs = build_cohort_inputs(
             task_id, population, max_turns=int(cfg["max_turns_per_agent"]),
             command_timeout=cfg["command_timeout_seconds"], comms_mode=cfg["comms"]["mode"],
+            minimal_comms=settings.minimal_comms(cfg),
         )
     out_dir.mkdir(parents=True, exist_ok=False)
     async with AsyncExitStack() as cleanup:
@@ -882,6 +886,7 @@ def main() -> int:
         pending = [r for r, (status, _) in zip(rows, plan.states, strict=True) if status == "pending"]
         print(json.dumps({
             "protocol": PROTOCOL, "matrix_sha256": plan.matrix_digest,
+            "minimal_comms": settings.minimal_comms(cfg),
             "pilot_stage": args.pilot,
             "api_base": cfg["api_base"] or None, "suite": cfg["default_suite"], "prompt_cache": cfg["prompt_cache"],
             "repeats": args.repeats if args.repeats is not None else cfg["repeats"], "total_cohorts": len(rows),

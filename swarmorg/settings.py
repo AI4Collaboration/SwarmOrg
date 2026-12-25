@@ -41,7 +41,15 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
                             or settings.get("model_id", entry["model_id"]) != entry["model_id"]):
                         raise ValueError("Only pacing can be overridden per model; use --model-map for deployment IDs")
                     entry.update(settings)
-            elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "portfolio_main", "focused", "repeats", "oss_only", "comms"):
+            elif key == "comms":
+                if not isinstance(value, dict) or value.keys() - cfg[key].keys():
+                    raise ValueError("Only comms.minimal can be overridden")
+                for k in value.keys() - {"minimal"}:
+                    if type(value[k]) is not type(cfg[key][k]) or value[k] != cfg[key][k]:
+                        raise ValueError("Only comms.minimal can be overridden")
+                cfg[key].update(value)
+                minimal_comms(cfg)
+            elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "portfolio_main", "focused", "repeats", "oss_only"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
             elif isinstance(cfg.get(key), dict):
@@ -119,9 +127,18 @@ def response_bash_override(cfg):
     return {"response_bash_seconds": value}
 
 
+def minimal_comms(cfg):
+    comms = cfg["comms"]
+    flag = comms.get("minimal", False)
+    if type(flag) is not bool or (flag and comms["mode"] != "native"):
+        raise ValueError("comms.minimal must be a boolean and requires native messaging when enabled")
+    return flag
+
+
 def validate_limits(cfg):
     sched = cfg["scheduler"]
     response_bash_override(cfg)
+    minimal_comms(cfg)
     if cfg["prompt_cache"] not in prompt_cache.MODES:
         raise ValueError(f"Expected prompt_cache in {prompt_cache.MODES}")
     for settings, keys in (

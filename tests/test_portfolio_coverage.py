@@ -141,6 +141,7 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(base["freeze_on_acceptance"])
         self.assertEqual(base["history_event"], "off")
         self.assertFalse(base["async_shell"])
+        self.assertTrue(base["minimal_comms"])
         with TemporaryDirectory() as temp:
             path = Path(temp) / "async.json"
             path.write_text('{"portfolio":{"async_shell":true}}')

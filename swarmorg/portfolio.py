@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+from swarmorg.comms import MINIMAL_INFO
 from swarmorg.increments import baseline_for
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict
@@ -97,7 +98,7 @@ def submission_limits(cfg):
 
 
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
-                 response_bash_seconds=None):
+                 response_bash_seconds=None, minimal_comms=False):
     solo = population == 1
     if type(population) is not int or population < 1 or (solo and comms_mode != "independent"):
         raise ValueError("One participant requires a private portfolio workspace")
@@ -167,10 +168,10 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         f"Shared offline Git remote {remote}. Clone with git clone --no-local {remote} work.\n"
         if shared else "Working files are private to each participant.\n"
     )
-    contacts = (
-        f"Participant addresses {actors[0]} through {actors[-1]}. Messaging supports peers, all and #channels.\n"
-        if comms_mode == "native" else "Messaging is unavailable.\n"
-    )
+    contacts = "Messaging is unavailable.\n"
+    if comms_mode == "native":
+        interface = MINIMAL_INFO if minimal_comms else "Messaging supports peers, all and #channels."
+        contacts = f"Participant addresses {actors[0]} through {actors[-1]}. {interface}\n"
     queue = (f"The public evaluation queue has {cfg['workers']} worker(s). "
              if not cfg.get("separate_local_checks") else
              f"Program evaluations use {cfg['workers']} worker(s). Exact math checks run separately, one at a time. ")

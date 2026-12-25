@@ -12,6 +12,7 @@ import tarfile
 
 from swarmorg import evidence
 from swarmorg.analyze import analyze_cohort
+from swarmorg.comms import tool_evidence
 from swarmorg.ownership import work_turns
 from swarmorg.scoring import unique_fields
 from swarmorg.timeline import CommandOpens
@@ -35,7 +36,7 @@ def _messages(arc, actors, projects):
                 calls = {c["id"]: c["function"]["name"] for c in entry.get("tool_calls") or []}
                 continue
             name = calls[entry["tool_call_id"]]
-            result = json.loads(entry["content"])
+            name, result = tool_evidence(name, entry)
             if name == "bash" and result.get("exit_code") == 0:
                 outputs[seq] = result.get("stdout") or ""
             if not result.get("ok"):

@@ -1,4 +1,5 @@
 {
+  "comms": {"minimal": true},
   "max_turns_per_agent": 15,
   "cohort_seconds": 900,
   "cohort_idle_seconds": 300,

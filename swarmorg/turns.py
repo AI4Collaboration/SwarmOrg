@@ -4,6 +4,7 @@ import gzip
 import json
 from statistics import median
 
+from swarmorg.comms import tool_evidence
 from swarmorg.feedback import FeedbackAudit
 from swarmorg.timeline import CLOCK
 
@@ -69,7 +70,7 @@ class TurnAudit:
                 name = calls.pop(msg["tool_call_id"], None)
                 if not name:
                     raise ValueError(f"Unmatched tool result for {actor}")
-                result = json.loads(msg["content"])
+                name, result = tool_evidence(name, msg)
                 if stamp:
                     self.feedback.observe(actor, turn, stamp["elapsed_ns"], result, seq=stamp["seq"])
                 current, sep, cap = result.get("turn", "").partition("/")
@@ -135,6 +136,10 @@ class TurnAudit:
                 or self.deliveries != expected or empty != self.empty_reads or exited != self.direct_exited
                 or any(messages.get(mid, {}).get("sender") != sender for _, mid, sender in expected)):
             raise ValueError("Message receipts do not match turn evidence")
+        for reader, mid, sender in expected:
+            msg = messages[mid]
+            if msg["scope"] == "direct" and reader != sender and reader not in msg["recipients"]:
+                raise ValueError("Read outside the message's recipients")
 
         # Bus publication order distinguishes new traffic from an older
         # message first retrieved after the participant sent something.

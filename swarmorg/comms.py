@@ -9,6 +9,29 @@ from typing import Any
 
 CHANNEL_RE = re.compile(r"^#[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 MAX_BODY_CHARS = 8000
+MINIMAL_INFO = ("send(to, body) accepts comma-separated participant IDs or 'all'. "
+                "read() returns unread messages.")
+
+
+def _visible_post(entry):
+    return {key: entry[key] for key in ("sender", "recipients", "body")}
+
+
+def tool_evidence(name, row):
+    """Join operator-only IDs to minimal tool replies for the existing archive readers."""
+    result = json.loads(row["content"])
+    if name not in ("send", "read"):
+        return name, result
+    if result.get("ok"):
+        ids = row.get("_message_ids")
+        if not isinstance(ids, list) or len(ids) != (1 if name == "send" else len(result["messages"])):
+            raise ValueError("Missing or inconsistent message IDs")
+        if name == "send":
+            result["ids"] = ids
+        else:
+            for post, mid in zip(result["messages"], ids, strict=True):
+                post["id"] = mid
+    return ("send_message" if name == "send" else "read_messages"), result
 
 
 def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
@@ -16,7 +39,9 @@ def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
 
 
 class MessageBus:
-    def __init__(self, actors: list[str], *, max_read_chars: int = 24_000, start: float | None = None):
+    def __init__(self, actors: list[str], *, max_read_chars: int = 24_000, start: float | None = None,
+                 minimal: bool = False):
+        self.minimal = minimal
         self.actors = list(actors)
         self.actor_set = set(actors)
         self._exited: set[str] = set()
@@ -61,11 +86,41 @@ class MessageBus:
     def unread_badge(self, actor: str) -> str:
         with self._lock:
             u = self._unread.get(actor, {})
+            if self.minimal:
+                count = sum(u.values())
+                return f"[messages: {count} unread]" if count else ""
             parts = [f"{u[k]} unread {k}" for k in ("direct", "public", "channel") if u.get(k)]
             if not parts:
                 return ""
             extra = f" ({len(self._channels)} active #channels)" if self._channels else ""
             return f"[messages: {', '.join(parts)}{extra}]"
+
+    def minimal_call(self, actor: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """No persistent addresses. Each delivery uses only this call's recipients."""
+        if not self.minimal or name not in ("send", "read"):
+            return {"ok": False, "error": "Unknown tool"}
+        if name == "read":
+            if args:
+                return {"ok": False, "error": "read takes no arguments"}
+            page = self.read_messages(actor)
+            if not page["ok"]:
+                return page
+            return {"ok": True, "messages": [_visible_post(m) for m in page["messages"]],
+                    "remaining_unread": page["remaining_unread"],
+                    "_message_ids": [m["id"] for m in page["messages"]]}
+        if args.keys() != {"to", "body"} or not isinstance(args["to"], str):
+            return {"ok": False, "error": "Expected send(to, body)"}
+        target = args["to"].strip().lower()
+        if target != "all" and any(part.strip() not in self._aliases for part in target.split(",")):
+            return {"ok": False, "error": "Use comma-separated participant IDs or 'all' alone"}
+        receipt = self.send_message(actor, target, args["body"])
+        result = {"ok": receipt["ok"]}
+        for key in ("error", "direct_exited", "body_truncated"):
+            if receipt.get(key):
+                result[key] = receipt[key]
+        if receipt["ok"]:
+            result["_message_ids"] = receipt["ids"]
+        return result
 
     def send_message(self, sender: str, to: Any, body: str, subject: str | None = None) -> dict[str, Any]:
         if sender not in self.actor_set:
@@ -112,7 +167,11 @@ class MessageBus:
                 seq = len(self._messages) + 1
                 mid = f"m{seq:06d}"
                 entry = {"seq": seq, "id": mid, "t_s": now_s, "sender": sender, "scope": scope, **({"channel": ch} if ch else {}), "recipients": recs, **({"subject": subj} if subj else {}), "body": trimmed}
-                msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj, "body_truncated": len(body) > MAX_BODY_CHARS, "_entry": entry, "_len": len(json.dumps(entry, ensure_ascii=False))}
+                # Hidden global counters and timestamps must not affect a reader's page size.
+                visible = _visible_post(entry) if self.minimal else entry
+                msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj,
+                       "body_truncated": len(body) > MAX_BODY_CHARS, "_entry": entry,
+                       "_len": len(json.dumps(visible, ensure_ascii=False))}
                 self._messages.append(msg)
                 self._seen[sender].add(seq)
                 ids.append(mid)
@@ -235,7 +294,17 @@ class MessageBus:
             return {"schema": "swarmorg-comms-v2", "messages": msgs, "channels": list(self._channels.values()), "receipts": list(self._receipts), "total_messages": len(msgs)}
 
 
-def comms_tools() -> list[dict[str, Any]]:
+def comms_tools(*, minimal=False) -> list[dict[str, Any]]:
+    if minimal:
+        return [
+            {"name": "send",
+             "description": (f"Send up to {MAX_BODY_CHARS} characters to comma-separated participant IDs or 'all'. "
+                             "Recipients see the addresses on this message."),
+             "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}},
+                            "required": ["to", "body"], "additionalProperties": False}},
+            {"name": "read", "description": "Read unread messages, oldest first. Call again if remaining_unread is positive.",
+             "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+        ]
     return [
         {"name": "send_message",
          "description": f"Send up to {MAX_BODY_CHARS} characters to comma-separated peer IDs, "

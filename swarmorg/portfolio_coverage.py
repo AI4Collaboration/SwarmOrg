@@ -76,6 +76,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
                 dev_case_workers=cfg["portfolio"].get("dev_case_workers", 1),
                 separate_local_checks=cfg["portfolio"].get("separate_local_checks", False),
                 async_shell=cfg["portfolio"].get("async_shell", False),
+                minimal_comms=settings.minimal_comms(cfg),
                 freeze_on_acceptance=False, history_event=cfg["portfolio"].get("history_event", "off"),
                 history_trigger=cfg["portfolio"].get("history_trigger", "own_result"),
                 **settings.response_bash_override(cfg)), jobs

@@ -264,6 +264,17 @@ Every tool reply carries the current board. When native unread badges are enable
 
 For a valid delivered job, `project_status(job_id=...)` reports that version's `public_points`, whether it was `selected_on_delivery`, and the resulting `public_team_delta` at that instant. A first solution can add points, a better version adds only the difference divided by the number of projects, and a tie replacement adds zero. A later result can change the current selection without rewriting these values. The worker never supplies private test feedback during the run.
 
+### Minimal messaging
+
+The [main portfolio](examples/portfolio-main.json), short and T50 coverage configurations use `"comms": {"minimal": true}`. The interactive condition has two communication tools. Each member starts with the same permissions and the same team objective.
+
+- `send(to, body)` addresses one participant, comma-separated participant IDs, or `all` alone. Recipients see the sender, this message's recipients and the body. Only the current addresses receive it. Unknown IDs or a mix of named IDs and `all` fail before posting. The sender sees any `direct_exited` addresses. Other active recipients still receive their copy. The body limit is 8,000 characters.
+- `read()` returns unread messages in order and marks the returned messages read. A page holds up to 30 messages within the character budget, always including the first match. `remaining_unread` counts the rest. A badge shows only the reader's unread count. A message wakes general waits only for recipients with unread mail.
+
+The interface has no topics, invitations, group addresses, membership lists or automatic subscriptions. Repeating a recipient set has no effect on later delivery. Shared storage, Git and public evaluation feedback keep their existing visibility. The operator archive retains global order, recipients and read receipts. Transcript `_message_ids` link minimal tool results to the archive without exposing global counters to participants.
+
+The base catalog keeps `comms.minimal` false for the original messaging interface. Set it to false in a copy of a portfolio configuration to compare interfaces. Solo, independent and artifacts conditions always omit messaging. The switch is recorded in the plan and registration and changes the interactive tools and input fingerprints. Use a fresh run directory.
+
 ### Optional asynchronous shell
 
 Set `portfolio.async_shell` to `true` to let a member use non-file tools while a long command runs. The default is `false`. [The asynchronous T50 example](examples/portfolio-t50-async-shell.json) differs from [the synchronous example](examples/portfolio-t50-coverage.json) only in this flag. The setting is registered for the whole cohort. It changes the environment and tool fingerprints without changing the goal, project order or permissions.

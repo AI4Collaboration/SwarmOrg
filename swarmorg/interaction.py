@@ -46,7 +46,7 @@ def plan_pairs(cfg, aliases, *, seed, tasks=None, repeats=None):
         c = arms[arm] = deepcopy(base)
         c["interaction_arm"] = arm
         if arm == "independent":
-            c["comms"].update(mode="independent", unread_badge=False)
+            c["comms"].update(mode="independent", unread_badge=False, minimal=False)
         matrices[arm] = run._matrix_digest(c)
         rows[arm] = run.build_suite_plan(cfg=c, models=models, populations=[n], repeats=repeats,
                                          tasks=cfg["pilot"]["tasks"] if tasks is None else tasks)
@@ -60,6 +60,7 @@ def plan_pairs(cfg, aliases, *, seed, tasks=None, repeats=None):
         for arm, row in zip(ARMS, (a, b)):
             c = arms[arm]
             inputs = build_cohort_inputs(a["task"], n, comms_mode=row["comms_mode"],
+                                         minimal_comms=settings.minimal_comms(c),
                                          max_turns=c["max_turns_per_agent"],
                                          command_timeout=c["command_timeout_seconds"])
             hashes[arm] = {"prompt_sha256": digest(inputs["prompts"]),
@@ -76,6 +77,7 @@ def plan_pairs(cfg, aliases, *, seed, tasks=None, repeats=None):
     if len(jobs) != 2 * len(pairs):
         raise ValueError("Duplicate planned cohort")
     manifest = {"schema": SCHEMA, "seed": seed, "turns": cfg["max_turns_per_agent"],
+                "minimal_comms": settings.minimal_comms(base),
                 "matrix_sha256": matrices, "pairs": pairs,
                 "measurement_sha256": evidence.file_sha256(Path(__file__).with_name("episodes.py"))}
     return manifest, jobs
@@ -108,6 +110,7 @@ def verify(folder, pair, arm, manifest, image_id=None):
     with tarfile.open(path) as arc:
         reg = json.load(arc.extractfile("registration.json"), object_pairs_hook=unique_fields)
         inputs = build_cohort_inputs(pair["task"], pair["N"], max_turns=manifest["turns"],
+                                     minimal_comms=settings.minimal_comms(reg),
                                      command_timeout=reg["command_timeout_seconds"],
                                      comms_mode=reg["comms"]["mode"])
         for actor in inputs["actors"]:
@@ -122,6 +125,7 @@ def verify(folder, pair, arm, manifest, image_id=None):
                 "max_turns_per_agent": manifest["turns"], "matrix_sha256": manifest["matrix_sha256"][arm],
                 **pair["inputs"][arm]}
     if (any(reg.get(k) != v for k, v in expected.items())
+            or settings.minimal_comms(reg) != (arm == "interactive" and manifest.get("minimal_comms", False))
             or reg["comms"]["mode"] != ("native" if arm == "interactive" else "independent")
             or (image_id and reg["sandbox"]["image_id"] != image_id)):
         raise ValueError("Registration differs from interaction plan")
@@ -152,6 +156,7 @@ def preflight(root, manifest, jobs):
     for pair, arm, folder in cells(root, manifest):
         c, row = jobs[pair["cohort_ids"][arm]]
         if (folder.is_symlink() or folder.parent.is_symlink() or c.get("interaction_arm") != arm
+                or settings.minimal_comms(c) != (arm == "interactive" and manifest.get("minimal_comms", False))
                 or manifest["matrix_sha256"][arm] != run._matrix_digest(c)
                 or (row["alias"], row["task"], row["population"], row["repeat"], row["model_cfg"]["model_id"])
                 != (pair["model"], pair["task"], pair["N"], pair["repeat"], pair["deployment"])):

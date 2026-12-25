@@ -62,7 +62,7 @@
   "max_run_tokens": 0,
   "max_run_cost_usd": 0,
   "gateway_limits": { "max_inflight": 512, "initial_inflight": 128, "rpm_limit": 0, "tpm_limit": 0 },
-  "comms": { "mode": "native", "unread_badge": true, "max_read_chars": 24000 },
+  "comms": { "mode": "native", "unread_badge": true, "max_read_chars": 24000, "minimal": false },
   "sandbox": {
     "image": "swarmorg-sci:latest",
     "account_memory_default_mb": 512,
