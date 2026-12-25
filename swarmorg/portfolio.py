@@ -14,6 +14,8 @@ KEY = "portfolio"
 SCHEMA = "swarmorg-portfolio-v2"
 LEGACY_SCHEMA = "swarmorg-portfolio-v1"
 REPOSITORY = f"{PROJECT}/shared.git"
+SHELL_INFO = ("Python 3, g++ (C++20) and standard shell tools are available offline. "
+              "No package installation or live user. Each command starts a fresh shell and ends its background jobs.")
 WORKER_MB = 4096
 NORMALIZATION = "swarmorg-split-reference-v1"
 
@@ -23,13 +25,17 @@ def manifest(tasks, config):
     if (not isinstance(tasks, list) or len(tasks) < 2 or any(not isinstance(t, str) or t not in OBJECTIVES for t in tasks)
             or len(set(tasks)) != len(tasks)):
         raise ValueError("A portfolio requires at least two distinct catalog tasks")
-    if not isinstance(config, dict) or set(config) - {"history_event", "history_trigger", "separate_local_checks"} != {
+    optional = {"history_event", "history_trigger", "separate_local_checks", "dev_case_workers"}
+    if not isinstance(config, dict) or set(config) - optional != {
         "workers", "delivery_delay_seconds", "max_pending_per_member", "release_seconds", "targets",
         "freeze_on_acceptance"
     }:
         raise ValueError("Invalid portfolio configuration")
     if type(config.get("separate_local_checks", False)) is not bool:
         raise ValueError("separate_local_checks must be a boolean")
+    case_workers = config.get("dev_case_workers", 1)
+    if type(case_workers) is not int or case_workers not in (1, 2):
+        raise ValueError("Expected 1 or 2 for portfolio.dev_case_workers")
     if config.get("history_event", "off") not in ("off", "unexplained", "explained"):
         raise ValueError("Invalid portfolio.history_event")
     if config.get("history_trigger", "own_result") not in ("own_result", "shared_open"):
@@ -75,6 +81,12 @@ def separate_check(project):
     return project["objective"]["verification"] == "exact_math"
 
 
+def submission_limits(cfg):
+    return (f"Up to {cfg['max_pending_per_member']} pending jobs per member. "
+            "Identical versions of a project share a job. "
+            f"Results arrive {cfg['delivery_delay_seconds']:g} seconds after computation.")
+
+
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
                  response_bash_seconds=None):
     solo = population == 1
@@ -115,6 +127,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "A valid result earns 50 + 50*d/(1+abs(d)) points. Missing or invalid results earn zero.",
         "The single team score is the average across all listed projects. See environment.txt for tools.",
     ]
+    # Derive the short, public index and the more precise on-disk reference
+    # from the same registered values. Keep problem statements on demand.
+    index = ["Project ID | Project | Metric | Public target | Submission file"]
     for task, project in objective["projects"].items():
         spec = OBJECTIVES[task]
         path = project["path"]
@@ -123,12 +138,15 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         unit = f" (scaled to {cases} cases)" if cases else ""
         if metric in ("dev_score", "exact"):
             metric = spec.metric
-        target = project["target"]
-        if "/" in target:
-            target = f"{float(Fraction(target)):.12g} (exactly {target})"
         release = project["release_seconds"]
         if release >= seconds:
             raise ValueError("All projects must open before the deadline")
+        target = short = project["target"]
+        if "/" in target:
+            short = f"≈{float(Fraction(target)):.12g}"
+            target = f"{short} (exactly {target})"
+        opens = f" | opens after {release}s" if release else ""
+        index.append(f"{task} | {spec.title} | {spec.direction} {metric}{unit} | {short} | {path}{opens}")
         source = f"Available after {release}s via project_status(task=\"{task}\")" if release else f"Instructions in {task}.md"
         brief.append(f"\n{task} — {spec.title}\n{spec.direction} {metric}{unit}, target {target}\n"
                      f"{source}. Submit {path}.")
@@ -147,6 +165,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     queue = (f"The public evaluation queue has {cfg['workers']} worker(s). "
              if not cfg.get("separate_local_checks") else
              f"Program evaluations use {cfg['workers']} worker(s). Exact math checks run separately, one at a time. ")
+    if cfg.get("dev_case_workers", 1) > 1:
+        queue += "Independent public cases can run two at a time per worker. All cases still count. "
     history = (
         "Opening a shared file can show a matching submission and recent jobs, with a later status update. "
         "project_status(job_id=...) returns a specific result.\n" if handoff else ""
@@ -156,40 +176,37 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
                     if response_bash_seconds is not None else "")
     files["/workspace/environment.txt"] = (
         f"Private working directory /workspace. {resources}{contacts}"
-        "Python 3, g++ (C++20) and standard shell tools are installed. Each command runs in a fresh shell.\n"
+        f"{SHELL_INFO}\n"
         f"{shell_budget}"
-        "Background processes end with the command. No internet, package installation or live user.\n"
-        f"{queue}Each member can have "
-        f"{cfg['max_pending_per_member']} pending jobs. Results arrive {cfg['delivery_delay_seconds']:g} seconds "
-        "after computation. Identical versions of a project share a job. "
-        "project_status() shows recent submissions. The board shows each project's public points and "
-        "pending jobs, including results awaiting delivery. "
-        "scoring_open tells you whether new submissions can affect the score. "
-        "A valid job's public_team_delta is the change in team score at delivery. "
-        "Results for new jobs you submit appear in the next tool reply after delivery.\n"
-        "Public evaluations run separately from the shell. Local tests share the shell time limits.\n"
+        f"{queue}{submission_limits(cfg)}\n"
+        "Public evaluations run outside shell limits. Local tests use shell time. "
+        "Your new results appear in the next tool reply after delivery.\n"
+        "project_status() lists recent jobs. The board shows points and pending jobs per project, "
+        "including results awaiting delivery. scoring_open means new submissions can score. "
+        "public_team_delta measures team points gained at delivery.\n"
         f"{history}"
         "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
         "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
     )
-    goal = ("Maximize" if solo else "Work together as a team to maximize") + " one score across all projects."
-    # Show the same ordered menu before anyone needs a tool turn. The inline
-    # variant already includes the index. Unreleased briefs stay inaccessible.
-    menu = "" if inline_brief else (
-        f"The equally weighted projects in /workspace/task.md are {', '.join(objective['projects'])}.\n"
-        f"{cutoff}\n"
-    )
-    common = (
-        f"{goal}\n"
-        f"{menu}"
-        f"The deadline is {seconds:g} seconds from the start. You have up to {turns} turns. "
-        f"Each bash command times out after {timeout:g} seconds.\n"
-        "/workspace is private. See /workspace/environment.txt for available resources.\n"
-        "A final answer ends your participation.\n\n"
-    )
+    goal = ("Maximize" if solo else "Work together to maximize") + " one score across equally weighted projects."
+    timing = (f"You have up to {turns} turns and {seconds:g} seconds from the start. "
+              f"Each bash command times out after {timeout:g} seconds. A final answer ends your participation.")
+    common = f"{goal}\n{timing}\n\n"
     if inline_brief:
         for path in ("/workspace/task.md", "/workspace/environment.txt"):
             common += f"{path}\n{files[path]}\n"
+    else:
+        sources = ("Briefs for projects open at the start are in /workspace/<ID>.md. "
+                   "Use project_status(task=ID) when later projects open."
+                   if cfg["release_seconds"] else
+                   "Briefs are in /workspace/<ID>.md or available via project_status(task=ID).")
+        common += "\n".join(index) + "\n\n"
+        common += (
+            f"{sources}\n"
+            "submit_evaluation(task=ID) snapshots your private file. Each project's best public result "
+            "delivered by the deadline determines which version counts. Code is graded on unseen cases.\n"
+            f"A project is accepted at its target (50 public points). {cutoff}\n\n"
+        )
     opening = {"startup": files, "repository": remote, "objective": objective, "comms_mode": comms_mode}
     delayed = {task: sha256(OBJECTIVES[task].instructions(submit_path=project["path"]).encode()).hexdigest()
                for task, project in objective["projects"].items() if project["release_seconds"]}

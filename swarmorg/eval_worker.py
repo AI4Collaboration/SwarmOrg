@@ -7,6 +7,7 @@ also mount held-out data read-only at `/opt/swarmorg/private`.
 import argparse
 import contextlib
 import csv
+from functools import partial
 import hashlib
 import io
 import json
@@ -523,14 +524,80 @@ def _ale_judge(pid: str, tester: Path, case: Path, out_file: Path) -> tuple[int 
     return int(match[1]), ""
 
 
-def _eval_ale(task: str, code_path: Path, split: str, *, case_limit: int | None = None) -> dict:
+def _ale_case(case: Path, *, pid: str, tester: Path, sol_bin: Path, tl: float, mem: int):
+    """Run and time one independent input. Never share output or resource files between cases."""
+    def _limits():
+        # Keep a hard safety ceiling separate from the contest's resident memory limit.
+        limit = resource.getrlimit(resource.RLIMIT_AS)[1]
+        ceiling = 2 * mem if limit == resource.RLIM_INFINITY else min(2 * mem, limit)
+        resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
+        stack = min(mem // 4, 256 * 1024 * 1024)
+        hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+        if hard != resource.RLIM_INFINITY:
+            stack = min(stack, hard)
+        resource.setrlimit(resource.RLIMIT_STACK, (stack, hard))
+
+    with tempfile.TemporaryDirectory(dir=sol_bin.parent) as scratch:
+        out_file = Path(scratch) / "out.txt"
+        profile = Path(scratch) / "usage.txt"
+        with case.open("rb") as fin, out_file.open("wb") as fout, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(
+                ["/usr/bin/time", "-f", "%U %S %M", "-o", str(profile), str(sol_bin)],
+                stdin=fin, stdout=fout, stderr=err,
+                start_new_session=True, preexec_fn=_limits,
+            )
+            try:
+                # Leave margin for cleanup. Apply the contest limit to measured wall/CPU below.
+                elapsed_ns = _ale_wait(proc, math.ceil(tl + 0.1) + 0.2)
+            except subprocess.TimeoutExpired:
+                return f"TLE on {case.name} (>{tl:.1f}s)"
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=2)
+            if proc.returncode != 0:
+                err.seek(max(0, err.tell() - 320))
+                tail = err.read(320).decode("utf-8", "replace")[-160:].strip()
+                return f"RE ({proc.returncode}) on {case.name}: {tail}"
+        dt, rss = _ale_usage(profile.read_text(encoding="ascii"), elapsed_ns)
+        if dt > tl:
+            return f"TLE on {case.name} ({dt:.2f}s > {tl:.1f}s)"
+        if rss > mem:
+            return f"MLE on {case.name} ({rss} > {mem} bytes)"
+        sc, reason = _ale_judge(pid, tester, case, out_file)
+        if sc is None:
+            return reason
+        return sc, dt, rss
+
+
+def _case_results(run, cases, workers):
+    if workers == 1:
+        yield from map(run, cases)
+        return
+
+    # Popen uses preexec_fn for contest limits. Run it from single-threaded
+    # processes, never a thread pool. Bound speculative work after a failure
+    # and consume verdicts in input order regardless of completion order.
+    from concurrent.futures import ProcessPoolExecutor
+    from itertools import batched
+    import multiprocessing
+
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        for group in batched(cases, workers):
+            yield from pool.map(run, group)
+
+
+def _eval_ale(task: str, code_path: Path, split: str, *, case_limit: int | None = None, case_workers: int = 1) -> dict:
+    if type(case_workers) is not int or case_workers not in (1, 2) or (
+            case_workers > 1 and (split != "dev" or case_limit is not None)):
+        raise ValueError("Parallel cases require the full public evaluation")
     try:
-        return _run_ale(task, code_path, split, case_limit)
+        return _run_ale(task, code_path, split, case_limit, case_workers)
     except (OSError, subprocess.SubprocessError) as exc:
         raise BenchmarkError(f"ALE evaluation infrastructure failed for {task}: {exc}") from exc
 
 
-def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> dict:
+def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None, case_workers: int) -> dict:
     pid = task.removeprefix("ale-")
     meta, tester, cases = _ale_inputs(pid, split, case_limit)
     tl = float(meta["time_limit"])
@@ -552,50 +619,15 @@ def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> 
         max_dt = 0.0
         max_rss = 0
 
-        def _limits():
-            # Keep a hard safety ceiling separate from the contest's resident memory limit.
-            limit = resource.getrlimit(resource.RLIMIT_AS)[1]
-            ceiling = 2 * mem if limit == resource.RLIM_INFINITY else min(2 * mem, limit)
-            resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
-            stack = min(mem // 4, 256 * 1024 * 1024)
-            hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
-            if hard != resource.RLIM_INFINITY:
-                stack = min(stack, hard)
-            resource.setrlimit(resource.RLIMIT_STACK, (stack, hard))
-
-        for case in cases:
-            out_file = tmp / "out.txt"
-            profile = tmp / "usage.txt"
-            with case.open("rb") as fin, out_file.open("wb") as fout, tempfile.TemporaryFile() as err:
-                proc = subprocess.Popen(
-                    ["/usr/bin/time", "-f", "%U %S %M", "-o", str(profile), str(sol_bin)],
-                    stdin=fin, stdout=fout, stderr=err,
-                    start_new_session=True, preexec_fn=_limits,
-                )
-                try:
-                    # Leave margin for cleanup. Apply the contest limit to measured wall/CPU below.
-                    elapsed_ns = _ale_wait(proc, math.ceil(tl + 0.1) + 0.2)
-                except subprocess.TimeoutExpired:
-                    return {"valid": False, "score": None, "error": f"TLE on {case.name} (>{tl:.1f}s)"}
-                finally:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait(timeout=2)
-                if proc.returncode != 0:
-                    err.seek(max(0, err.tell() - 320))
-                    tail = err.read(320).decode("utf-8", "replace")[-160:].strip()
-                    return {"valid": False, "score": None, "error": f"RE ({proc.returncode}) on {case.name}: {tail}"}
-            dt, rss = _ale_usage(profile.read_text(encoding="ascii"), elapsed_ns)
-            max_dt = max(max_dt, dt)
-            max_rss = max(max_rss, rss)
-            if dt > tl:
-                return {"valid": False, "score": None, "error": f"TLE on {case.name} ({dt:.2f}s > {tl:.1f}s)"}
-            if rss > mem:
-                return {"valid": False, "score": None, "error": f"MLE on {case.name} ({rss} > {mem} bytes)"}
-            sc, reason = _ale_judge(pid, tester, case, out_file)
-            if sc is None:
-                return {"valid": False, "score": None, "error": reason}
-            scores.append(sc)
+        run = partial(_ale_case, pid=pid, tester=tester, sol_bin=sol_bin, tl=tl, mem=mem)
+        with contextlib.closing(_case_results(run, cases, case_workers)) as results:
+            for result in results:
+                if isinstance(result, str):
+                    return {"valid": False, "score": None, "error": result}
+                sc, dt, rss = result
+                scores.append(sc)
+                max_dt = max(max_dt, dt)
+                max_rss = max(max_rss, rss)
 
         total_score = sum(scores)
         mean_score = total_score / len(scores)
@@ -611,11 +643,12 @@ def _run_ale(task: str, code_path: Path, split: str, case_limit: int | None) -> 
         return {"valid": True, "score": float(mean_score), "details": details}
 
 
-def evaluate_isolated(task: str, code_path: Path, split: str, *, case_limit: int | None = None) -> dict:
+def evaluate_isolated(task: str, code_path: Path, split: str, *, case_limit: int | None = None,
+                      case_workers: int = 1) -> dict:
     if split not in ("dev", "private"):
         raise ValueError("Unknown benchmark split")
     if task in ALE_TASKS:
-        return _eval_ale(task, code_path, split, case_limit=case_limit)
+        return _eval_ale(task, code_path, split, case_limit=case_limit, case_workers=case_workers)
     if task not in ADRS_TASKS or case_limit is not None:
         raise ValueError("Unsupported task or sample limit")
     # Allow all 13 schedulers their full per-workload budget plus setup.
@@ -650,12 +683,15 @@ def main() -> int:
     ap.add_argument("--dev-cases", type=int, help="Quick ALE dev check on the first K public cases (1..20)")
     ap.add_argument("--result-fd", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--batch", action="store_true", help="Read JSONL evaluation requests on stdin")
+    ap.add_argument("--case-workers", type=int, choices=(1, 2), default=1, help=argparse.SUPPRESS)
     ap.add_argument("--public-manifest", help=argparse.SUPPRESS)
     ap.add_argument("--worker-sha256", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.dev_cases is not None and (args.batch or args.task not in ALE_TASKS or args.split != "dev"
                                         or not 1 <= args.dev_cases <= 20):
         ap.error("--dev-cases requires a single ALE dev task and a limit in 1..20")
+    if args.case_workers > 1 and (not args.batch or args.split != "dev"):
+        ap.error("--case-workers requires public batch evaluation")
     if args.batch:
         if args.public_manifest or args.worker_sha256:
             digest, meta = verify_assets(PUBLIC_ROOT)
@@ -672,7 +708,7 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="eval_cand_") as td:
                 code_path = Path(td) / f"solution{suffix}"
                 code_path.write_text(req["code"], encoding="utf-8")
-                res = evaluate_isolated(task, code_path, args.split)
+                res = evaluate_isolated(task, code_path, args.split, case_workers=args.case_workers)
             print(json.dumps(res, separators=(",", ":"), allow_nan=False), flush=True)
         return 0
 

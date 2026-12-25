@@ -241,18 +241,20 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
 
 def cohort_tools(cfg):
     _interaction_arm(cfg)
+    joint = _portfolio(cfg)
     bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
+    if joint:
+        bash["description"] = (f"Run bash for up to {cfg['command_timeout_seconds']:g} seconds. "
+                               f"Each participant has a separate /workspace. {portfolio.SHELL_INFO}")
+        if cfg["comms"]["mode"] != "independent":
+            bash["description"] += (f" Shared directory {portfolio.PROJECT}. "
+                                    f"Shared Git remote {portfolio.REPOSITORY}.")
     if settings.response_bash_override(cfg):
         bash["description"] += (
             f" Your bash calls in one response run in order and share {cfg['response_bash_seconds']:g} seconds"
             " of wall time. When that budget runs out, remaining bash calls in that response are skipped."
             " Other tools use none of this budget.")
     messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
-    joint = _portfolio(cfg)
-    if joint:
-        bash["description"] += " Each participant has a separate /workspace."
-        if cfg["comms"]["mode"] != "independent":
-            bash["description"] += f" Shared directory: {portfolio.PROJECT}. Shared Git remote: {portfolio.REPOSITORY}."
     extra = queue_tools(joint, messaging=bool(messaging)) if joint else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 

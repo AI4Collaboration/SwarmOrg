@@ -1,4 +1,5 @@
 """ALE-Bench scoring checks, including all four bundled Rust testers in offline Docker CI."""
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from swarmorg import eval_worker as worker
 from swarmorg.benchmarks import BenchmarkEvaluator
+from swarmorg.evaluation_queue import evaluate_public
 
 
 class AleScoringTests(unittest.TestCase):
@@ -84,7 +86,7 @@ class AleScoringTests(unittest.TestCase):
         with (patch("sys.argv", argv), patch("sys.stdout", io.StringIO()),
               patch.object(worker, "_eval_ale", return_value={"valid": True, "score": 0}) as run):
             self.assertEqual(worker.main(), 0)
-            run.assert_called_once_with("ale-ahc002", Path("solution.cpp"), "dev", case_limit=3)
+            run.assert_called_once_with("ale-ahc002", Path("solution.cpp"), "dev", case_limit=3, case_workers=1)
         for extra in (["--batch"], ["--split", "private"], ["--task", "adrs-cloudcast"]):
             with (self.subTest(extra=extra), patch("sys.argv", argv + extra), patch("sys.stderr", io.StringIO()),
                   self.assertRaises(SystemExit) as exc):
@@ -95,6 +97,37 @@ class AleScoringTests(unittest.TestCase):
               patch("sys.stdout", io.StringIO()), patch.object(worker, "_eval_ale", return_value={}) as run):
             self.assertEqual(worker.main(), 0)
             self.assertIsNone(run.call_args.kwargs["case_limit"])
+
+    def test_parallelism_is_host_controlled_and_only_available_for_full_dev_batches(self):
+        task = "ale-ahc002"
+        for extra in ([], ["--batch", "--split", "private"], ["--batch", "--dev-cases", "3"],
+                      ["--batch", "--case-workers", "3"]):
+            with (self.subTest(extra=extra), patch("sys.argv", ["worker", "--case-workers", "2"] + extra),
+                  patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as exc):
+                worker.main()
+            self.assertEqual(exc.exception.code, 2)
+        for split, limit in (("private", None), ("dev", 1)):
+            with self.assertRaisesRegex(ValueError, "full public"):
+                worker._eval_ale(task, Path("unused"), split, case_limit=limit, case_workers=2)
+        request = dict(task=task, split="dev", code="int main(){}", case_workers=1, case_limit=1)
+        with (patch("sys.argv", ["worker", "--batch", "--case-workers", "2"]),
+              patch("sys.stdin", io.StringIO(json.dumps(request))), patch("sys.stdout", io.StringIO()),
+              patch.object(worker, "_eval_ale", return_value={}) as run):
+            self.assertEqual(worker.main(), 0)
+            self.assertEqual(run.call_args.kwargs, dict(case_limit=None, case_workers=2))
+
+    def test_two_cases_at_most_in_flight_and_no_next_batch_on_failure(self):
+        with patch("concurrent.futures.ProcessPoolExecutor") as pool:
+            executor = pool.return_value.__enter__.return_value
+            executor.map.side_effect = lambda fn, group: map(fn, group)
+            results = worker._case_results(str, range(5), 2)
+            self.assertEqual(next(results), "0")
+            results.close()
+            pool.assert_called_once()
+            self.assertEqual(pool.call_args.kwargs["max_workers"], 2)
+            executor.map.assert_called_once_with(str, (0, 1))
+            pool.return_value.__exit__.assert_called_once()
+            self.assertEqual(list(worker._case_results(str, range(5), 2)), list("01234"))
 
     def test_zero_is_valid_and_malformed_tester_output_cannot_be_scored(self):
         def check(rc, stderr, stdout=""):
@@ -222,8 +255,12 @@ class AleDockerTests(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as td,
               BenchmarkEvaluator(private, cache_path=Path(td) / "cache.json") as evaluator):
             result = evaluator.evaluate("ale-ahc002", "dev", code)
+            info = dict(image_id=evaluator.image_id, public_sha256=evaluator.public_sha256)
+            parallel = asyncio.run(evaluate_public("ale-ahc002", code, info, case_workers=2))
         self.assertFalse(result["valid"], result)
         self.assertIn("TLE on 0000.txt", result["error"])
+        self.assertFalse(parallel["valid"], parallel)
+        self.assertIn("TLE on 0000.txt", parallel["error"])
 
     def test_four_real_judges_on_dev_private_and_invalid_outputs(self):
         repo = Path(__file__).resolve().parents[1]
@@ -262,6 +299,13 @@ class AleDockerTests(unittest.TestCase):
                         if split == "dev":
                             self.assertEqual(result["score"], expected / count)
                             self.assertNotIn("elo", details)
+                            info = dict(image_id=evaluator.image_id, public_sha256=evaluator.public_sha256)
+                            parallel = asyncio.run(evaluate_public(task, prefix + valid + "\n}", info, case_workers=2))
+                            self.assertTrue(parallel["valid"], parallel)
+                            self.assertEqual(parallel["score"], result["score"])
+                            for field in ("case_values", "n_cases", "ac_count", "total_score", "mean_score"):
+                                self.assertEqual(parallel["details"][field], details[field])
+                            self.assertNotIn("elo", parallel["details"])
                         else:
                             rank, midpoint = worker._standings_rank(expected, base / "standings_scores_lite.csv")
                             self.assertEqual((details["rank"], details["performance_rank"]), (rank, midpoint))
@@ -270,6 +314,9 @@ class AleDockerTests(unittest.TestCase):
                     result = evaluator.evaluate(task, "dev", prefix + wrong + "\n}")
                     self.assertFalse(result["valid"])
                     self.assertIn("WA on 0000.txt", result["error"])
+                    parallel = asyncio.run(evaluate_public(task, prefix + wrong + "\n}", info, case_workers=2))
+                    self.assertFalse(parallel["valid"])
+                    self.assertIn("WA on 0000.txt", parallel["error"])
 
 
 if __name__ == "__main__":

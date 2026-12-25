@@ -59,6 +59,8 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(a["ids"], b["ids"])
             for actor, files in new["startup"].items():
                 prompt, = new["prompts"][actor]
+                self.assertNotIn("Project ID | Project | Metric", prompt)
+                self.assertIn("Project ID | Project | Metric", old["prompts"][actor][0])
                 for path in ("/workspace/task.md", "/workspace/environment.txt"):
                     self.assertIn(files[path], prompt)
                 self.assertNotIn(f"/workspace/{task}.md", files)
@@ -77,6 +79,22 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
         for w in ([], [0], [True], [1, 2], [1.5], [-1]):
             with self.assertRaises(ValueError):
                 self.plan(w)
+
+    def test_dev_case_workers_are_bounded_and_registered_per_job(self):
+        default, jobs = self.plan()
+        self.assertEqual(default["dev_case_workers"], 1)
+        serial = next(iter(jobs.values()))[0]
+        self.cfg["portfolio"]["dev_case_workers"] = 2
+        parallel, jobs = self.plan()
+        paired = next(iter(jobs.values()))[0]
+        self.assertEqual(parallel["dev_case_workers"], 2)
+        self.assertNotEqual(run._matrix_digest(serial), run._matrix_digest(paired))
+        self.assertEqual(study.materials(serial, 8)["prompts"], study.materials(paired, 8)["prompts"])
+        self.assertEqual(run._memory_plan(serial, [8]), run._memory_plan(paired, [8]))
+        for invalid in (0, 3, True, 1.5, "2"):
+            self.cfg["portfolio"]["dev_case_workers"] = invalid
+            with self.assertRaisesRegex(ValueError, "dev_case_workers"):
+                self.plan()
 
     def test_request_window_is_shared_and_registered_even_in_preview(self):
         plan, jobs = cover.plan_coverage(self.cfg, MODELS, self.bundles, parallel=2)

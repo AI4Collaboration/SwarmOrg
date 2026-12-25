@@ -115,7 +115,8 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
             or p["workers"] != 2 or p["delivery_delay_seconds"] != 5 or p["max_pending_per_member"] != 2
             or cfg.get("response_bash_seconds") != 45 or p["targets"] or p["release_seconds"]
             or p.get("history_event", "off") != "off" or p.get("history_trigger", "own_result") != "own_result"
-            or p.get("separate_local_checks") or cfg.get("portfolio_inline_brief")):
+            or p.get("separate_local_checks") is not True or p.get("dev_case_workers") != 2
+            or cfg.get("portfolio_inline_brief")):
         raise ValueError("Use the N1/N8 T50 main study settings in examples/portfolio-main.json")
     base["focused"]["populations"] = [sizes["interactive"]]
     repeats = repeats or base["repeats"]

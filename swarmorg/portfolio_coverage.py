@@ -73,6 +73,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
                 parallel=parallel, inline_brief=inline_brief, gateway_limits=deepcopy(cfg["gateway_limits"]),
                 seconds=cfg["cohort_seconds"], service_tier="default", blocks=blocks,
                 delivery_delay_seconds=cfg["portfolio"]["delivery_delay_seconds"],
+                dev_case_workers=cfg["portfolio"].get("dev_case_workers", 1),
                 separate_local_checks=cfg["portfolio"].get("separate_local_checks", False),
                 freeze_on_acceptance=False, history_event=cfg["portfolio"].get("history_event", "off"),
                 history_trigger=cfg["portfolio"].get("history_trigger", "own_result"),

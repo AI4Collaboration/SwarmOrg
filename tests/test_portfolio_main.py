@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from fractions import Fraction
 from io import StringIO
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from swarmorg import ownership, portfolio_study as study, run, settings
+from swarmorg.objectives import OBJECTIVES
 from swarmorg.tasks import TASKS
 
 
@@ -31,6 +33,8 @@ class Design(unittest.TestCase):
         self.assertEqual(len(jobs), 96)
         self.assertEqual(plan["max_member_responses"], 30000)
         self.assertEqual(plan["populations"], dict(solo=1, independent=8, artifacts=8, interactive=8))
+        self.assertEqual(plan["portfolio"]["dev_case_workers"], 2)
+        self.assertTrue(plan["portfolio"]["separate_local_checks"])
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
         self.assertEqual(len(study.preflight(root, plan, jobs)[0]), 24)
         cells = list(study.cells(root, plan, jobs))
@@ -64,7 +68,25 @@ class Design(unittest.TestCase):
                 self.assertIn("one score", prompt)
                 self.assertIn("maximize one score", prompt.lower())
                 self.assertIn("equally weighted", prompt)
-                self.assertIn(", ".join(b["projects"]), prompt)
+                files = inp["startup"]["Research01"]
+                rows = [line.split(" | ") for line in prompt.splitlines() if line.startswith(tuple(TASKS))]
+                self.assertEqual([r[0] for r in rows], b["projects"])
+                for task, title, metric, target, path in rows:
+                    spec = OBJECTIVES[task]
+                    project = objective["projects"][task]
+                    name = spec.metric if project["metric"] in ("exact", "dev_score") else project["metric"]
+                    unit = f" (scaled to {project['reference_cases']} cases)" if project["reference_cases"] else ""
+                    self.assertEqual((title, metric, path), (spec.title, f"{spec.direction} {name}{unit}", project["path"]))
+                    exact = project["target"]
+                    self.assertEqual(target, f"≈{float(Fraction(exact)):.12g}" if "/" in exact else exact)
+                    self.assertIn(exact, files["/workspace/task.md"])
+                    self.assertNotIn(files[f"/workspace/{task}.md"], prompt)
+                self.assertIn("project_status(task=ID)", prompt)
+                self.assertIn("submit_evaluation(task=ID)", prompt)
+                self.assertNotIn(files["/workspace/task.md"], prompt)
+                self.assertNotIn(files["/workspace/environment.txt"], prompt)
+                self.assertIn("two at a time", files["/workspace/environment.txt"])
+                self.assertIn("run separately", files["/workspace/environment.txt"])
                 self.assertIn("still improve after all projects are accepted", prompt)
                 self.assertNotRegex(prompt.lower(), "speciali[sz]|roles?|leaders?|divide|workflow|assign")
                 self.assertEqual("Work together" in prompt, n == 8)
@@ -102,7 +124,9 @@ class Design(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
         for key, value in (("max_turns_per_agent", 60), ("response_bash_seconds", 46),
                            ("portfolio_main", dict(study.MAIN_SIZES, independent=16)),
-                           ("portfolio", dict(cfg["portfolio"], freeze_on_acceptance=True))):
+                           ("portfolio", dict(cfg["portfolio"], freeze_on_acceptance=True)),
+                           ("portfolio", dict(cfg["portfolio"], dev_case_workers=1)),
+                           ("portfolio", dict(cfg["portfolio"], separate_local_checks=False))):
             with self.assertRaises(ValueError):
                 study.plan_main(dict(cfg, **{key: value}), ["sol"], **args)
         with self.assertRaises(ValueError):

@@ -241,6 +241,23 @@ class PortfolioTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run._matrix_digest(cfg)
 
+    def test_opening_tool_details_reflect_live_limits_and_scoring_cutoff(self):
+        cfg = config(CAP, GIRTH)
+        cfg["portfolio"].update(max_pending_per_member=4, delivery_delay_seconds=2.5, freeze_on_acceptance=True)
+        material = inputs(cfg)
+        prompt, = material["prompts"][A]
+        self.assertIn("only previously submitted jobs can still change the score", prompt)
+        self.assertNotIn("still improve after all projects are accepted", prompt)
+        tools = {t["function"]["name"]: t["function"]["description"] for t in run.cohort_tools(cfg)}
+        env = material["startup"][A]["/workspace/environment.txt"]
+        for detail in ("4 pending jobs per member", "2.5 seconds after computation"):
+            self.assertIn(detail, env)
+            self.assertIn(detail, tools["submit_evaluation"])
+        for detail in ("Python 3", "g++", "fresh shell"):
+            self.assertIn(detail, tools["bash"])
+            self.assertIn(detail, env)
+        self.assertIn("/workspace/task.md", tools["project_status"])
+
     def test_invalid_setup_and_memory_reservation(self):
         for tasks in ([CAP], [CAP, CAP], [CAP, "other"]):
             with self.assertRaises(ValueError):
@@ -435,20 +452,21 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_checks_bypass_busy_programs_but_remain_serial(self):
         cfg = config(CAP, GIRTH, CODE, ALE)
-        cfg["portfolio"].update(workers=2, separate_local_checks=True, max_pending_per_member=2)
+        cfg["portfolio"].update(workers=2, dev_case_workers=2, separate_local_checks=True, max_pending_per_member=2)
         self.setup_service(cfg)
         started = []
         cap_started, ready = asyncio.Event(), asyncio.Event()
 
-        async def evaluate(task, text, info):
+        async def evaluate(task, text, info, *, case_workers):
             started.append(task)
             if task in (CODE, ALE):
+                self.assertEqual(case_workers, 2)
                 await ready.wait()
                 return {"valid": False, "error": "test"}
             if task == CAP:
                 cap_started.set()
                 await ready.wait()
-            return await evaluate_public(task, text, info)
+            return await evaluate_public(task, text, info, case_workers=case_workers)
 
         with patch("swarmorg.evaluation_queue.evaluate_public", evaluate):
             async with asyncio.TaskGroup() as self.q.group:
@@ -529,11 +547,11 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         started, release = asyncio.Event(), asyncio.Event()
         observed = []
 
-        async def evaluate(task, text, sb):
+        async def evaluate(task, text, sb, *, case_workers):
             observed.append((task, text))
             started.set()
             await release.wait()
-            return await evaluate_public(task, text, sb)
+            return await evaluate_public(task, text, sb, case_workers=case_workers)
 
         with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
             async with asyncio.TaskGroup() as self.q.group:
@@ -597,10 +615,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         started = {text: asyncio.Event() for text in (CAP1, CAP2, EDGE)}
         slow, fast = asyncio.Event(), asyncio.Event()
 
-        async def evaluate(task, text, sb):
+        async def evaluate(task, text, sb, *, case_workers):
             started[text].set()
             await (slow if text == CAP1 else fast).wait()
-            return await evaluate_public(task, text, sb)
+            return await evaluate_public(task, text, sb, case_workers=case_workers)
 
         with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
             async with asyncio.TaskGroup() as self.q.group:
@@ -708,9 +726,9 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.setup_service(config())
         done = asyncio.Event()
 
-        async def delayed(*args):
+        async def delayed(*args, **kwargs):
             await done.wait()
-            return await evaluate_public(*args)
+            return await evaluate_public(*args, **kwargs)
 
         with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=delayed):
             async with asyncio.TaskGroup() as self.q.group:
@@ -816,10 +834,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             await self.submit(A, CAP, CAP1)
         release = asyncio.Event()
 
-        async def evaluate(task, text, sandbox):
+        async def evaluate(task, text, sandbox, *, case_workers):
             if text == CAP2:
                 await release.wait()
-            return await evaluate_public(task, text, sandbox)
+            return await evaluate_public(task, text, sandbox, case_workers=case_workers)
 
         with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
             async with asyncio.TaskGroup() as self.q.group:
@@ -867,10 +885,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                 await self.submit(A, CAP, CAP1)
             gate = asyncio.Event()
 
-            async def evaluate(task, text, sandbox):
+            async def evaluate(task, text, sandbox, *, case_workers):
                 if task == CAP:
                     await gate.wait()
-                return await evaluate_public(task, text, sandbox)
+                return await evaluate_public(task, text, sandbox, case_workers=case_workers)
 
             with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
                 async with asyncio.TaskGroup() as self.q.group:
@@ -956,10 +974,10 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         cfg = config(CODE, CAP)
         cfg["portfolio"]["targets"] = {CAP: 1, CODE: 1}
         self.setup_service(cfg)
-        async def evaluate(task, text, sb):
+        async def evaluate(task, text, sb, *, case_workers):
             if task == CODE:
                 return {"valid": True, "score": int(text)}
-            return await evaluate_public(task, text, sb)
+            return await evaluate_public(task, text, sb, case_workers=case_workers)
         with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate):
             for text in ["2", "1", "3"]:
                 async with asyncio.TaskGroup() as self.q.group:

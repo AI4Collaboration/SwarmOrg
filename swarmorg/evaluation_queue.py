@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import time
 
-from swarmorg.portfolio import Board, WORKER_MB, measure, project_points, separate_check
+from swarmorg.portfolio import Board, WORKER_MB, measure, project_points, separate_check, submission_limits
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 
@@ -46,12 +46,13 @@ def queue_tools(objective, *, messaging=True):
     events = "a message or result arrives" if messaging else "a result arrives"
     return [
         {"name": "submit_evaluation",
-         "description": "Submit an immutable copy of your project file for asynchronous public evaluation.",
+         "description": ("Submit a snapshot for asynchronous public evaluation outside the shell budget. "
+                         + submission_limits(objective["settings"])),
          "parameters": {"type": "object", "properties": {"task": project, "replace_if_tied_with": replace},
                         "required": ["task"]}},
         {"name": "project_status",
          "description": "See team progress. Specify a task for its brief or a job_id for its result "
-                        "and public score change at delivery.",
+                        "and public score change at delivery. Exact targets and scoring are in /workspace/task.md.",
          "parameters": {"type": "object", "properties": {"job_id": job, "task": project}}},
         {"name": "wait",
          "description": f"Pause until a project opens, {events}, or the specified seconds elapse. "
@@ -63,7 +64,7 @@ def queue_tools(objective, *, messaging=True):
     ]
 
 
-async def evaluate_public(task, text, sandbox):
+async def evaluate_public(task, text, sandbox, *, case_workers=1):
     """No private mount, no actor filesystem, no execution of submitted programs on the host."""
     try:
         candidate = await asyncio.to_thread(parse_candidate, task, text)
@@ -77,7 +78,8 @@ async def evaluate_public(task, text, sandbox):
            "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            f"--memory={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
            sandbox["image_id"], "python3", "-I", "-B", "/opt/swarmorg/benchmarks/eval_worker.py",
-           "--batch", "--split", "dev", "--public-manifest", sandbox["public_sha256"], "--worker-sha256", worker]
+           "--batch", "--split", "dev", "--case-workers", str(case_workers),
+           "--public-manifest", sandbox["public_sha256"], "--worker-sha256", worker]
     process = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE,
                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
@@ -355,7 +357,7 @@ class EvaluationQueue:
             async with slots:
                 job["state"] = "running"
                 self.progress.event("started", job_id=jid)
-                result = await evaluate_public(task, text, self.info)
+                result = await evaluate_public(task, text, self.info, case_workers=self.cfg.get("dev_case_workers", 1))
                 self.progress.event("computed", job_id=jid)
             # Occupy a worker only for computation, not the controlled delivery delay.
             await asyncio.sleep(self.cfg["delivery_delay_seconds"])

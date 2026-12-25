@@ -49,6 +49,10 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 later = portfolio.manifest(self.tasks, dict(settings_, release_seconds={task: 120}))
                 delayed = self.build(later)
                 self.assertNotIn(key, delayed["startup"]["Research01"])
+                prompt, = delayed["prompts"]["Research01"]
+                self.assertNotIn(brief, prompt)
+                self.assertIn(spec["path"] + " | opens after 120s", prompt)
+                self.assertIn("project_status(task=ID)", prompt)
                 service = EvaluationQueue({"objective": later, "sandbox": {}, "cohort_seconds": 7200},
                                           None, Mock(start=time.monotonic()), MessageBus(inputs["actors"]))
                 args = {"task": task, "job_id": " "}
@@ -127,6 +131,8 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({b["workers"] for b in base["blocks"]}, {2})
         self.assertEqual((base["population"], base["turns"], base["parallel"]), (8, 50, 2))
         self.assertEqual((base["delivery_delay_seconds"], base["response_bash_seconds"]), (5, 45))
+        self.assertEqual(base["dev_case_workers"], 2)
+        self.assertTrue(base["separate_local_checks"])
         self.assertEqual(base["service_tier"], "default")
         self.assertFalse(base["freeze_on_acceptance"])
         self.assertEqual(base["history_event"], "off")
