@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify every size and bundle on this Docker host without agent calls."""
+import argparse
 import asyncio
 from hashlib import sha256
 import json
@@ -8,16 +9,16 @@ import time
 
 from swarmorg import portfolio, portfolio_pilot, run
 from swarmorg.objectives import OBJECTIVES
+from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options
 from swarmorg.sandbox import SwarmOrgSandbox
 
 
-async def probe(cell, cfg):
+async def probe(cell, cfg, queue):
     n, b = cell["population"], cell["bundle"]
     data = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
-    memory = run._memory_plan(cfg, [n], docker=True)
-    sb = SwarmOrgSandbox(data, cfg, budget_mb=memory["budget_mb"])
+    sb = SwarmOrgSandbox(data, cfg, budget_mb=queue.sandbox_budget)
     try:
-        meta = sb.start()
+        meta = await run.finish_io(asyncio.to_thread(sb.start))
         sb.start_releases(time.monotonic())
         checks = ['set -e', 'test "$PWD" = /workspace']
         for task in cell["tasks"]:
@@ -42,27 +43,42 @@ async def probe(cell, cfg):
             raise RuntimeError("Member count mismatch")
         return dict(population=n, bundle=b, verified_workspaces=len(results), image=meta["image_id"],
                     public_sha256=meta["public_sha256"], startup_seconds=meta["startup_seconds"],
-                    reserved_mib=memory["per_cohort_mb"][n], budget_mib=memory["budget_mb"])
+                    reserved_mib=queue.cost[cell["id"]], budget_mib=queue.sandbox_budget)
     finally:
-        sb.close()
+        await asyncio.to_thread(sb.close)
 
 
 async def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    host_options(parser)
+    args = parser.parse_args()
     plan, configs = portfolio_pilot._build(portfolio_pilot.DEFAULT)
-    seen, checks = set(), []
+    options = dict(parallel=args.parallel, memory_gib=args.memory_gib)
+    forecast = TeamQueue(plan["cells"], configs, **options).forecast()
+    unique = {}
     for cell in plan["cells"]:
-        key = (cell["population"], cell["bundle"])
-        if key in seen:
-            continue
-        seen.add(key)
-        checks.append(await probe(cell, configs[cell["id"]]))
+        unique.setdefault((cell["population"], cell["bundle"]), cell)
+    queue = TeamQueue(unique.values(), configs, **options)
+    checks = []
+    active = peak = 0
+
+    async def check(cell):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            checks.append(await probe(cell, configs[cell["id"]], queue))
+        finally:
+            active -= 1
+
+    await dispatch(queue, check, lambda model: 0)
     if len({(c["image"], c["public_sha256"]) for c in checks}) != 1:
         raise RuntimeError("Mixed sandbox images or public data")
     if len(checks) != len(plan["populations"]) * len(plan["bundles"]):
         raise RuntimeError("Incomplete size coverage")
     print(json.dumps(dict(cells=len(plan["cells"]), settings=len(checks),
                           workspaces=sum(c["verified_workspaces"] for c in checks),
-                          checks=checks), indent=2))
+                          checks=checks, peak_probes=peak, capacity=forecast), indent=2))
 
 
 if __name__ == "__main__":

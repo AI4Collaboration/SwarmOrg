@@ -9,7 +9,7 @@ One team works on three projects for one equally weighted score. Members decide 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
 | Models | `opus`, `sonnet`, `astra`, `sol` |
-| Members | 1 solo, then teams of 8, 16, 32, 64 and 128 |
+| Members | 1 solo and teams of 8, 16, 32, 64 and 128 |
 | Seed | 7281, with size order rotated across the 16 model–bundle blocks |
 | [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, scoring stays open |
 
@@ -24,13 +24,15 @@ python3.12 -m pip install -e .
 python3.12 -m swarmorg.portfolio_pilot > ../plan.json
 ```
 
-On a fresh machine, prepare the benchmark data and build the image once. The last command checks all 24 distinct environments without calling a model.
+On a fresh machine, prepare the benchmark data and build the image once. The last command probes all 24 environments without model calls. Set the team ceiling to suit your CPUs. The scheduler also checks memory for sandboxes and graders.
 
 ```sh
 python3.12 scripts/prepare-benchmarks
 docker build -t swarmorg-sci:latest .
-python3.12 scripts/check-pilot
+python3.12 scripts/check-pilot --parallel 8
 ```
+
+Check the final `capacity` field. `peak_teams` and `equal_duration_waves` simulate the 96 runs assuming equal durations and no API delays. For a shared host, add the same `--memory-gib` ceiling to both the probe and the launch.
 
 ## Connect your agent
 
@@ -44,20 +46,25 @@ def make_agent(member, prompt, tools, *, model, seed, bundle):
     return agent.step
 ```
 
-- `tools` maps names to descriptions and JSON parameter schemas. The adapter owns inference, state, credentials, rate limits and spending.
+- `tools` maps names to descriptions and JSON parameter schemas. Keep state local to each factory call. Member IDs repeat across teams.
 - `async step(results)` receives `[]` initially, then only that member’s previous tool results in call order.
 - Return a list such as `[("project_status", {})]` for one turn, or a nonempty final answer string to finish. SwarmOrg executes the tools.
 
-## Run and resume
+## Run in parallel and resume
 
-Run from the directory containing your trusted adapter. Keep outputs outside Git. The first command starts paid work only with both execution flags. The second checks progress offline.
+Set the example limits to match your host and provider. Run from the directory containing your trusted adapter, outside Git. Paid work requires both execution flags.
 
 ```sh
 cd ..
-python3.12 -m swarmorg.portfolio_pilot --agent my_adapter --out results --execute --allow-paid
+python3.12 -m swarmorg.portfolio_pilot --agent my_adapter --out results \
+  --parallel 8 --max-inflight 128 --rpm 600 --execute --allow-paid
 python3.12 -m swarmorg.portfolio_pilot --check results
 ```
 
-The runner starts one team at a time, with up to 128 concurrent members and 199,200 possible responses across the schedule. Rerun the same command to skip verified completions. A partial attempt stops collection for inspection. Keep its files intact. The audit exits successfully when all 96 cells are complete.
+- `--parallel` caps active teams (default 1). Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
+- `--max-inflight` caps concurrent steps across the process (default 128). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
+- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 199,200 responses.
+
+Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 96 runs are verified.
 
 [Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional experiments](docs/experiments.md)

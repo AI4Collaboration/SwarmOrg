@@ -1,4 +1,5 @@
 """The documented adapter, schedule and execution gates. All dispatch is stubbed."""
+import asyncio
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -27,6 +28,7 @@ class HandoffTests(unittest.TestCase):
         self.dispatch = self.enterContext(patch.object(pilot.environment, "_run",
                                                        side_effect=AssertionError("No agent execution")))
         self.memory = self.enterContext(patch.object(run, "_memory_plan"))
+        self.memory.return_value = dict(budget_mb=32768, per_cohort_mb={n: 10240 for n in (1, 8, 16, 32, 64, 128)})
         self.image = self.enterContext(patch.object(run.SwarmOrgSandbox, "resolve_image", return_value="fixture"))
         self.enterContext(patch.object(settings, "make_client", side_effect=AssertionError("No gateway")))
 
@@ -91,7 +93,8 @@ class HandoffTests(unittest.TestCase):
         from importlib import import_module
         self.adapter.side_effect = import_module
 
-        async def stub(make_agent, cfg, n, folder):
+        async def stub(make_agent, cfg, n, folder, *, sandbox_budget):
+            self.assertEqual(sandbox_budget, self.memory.return_value["budget_mb"])
             cell = cells[len(seen)]
             self.assertEqual(make_agent.keywords, {k: cell[k] for k in ("model", "bundle", "seed")})
             self.assertEqual((folder.name, n), (cell["id"], cell["population"]))
@@ -115,6 +118,78 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(json.loads(self.cli("--check", str(self.out)))["ready"])
         self.adapter.assert_not_called()
         self.assertEqual(self.dispatch.await_count, 96)
+
+    def test_parallel_schedule_caps_teams_and_steps_and_preserves_every_cell(self):
+        schedule = pilot.plan()
+        active = requests = peak = peak_steps = 0
+        local = Counter()
+        seen = []
+        self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
+
+        def make_agent(member, prompt, tools, *, model, seed, bundle):
+            async def step(results):
+                nonlocal requests, peak_steps
+                requests += 1
+                peak_steps = max(requests, peak_steps)
+                local[model] += 1
+                if model == "opus":
+                    self.assertLessEqual(local[model], 2)
+                await asyncio.sleep(0)
+                requests -= 1
+                local[model] -= 1
+                return (model, seed, bundle, member)
+            return step
+
+        async def stub(factory, cfg, n, folder, *, sandbox_budget):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            cell = cfg["size_cell"]
+            seen.append(cell)
+            self.assertEqual(folder.name, cell["id"])
+            self.assertEqual(sandbox_budget, 32768)
+            folder.mkdir()
+            members = [f"Research{i:02d}" for i in range(1, n + 1)]
+            values = await asyncio.gather(*(factory(m, "prompt", {})([]) for m in members))
+            self.assertEqual(values, [(cell["model"], cell["seed"], cell["bundle"], m) for m in members])
+            inputs = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
+            meta = dict(image_id="fixture", public_sha256="public")
+            reg = run._registration(inputs, cfg, run.select_models(cfg)[0], meta, run.cohort_tools(cfg), 1)
+            (folder / "registration.json").write_text(json.dumps(reg))
+            (folder / "summary.json").write_text(json.dumps(dict(complete=True, population=n)))
+            active -= 1
+
+        self.dispatch.side_effect = stub
+        self.adapter.return_value = SimpleNamespace(make_agent=make_agent)
+        args = ["--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
+        self.cli(*args, "--parallel", "8", "--memory-gib", "30", "--max-inflight", "7",
+                 "--model-limit", "opus=2", "--model-limit", "sol=4,10000")
+        self.assertEqual((peak, peak_steps), (3, 7))
+        self.assertEqual(len(seen), 96)
+        self.assertEqual(len({c["model"] for c in seen[:3]}), 3)
+        for name in schedule["models"]:
+            self.assertEqual([c["id"] for c in seen if c["model"] == name],
+                             [c["id"] for c in schedule["cells"] if c["model"] == name])
+        self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
+        self.cli(*args, "--parallel", "2", "--max-inflight", "3")
+        self.assertEqual(self.dispatch.await_count, 96)
+        self.adapter.assert_called_once()
+
+    def test_parallel_options_keep_preview_offline_and_reject_bad_limits(self):
+        flags = ["--agent", "example", "--out", str(self.out)]
+        params = ["--parallel", "8", "--max-inflight", "40", "--rpm", "300", "--model-limit", "opus=5,50"]
+        self.assertEqual(json.loads(self.cli(*flags, *params)), pilot.plan())
+        for bad in [["--parallel", "0"], ["--max-inflight", "-1"], ["--rpm", "0"], ["--memory-gib", "0"],
+                    ["--model-limit", "missing=1"], ["--model-limit", "opus=1,0"], ["--model-limit", "opus=x"],
+                    ["--model-limit", "sol=1", "--model-limit", "sol=2"]]:
+            with self.subTest(bad=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.cli(*flags, *bad, "--execute", "--allow-paid")
+        self.assertFalse(self.out.exists())
+        self.memory.assert_not_called()
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.cli(*flags, "--execute", "--allow-paid", "--memory-gib", "9")
+        self.adapter.assert_not_called()
+        self.dispatch.assert_not_called()
 
     def test_unfit_host_incomplete_evidence_and_invalid_adapter_stop_before_dispatch(self):
         args = ["--agent", "bad", "--out", str(self.out), "--execute", "--allow-paid"]

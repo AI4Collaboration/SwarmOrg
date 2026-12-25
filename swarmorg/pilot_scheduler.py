@@ -1,0 +1,155 @@
+"""Admission for external agents. Limits are local to one pilot process."""
+import argparse
+import asyncio
+from collections import Counter, deque
+from functools import partial
+import re
+
+from swarmorg import run
+from swarmorg.client import RequestWindow
+
+
+def positive(value):
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return int(value)
+
+
+def host_options(parser):
+    parser.add_argument("--parallel", type=positive, default=1, help="Maximum simultaneous teams (default 1)")
+    parser.add_argument("--memory-gib", type=positive, help="Lower the shared sandbox and grading memory ceiling")
+
+
+class StepLimits:
+    """One rolling window per model plus a shared window across all active teams."""
+
+    def __init__(self, models, max_inflight, rpm, overrides):
+        self.shared = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm)
+        self.local = {}
+        for value in overrides:
+            name, _, limits = value.partition("=")
+            match = re.fullmatch(r"([1-9][0-9]*)(?:,([1-9][0-9]*))?", limits)
+            if not match or name not in models or name in self.local:
+                raise ValueError("Use --model-limit MODEL=INFLIGHT[,RPM] once per registered model")
+            self.local[name] = RequestWindow(max_inflight=int(match[1]), rpm_limit=int(match[2] or 0))
+        for name in models:
+            if name not in self.local:
+                self.local[name] = RequestWindow(max_inflight=max_inflight)
+
+    def delay(self, model):
+        return max(self.shared.delay(0), self.local[model].delay(0))
+
+    def bind(self, factory, cell):
+        def make(member, prompt, tools, *, model, seed, bundle):
+            step = factory(member, prompt, tools, model=model, seed=seed, bundle=bundle)
+
+            async def limited(results):
+                local = self.local[model]
+                async with local:
+                    while True:
+                        if delay := self.delay(model):
+                            await asyncio.sleep(delay)
+                            continue
+                        async with self.shared:
+                            # Another waiter may have used the last RPM slot.
+                            # Check and charge both windows without yielding.
+                            if self.delay(model):
+                                continue
+                            local.start(0)
+                            self.shared.start(0)
+                            try:
+                                return await step(results)
+                            finally:
+                                self.shared.finish(0)
+                                local.finish(0)
+
+            return limited
+
+        return partial(make, model=cell["model"], seed=cell["seed"], bundle=cell["bundle"])
+
+
+class TeamQueue:
+    """Rotate between models. Preserve each model's registered order and the serial schedule."""
+
+    def __init__(self, cells, configs, *, parallel, memory_gib):
+        self.parallel = parallel
+        self.queues = {}
+        self.cost = {}
+        for cell in cells:
+            key = cell["model"] if parallel > 1 else None
+            self.queues.setdefault(key, deque()).append(cell)
+        budgets = []
+        for bundle in sorted({c["bundle"] for c in cells}):
+            block = [c for c in cells if c["bundle"] == bundle]
+            memory = run._memory_plan(configs[block[0]["id"]], [c["population"] for c in block], docker=True)
+            budgets.append(memory["budget_mb"])
+            for c in block:
+                self.cost[c["id"]] = memory["per_cohort_mb"][c["population"]]
+        # A lower pool ceiling must never shrink an individual team's allocation.
+        self.sandbox_budget = min(budgets)
+        self.pool = min(self.sandbox_budget, memory_gib * 1024) if memory_gib else self.sandbox_budget
+        largest = max(self.cost, key=self.cost.get)
+        if self.cost[largest] > self.pool:
+            raise ValueError(f"{largest} needs {self.cost[largest]} MiB, above the {self.pool} MiB pool")
+
+    def take(self, active, delay):
+        if len(active) >= self.parallel:
+            return None, None
+        free = self.pool - sum(self.cost[c["id"]] for c in active)
+        counts = Counter(c["model"] for c in active)
+        wake = None
+        for key in sorted(self.queues, key=lambda k: counts[k]):
+            cell = self.queues[key][0]
+            if self.cost[cell["id"]] > free:
+                continue
+            if wait := delay(cell["model"]):
+                wake = min(wake, wait) if wake is not None else wait
+                continue
+            queue = self.queues.pop(key)
+            queue.popleft()
+            if queue:
+                self.queues[key] = queue
+            return cell, None
+        return None, wake
+
+    def forecast(self):
+        """Consume a fresh queue assuming equal team durations and no API delays."""
+        waves = peak = members = reserved = 0
+        while self.queues:
+            batch = []
+            while True:
+                cell, _ = self.take(batch, lambda model: 0)
+                if cell is None:
+                    break
+                batch.append(cell)
+            waves += 1
+            peak = max(peak, len(batch))
+            members = max(members, sum(c["population"] for c in batch))
+            reserved = max(reserved, sum(self.cost[c["id"]] for c in batch))
+        return dict(parallel=self.parallel, pool_mib=self.pool, peak_teams=peak, peak_members=members,
+                    peak_reserved_mib=reserved, equal_duration_waves=waves)
+
+
+async def dispatch(queue, worker, delay):
+    """Refill on completion. A failed attempt stops admission and lets active siblings finish."""
+    active = {}
+    try:
+        while queue.queues or active:
+            while True:
+                cell, wake = queue.take(active.values(), delay)
+                if cell is None:
+                    break
+                active[asyncio.create_task(worker(cell))] = cell
+            if not active:
+                await asyncio.sleep(wake)
+                continue
+            done, _ = await asyncio.wait(active, timeout=wake, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                active.pop(task)
+                task.result()
+    except asyncio.CancelledError:
+        for task in active:
+            task.cancel()
+        raise
+    finally:
+        await asyncio.gather(*active, return_exceptions=True)

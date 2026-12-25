@@ -3,7 +3,6 @@ import argparse
 import asyncio
 from contextlib import contextmanager
 import fcntl
-from functools import partial
 from importlib import import_module
 import inspect
 from itertools import product
@@ -14,6 +13,7 @@ import random
 import re
 
 from swarmorg import environment, evidence, portfolio, run
+from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
 DEFAULT = Path(__file__).with_name("inputs") / "size-pilot.json"
@@ -238,8 +238,8 @@ def check(manifest, out):
     return _audit(_root(out), manifest, set())
 
 
-async def _collect(module, root, manifest, configs):
-    """One team at a time. Never restart a partial attempt or silently extend the matrix."""
+async def _collect(module, root, manifest, configs, limits, *, parallel, memory_gib):
+    """Hold the output lock until every active team has finished writing."""
     with _registered(root, manifest):
         images = set()
         state = _audit(root, manifest, images)
@@ -249,10 +249,7 @@ async def _collect(module, root, manifest, configs):
             return state
         todo = set(state["pending"])
         pending = [cell for cell in manifest["cells"] if cell["id"] in todo]
-        # Size the workers and the largest swarm of each bundle before any inference.
-        for bundle in {c["bundle"] for c in pending}:
-            cells = [c for c in pending if c["bundle"] == bundle]
-            run._memory_plan(configs[cells[0]["id"]], [c["population"] for c in cells], docker=True)
+        queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib)
         image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
@@ -260,16 +257,20 @@ async def _collect(module, root, manifest, configs):
         if not callable(factory) or inspect.iscoroutinefunction(factory):
             raise ValueError("Define a synchronous make_agent returning an async step function")
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
-        for cell in pending:
+
+        async def collect(cell):
             cfg = configs[cell["id"]]
             folder = root / cell["id"]
             if folder.exists() or folder.is_symlink():
                 raise FileExistsError(folder)
-            make_agent = partial(factory, model=cell["model"], seed=cell["seed"], bundle=cell["bundle"])
+            make_agent = limits.bind(factory, cell)
             print(f"Starting {cell['id']}", flush=True)
-            await environment._run(make_agent, cfg, cell["population"], folder)
+            await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
             if _status(root, manifest, cell, images) != "complete":
                 raise RuntimeError(f"Incomplete cell {cell['id']}. Preserved {folder}")
+            print(f"Completed {cell['id']}", flush=True)
+
+        await dispatch(queue, collect, limits.delay)
         return _audit(root, manifest, images)
 
 
@@ -280,7 +281,12 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", help="Three fresh confirmation seeds")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", type=Path, metavar="DIR", help="Validate existing outputs offline")
-    mode.add_argument("--execute", action="store_true", help="Collect missing cells in schedule order")
+    mode.add_argument("--execute", action="store_true", help="Collect pending teams")
+    host_options(parser)
+    parser.add_argument("--max-inflight", type=positive, default=128, help="Concurrent agent steps across teams (default 128)")
+    parser.add_argument("--rpm", type=positive, default=0, help="Step starts per rolling minute across teams")
+    parser.add_argument("--model-limit", action="append", default=[], metavar="MODEL=INFLIGHT[,RPM]",
+                        help="Extra per-model ceiling, repeat for distinct models")
     parser.add_argument("--agent", metavar="MODULE", help="Trusted Python module defining make_agent")
     parser.add_argument("--out", type=Path, help="Results directory outside this checkout")
     parser.add_argument("--allow-paid", action="store_true", help="Acknowledge potential inference charges")
@@ -291,8 +297,10 @@ def main():
         parser.error("Use --check DIR alone with the selected design")
     try:
         manifest, configs = _build(args.design, args.selected, args.seeds)
+        limits = StepLimits(manifest["models"], args.max_inflight, args.rpm, args.model_limit)
         if args.execute:
-            report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs))
+            report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs, limits,
+                                          parallel=args.parallel, memory_gib=args.memory_gib))
         elif args.check:
             report = check(manifest, args.check)
         else:

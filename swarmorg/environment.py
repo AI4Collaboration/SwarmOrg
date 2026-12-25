@@ -80,14 +80,15 @@ async def run(make_agent, *, tasks, config, out, population=8):
     return await _run(make_agent, cfg, population, out)
 
 
-async def _run(make_agent, cfg, population, out):
+async def _run(make_agent, cfg, population, out, *, sandbox_budget=None):
     path = Path(out).expanduser().resolve()
     if path.is_relative_to(runner.REPO):
         raise ValueError("Use a fresh output directory outside the repository")
     if path.exists():
         raise FileExistsError(path)
-    memory = runner._memory_plan(cfg, [population], docker=True)
+    if sandbox_budget is None:
+        sandbox_budget = runner._memory_plan(cfg, [population], docker=True)["budget_mb"]
     model, = settings.select_models(cfg)
     return await runner.run_cohort(task_id=portfolio.KEY, population=population, cfg=cfg, model_cfg=model,
                                    client=_Adapter(make_agent), api_key="", out_dir=path,
-                                   sandbox_budget=memory["budget_mb"])
+                                   sandbox_budget=sandbox_budget)
