@@ -34,6 +34,10 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(spec["path"], brief)
                 self.assertNotIn("snapshotted", brief)
                 self.assertNotIn("{prefix_objective}", brief)
+                if directory := OBJECTIVES[task].benchmark_dir:
+                    self.assertIn(f"dev materials are under {directory}.", brief)
+                    self.assertIn("shared evaluator is /opt/swarmorg/benchmarks/eval_worker.py", brief)
+                    self.assertNotIn("local dev evaluator live in", brief)
                 for mode in ("independent", "artifacts"):
                     self.assertEqual(brief, self.build(obj, mode)["startup"]["Research02"][key])
                 if spec["metric"] == "total_score":
@@ -136,6 +140,21 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(base["service_tier"], "default")
         self.assertFalse(base["freeze_on_acceptance"])
         self.assertEqual(base["history_event"], "off")
+        self.assertFalse(base["async_shell"])
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "async.json"
+            path.write_text('{"portfolio":{"async_shell":true}}')
+            enabled = deepcopy(cfg)
+            enabled["portfolio"]["async_shell"] = settings.load_config(path)["portfolio"]["async_shell"]
+            self.assertEqual(enabled, settings.load_config("examples/portfolio-t50-async-shell.json"))
+            other = plan(enabled)
+            self.assertTrue(other["async_shell"])
+            for a, b in zip(base["blocks"], other["blocks"], strict=True):
+                self.assertEqual(a["projects"], b["projects"])
+                self.assertNotEqual(a["ids"], b["ids"])
+        for bad in (None, 0, 1, "true", []):
+            with self.assertRaisesRegex(ValueError, "async_shell"):
+                portfolio.manifest(self.tasks, dict(cfg["portfolio"], async_shell=bad))
         with TemporaryDirectory() as temp:
             path = Path(temp) / "test.json"
             ids = [base["blocks"][0]["ids"]["interactive"]]

@@ -26,7 +26,14 @@ class CommandOpens:
             for batch in self.pending.values():
                 batch[:] = [e for e in batch if e["inode"] != row["inode"]]
         elif row["event"] == "tool_end":
-            if batch := self.pending.pop(key, None):
+            # A yielded command's opens belong to the later reply carrying
+            # its result, even if unrelated tools ran between those replies.
+            batch = []
+            if launch := row.get("shell_return"):
+                batch.extend(self.pending.pop((row["actor"], launch), ()))
+            if not row.get("shell_yield"):
+                batch.extend(self.pending.pop(key, ()))
+            if batch:
                 self.completed[row["seq"]] = batch
 
 
@@ -84,6 +91,7 @@ def _valid_snapshot(row: dict) -> bool:
 def audit_timeline(stream: BinaryIO, *, keep_opens=False) -> dict:
     """Read the journal once. Preserve observed order, not tool completion order."""
     messages, running, exits, first = {}, {}, {}, {}
+    shells, ready = {}, {}
     tracker = CommandOpens() if keep_opens else None
     turns, bash, snapshots = Counter(), Counter(), Counter()
     seq, last, opens = 0, -1, 0
@@ -104,7 +112,14 @@ def audit_timeline(stream: BinaryIO, *, keep_opens=False) -> dict:
             continue
         if event == "response":
             turns[actor] += 1
-        if turn != turns[actor]:
+        if event == "shell_end":
+            if actor not in shells or shells.pop(actor) != (turn, row["start_seq"]):
+                raise ValueError("Unmatched background shell")
+            bash[actor, turn] -= 1
+            ready[actor] = turn
+            continue
+        prior_open = event == "project_open" and actor in shells and shells[actor][0] == turn
+        if turn != turns[actor] and not prior_open:
             raise ValueError("Inconsistent timeline turn")
         if event == "tool_start":
             running[seq] = (actor, turn, row["call_id"], row["tool"])
@@ -114,7 +129,14 @@ def audit_timeline(stream: BinaryIO, *, keep_opens=False) -> dict:
             start = running.pop(row["start_seq"], None)
             if not start or start[:3] != (actor, turn, row["call_id"]):
                 raise ValueError("Unmatched tool on timeline")
-            if start[3] == "bash":
+            if ("shell_return" in row) != (actor in ready) or (
+                    actor in ready and ready.pop(actor) != row["shell_return"]):
+                raise ValueError("Unmatched shell result")
+            if row.get("shell_yield"):
+                if start[3] != "bash" or actor in shells or actor in ready:
+                    raise ValueError("Invalid background shell start")
+                shells[actor] = (turn, row["start_seq"])
+            elif start[3] == "bash":
                 bash[actor, turn] -= 1
         elif event == "project_open":
             if not bash[actor, turn]:
@@ -130,7 +152,7 @@ def audit_timeline(stream: BinaryIO, *, keep_opens=False) -> dict:
             raise ValueError("Unknown timeline event")
         if event in ("response", "tool_end"):
             messages[seq] = (actor, turn, now, row.get("call_id"))
-    if running:
+    if running or shells:
         raise ValueError("Unfinished tools on completed timeline")
     return {"messages": messages, "exits": exits, "events": seq, "opens": opens, "first": first,
             "close_write_snapshots": dict(snapshots), "command_opens": tracker.completed if tracker else {}}

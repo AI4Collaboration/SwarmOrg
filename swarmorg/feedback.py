@@ -31,8 +31,11 @@ class FeedbackAudit:
         self.replies[actor].append((ms, turn))
         event = board.get("recent_history")
         if match := board.get("shared_version"):
-            if (self.handoff or result.get("exit_code") != 0 or result.get("timed_out")
-                    or result.get("output_flood") or "recent_jobs" not in result):
+            prior = result.get("shell_result", {})
+            self.handoff_launches = {t for t, out in ((turn, result), (prior.get("turn"), prior))
+                                     if type(t) is int and 1 <= t <= turn and out.get("exit_code") == 0
+                                     and not out.get("timed_out") and not out.get("output_flood")}
+            if self.handoff or not self.handoff_launches or "recent_jobs" not in result:
                 raise ValueError("Invalid shared version reply")
             self.handoff = dict(actor=actor, turn=turn, reply_ms=ms, seq=seq, **match,
                                 on_board=board["projects"].get(match["task"], {}).get("job_id") == match["job_id"],
@@ -83,7 +86,7 @@ class FeedbackAudit:
                 or match["listed"] != (mode == "off") or bool(history) != (mode != "off")):
             raise ValueError("Inconsistent shared version attribution")
         opening = next((e for e in self.command_opens.get(match["seq"], [])
-                        if e["actor"] == actor and e["turn"] == turn and e["path"] == match["path"]
+                        if e["actor"] == actor and e["turn"] in self.handoff_launches and e["path"] == match["path"]
                         and not e["path"].startswith("shared.git/") and e["bytes"]
                         and e["sha256"] == job["candidate_sha256"]
                         and job["elapsed_ms"] < e["elapsed_ns"] // 1_000_000 <= match["reply_ms"]), None)

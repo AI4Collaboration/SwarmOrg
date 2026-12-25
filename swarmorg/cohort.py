@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from swarmorg import prompt_cache
+from swarmorg.async_shell import AsyncShell
 from swarmorg.client import (
     ActorRequest, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RetryExhausted,
 )
@@ -68,6 +69,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     if joint:
         sandbox.start_releases(t0)
     service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
+    shell = AsyncShell(service, timeline) if service and service.cfg.get("async_shell") else None
     if service and service.history.shared:
         timeline.track_command_opens()
     max_turns = registration["max_turns_per_agent"]
@@ -121,7 +123,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                         pay["output_truncated"] = True
             if res.get("output_truncated"):
                 pay["output_truncated"] = True
-            if ccfg["mode"] == "native" and ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
+            if not shell and ccfg["mode"] == "native" and ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
             return pay
         if service and name in ("submit_evaluation", "wait", "project_status"):
@@ -145,7 +147,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             return bus.list_channels(actor)
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
-    async def _one(actor, tc, turn_label: str):
+    async def _one(actor, tc, turn_label: str, *, last=False):
         nonlocal last_activity
         usage[actor]["tools"] += 1
         fn = tc["function"]
@@ -155,9 +157,20 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             args = json.loads(fn.get("arguments") or "{}")
         except (ValueError, TypeError):
             args = None
-        result = (await _dispatch(actor, fn["name"], args) if isinstance(args, dict)
-                  else {"ok": False, "error": "Expected a JSON object"})
-        end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"])
+
+        async def invoke():
+            if not isinstance(args, dict):
+                return {"ok": False, "error": "Expected a JSON object"}
+            return await _dispatch(actor, fn["name"], args)
+
+        stamps = {}
+        if shell:
+            result, stamps = await shell.dispatch(
+                actor, turn, start["seq"], fn["name"], invoke,
+                may_yield=last and turn < max_turns - 1 and isinstance(args, dict))
+        else:
+            result = await invoke()
+        end = timeline.record("tool_end", actor, turn, call_id=tc["id"], start_seq=start["seq"], **stamps)
         last_activity = time.monotonic()
         opens = timeline.command_opens.pop(end["seq"], ())
         updates = service.tool_updates(actor, result, opens=opens, reply_ns=end["elapsed_ns"]) if service else {}
@@ -230,7 +243,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 if len(calls) == 1 or service:
                     # The same response may write, submit, then overwrite a file.
                     # Different members and the evaluation service still run concurrently.
-                    paired = [await _one(actor, call, turn_label) for call in calls]
+                    paired = [await _one(actor, call, turn_label, last=i == len(calls) - 1)
+                              for i, call in enumerate(calls)]
                 else:
                     async with asyncio.TaskGroup() as group:
                         pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
@@ -272,11 +286,17 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             bus.mark_exited(actor)
             if service:
                 service.member_exited(actor)
+            # Message eligibility ends here, even if an earlier command is
+            # still draining when another member posts a message.
             detail = {"reason": finished.get(actor, "error"), "last_finish_reason": finish,
                       "identical_tool_streak": streak, "unread_at_exit": bus.unread_counts(actor),
                       "messages_at_exit": bus.total_messages}
-            exits[actor] = {**timeline.record("exit", actor, counts["responses"], **detail), **detail}
-            saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", transcript))
+            try:
+                if shell and not asyncio.current_task().cancelling():
+                    await shell.drain(actor)
+            finally:
+                exits[actor] = {**timeline.record("exit", actor, counts["responses"], **detail), **detail}
+                saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", transcript))
             if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 

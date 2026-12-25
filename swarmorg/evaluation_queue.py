@@ -44,6 +44,8 @@ def queue_tools(objective, *, messaging=True):
     replace = {"type": "string", "description": "Leave empty by default. To replace the current version on "
                "an exact tie, give its job ID when first submitting a new version."}
     events = "a message or result arrives" if messaging else "a result arrives"
+    if objective["settings"].get("async_shell"):
+        events += ", your shell command finishes"
     return [
         {"name": "submit_evaluation",
          "description": ("Submit a snapshot for asynchronous public evaluation outside the shell budget. "
@@ -193,6 +195,7 @@ class EvaluationQueue:
         self.max_turns = registration["max_turns_per_agent"] if self.history.shared else None
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
+        self.shell_running, self.shell_ready = set(), set()
         self.active = set(bus.actors)
         self.idle_wakeups = set()
         self.started = progress.start
@@ -203,13 +206,21 @@ class EvaluationQueue:
 
     @property
     def busy(self):
-        return bool(self.waiting or self.pending.total())
+        return bool(self.waiting or self.shell_running or self.pending.total())
+
+    def shell_finished(self, actor):
+        self.shell_running.remove(actor)
+        self.shell_ready.add(actor)
+        self.last_activity = time.monotonic()
+        if actor in self.waiting:
+            self.wake[actor].set()
+        self._release_idle_waiters()
 
     def _release_idle_waiters(self):
         # Once everyone is blocked no peer can generate a message or submit
         # work. Release the whole set in one event-loop step, without choosing
         # a particular participant to act first. Real wakeups take precedence.
-        if not self.active or self.active != self.waiting or self.pending.total():
+        if not self.active or self.active != self.waiting or self.pending.total() or self.shell_running:
             return
         elapsed = time.monotonic() - self.started
         if (any(p["release_seconds"] > elapsed for p in self.board.projects.values())
@@ -283,10 +294,14 @@ class EvaluationQueue:
         pending = self._delivered[actor]
         turn = self.turns.get(actor, 0)
         match = None
-        if (self.history.shared and self.history.owner is None and opens and 0 < turn < self.max_turns
-                and result.get("exit_code") == 0 and not result.get("timed_out") and not result.get("output_flood")):
-            match = shared_match(actor, (e for e in opens if e["turn"] == turn),
-                                 self.jobs, self.owners, self.delivered_ms)
+        if self.history.shared and self.history.owner is None and opens and 0 < turn < self.max_turns:
+            prior = result.get("shell_result", {})
+            for launch, output in ((prior.get("turn"), prior), (turn, result)):
+                if output.get("exit_code") == 0 and not output.get("timed_out") and not output.get("output_flood"):
+                    match = shared_match(actor, (e for e in opens if e["turn"] == launch),
+                                         self.jobs, self.owners, self.delivered_ms)
+                    if match:
+                        break
         # A duplicate follows the public result but is not an original submission.
         own = [jid for jid in pending if self.owners[jid] == actor]
         self.history.update(actor, turn, self.jobs, own, result, updates,
@@ -498,6 +513,8 @@ class EvaluationQueue:
                         return "result"
                     if not jid and self.bus.unread_badge(actor):
                         return "message"
+                    if not jid and actor in self.shell_ready:
+                        return "shell"
                     if jid:
                         signal.clear()
                     else:
@@ -507,6 +524,8 @@ class EvaluationQueue:
                         signal.clear()
                         if self.bus.unread_badge(actor):
                             return "message"
+                        if actor in self.shell_ready:
+                            return "shell"
                         return "no_pending_events" if actor in self.idle_wakeups else "result"
         except TimeoutError:
             return "project_opened" if opening else "timeout"

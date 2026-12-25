@@ -15,7 +15,14 @@ SCHEMA = "swarmorg-portfolio-v2"
 LEGACY_SCHEMA = "swarmorg-portfolio-v1"
 REPOSITORY = f"{PROJECT}/shared.git"
 SHELL_INFO = ("Python 3, g++ (C++20) and standard shell tools are available offline. "
-              "No package installation or live user. Each command starts a fresh shell and ends its background jobs.")
+              "No package installation or live user. Each command starts a fresh shell. "
+              "Its child processes are cleaned up when the command exits.")
+SHELL_YIELD_SECONDS = 3
+ASYNC_SHELL_INFO = (
+    f"When bash is the last call in a response, a command taking over {SHELL_YIELD_SECONDS}s can "
+    "return shell_running and keep running. Your next bash or submission waits for it. Other tools remain available. "
+    "The first tool reply after completion includes your shell_result. A general wait also wakes on "
+    "completion. The original time limits still apply.")
 WORKER_MB = 4096
 NORMALIZATION = "swarmorg-split-reference-v1"
 
@@ -25,7 +32,7 @@ def manifest(tasks, config):
     if (not isinstance(tasks, list) or len(tasks) < 2 or any(not isinstance(t, str) or t not in OBJECTIVES for t in tasks)
             or len(set(tasks)) != len(tasks)):
         raise ValueError("A portfolio requires at least two distinct catalog tasks")
-    optional = {"history_event", "history_trigger", "separate_local_checks", "dev_case_workers"}
+    optional = {"history_event", "history_trigger", "separate_local_checks", "dev_case_workers", "async_shell"}
     if not isinstance(config, dict) or set(config) - optional != {
         "workers", "delivery_delay_seconds", "max_pending_per_member", "release_seconds", "targets",
         "freeze_on_acceptance"
@@ -33,6 +40,8 @@ def manifest(tasks, config):
         raise ValueError("Invalid portfolio configuration")
     if type(config.get("separate_local_checks", False)) is not bool:
         raise ValueError("separate_local_checks must be a boolean")
+    if type(config.get("async_shell", False)) is not bool:
+        raise ValueError("portfolio.async_shell must be a boolean")
     case_workers = config.get("dev_case_workers", 1)
     if type(case_workers) is not int or case_workers not in (1, 2):
         raise ValueError("Expected 1 or 2 for portfolio.dev_case_workers")
@@ -174,6 +183,8 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     shell_budget = (f"Bash commands in one response share {response_bash_seconds:g} seconds of wall time. "
                     "Further bash commands in that response are skipped once it runs out.\n"
                     if response_bash_seconds is not None else "")
+    if cfg.get("async_shell"):
+        shell_budget += ASYNC_SHELL_INFO + "\n"
     files["/workspace/environment.txt"] = (
         f"Private working directory /workspace. {resources}{contacts}"
         f"{SHELL_INFO}\n"

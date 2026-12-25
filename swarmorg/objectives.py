@@ -35,10 +35,14 @@ class Objective:
         if self.size is not None:
             text = text.replace("{size}", str(self.size))
         if self.field == "code":
-            dev_note = (
-                f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
-                if self.benchmark_dir else ""
-            )
+            dev_note = ""
+            if self.benchmark_dir:
+                if submit_path:
+                    dev_note = (f"Read-only public dev materials are under {self.benchmark_dir}. "
+                                "The shared evaluator is /opt/swarmorg/benchmarks/eval_worker.py.\n")
+                else:
+                    # The single-project reference text is pinned to the baseline hashes.
+                    dev_note = f"Read-only public dev materials and a local dev evaluator live in {self.benchmark_dir}.\n"
             if submit_path and self.split_timeout_seconds:
                 dev_note += (
                     f"Each evaluation has a {self.split_timeout_seconds}-second wall time limit for the whole split, "

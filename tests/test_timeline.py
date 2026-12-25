@@ -17,6 +17,30 @@ from swarmorg.turns import TurnAudit
 
 
 class TimelineValidationTests(unittest.TestCase):
+    def test_async_shell_must_finish_and_return_to_the_right_member(self):
+        buf = io.BytesIO()
+        clock = Timeline(buf)
+        clock.record("response", "A", 1)
+        clock.record("tool_start", "A", 1, tool="bash", call_id="c")
+        clock.record("tool_end", "A", 1, start_seq=2, call_id="c", shell_yield=True)
+        clock.record("response", "A", 2)
+        clock.project_open(dict(actor="A", turn=1, path="notes", inode=1))
+        with self.assertRaisesRegex(ValueError, "Unfinished tools"):
+            audit_timeline(io.BytesIO(buf.getvalue()))
+        clock.record("shell_end", "A", 1, start_seq=2, exit_code=0, timed_out=False)
+        clock.record("tool_start", "A", 2, tool="project_status", call_id="p")
+        clock.record("tool_end", "A", 2, start_seq=7, call_id="p", shell_return=1)
+        self.assertEqual(audit_timeline(io.BytesIO(buf.getvalue()))["opens"], 1)
+        for seq, key, value in ((6, "actor", "B"), (6, "start_seq", 5), (8, "shell_return", 2),
+                                (8, "shell_return", None)):
+            rows = list(map(json.loads, buf.getvalue().splitlines()))
+            if value is None:
+                del rows[seq-1][key]
+            else:
+                rows[seq-1][key] = value
+            with self.assertRaisesRegex(ValueError, "Unmatched"):
+                audit_timeline(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in rows)))
+
     def test_handoff_discards_pre_overwrite_bytes_and_keeps_parallel_commands_separate(self):
         stream = io.BytesIO()
         clock = Timeline(stream)

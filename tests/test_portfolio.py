@@ -45,6 +45,61 @@ def inputs(cfg):
 
 
 class PortfolioDockerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_async_shared_read_is_attributed_to_completion_not_launch(self):
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .1))
+        cfg = config()
+        cfg["portfolio"].update(async_shell=True, history_trigger="shared_open", history_event="unexplained")
+        model = run.select_models(cfg)[0]
+        path = inputs(cfg)["objective"]["projects"][CAP]["path"]
+        published, waiting = asyncio.Event(), asyncio.Event()
+        replies = {}
+
+        async def reply(req):
+            msgs = req["messages"]
+            actor = msgs[0]["content"].split("You are ")[1].split(",")[0]
+            turn = 1 + sum(m["role"] == "assistant" for m in msgs)
+            replies[actor] = [json.loads(m["content"]) for m in msgs if m["role"] == "tool"]
+            actions = []
+            if actor == A:
+                if turn == 1:
+                    actions = [("bash", {"command": f"echo '{CAP1}' > {path} && cp {path} {PROJECT}/draft"}),
+                               ("submit_evaluation", {"task": CAP}), ("wait", {"seconds": 5, "job_id": "j1"})]
+                elif turn == 2:
+                    published.set()
+                    await asyncio.wait_for(waiting.wait(), 5)
+                    actions = [("bash", {"command": f"touch {PROJECT}/go"})]
+            elif turn == 1:
+                await asyncio.wait_for(published.wait(), 5)
+                cmd = f"until test -f {PROJECT}/go; do sleep .02; done; cat {PROJECT}/draft"
+                actions = [("bash", {"command": cmd})]
+            elif turn == 2:
+                actions = [("project_status", {})]
+            elif turn == 3:
+                waiting.set()
+                actions = [("wait", {"seconds": 5})]
+            calls = [{"id": f"{turn}-{i}", "function": {"name": name, "arguments": json.dumps(args)}}
+                     for i, (name, args) in enumerate(actions)]
+            msg = {"role": "assistant", "content": "Done", "tool_calls": calls}
+            return {"model": model["model_id"], "usage": {"total_tokens": 2},
+                    "choices": [{"message": msg, "finish_reason": "tool_calls" if calls else "stop"}]}
+
+        out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "async"
+        result = await run.run_cohort(task_id="portfolio", cfg=cfg, population=2, model_cfg=model,
+                                      api_key="unused", out_dir=out, client=Mock(chat_completion=reply))
+        self.assertTrue(result["complete"], result["errors"])
+        start, status, done = replies[B]
+        for row in (start, status):
+            self.assertEqual(row["shell_running"]["turn"], 1)
+            self.assertNotIn("shared_version", row["portfolio"])
+        self.assertEqual(done["shell_result"]["stdout"].strip(), CAP1)
+        self.assertEqual(done["wake_reason"], "shell")
+        self.assertEqual(done["portfolio"]["shared_version"]["job_id"], "j1")
+        report = analyze_cohort(out, audit_turns=True, include_scores=True)
+        handoff = report["progress"]["feedback"]["shared_version"]
+        self.assertEqual((handoff["actor"], handoff["turn"]), (B, 3))
+        rows = list(map(json.loads, (out / "timeline.jsonl").read_text().splitlines()))
+        self.assertEqual(rows[handoff["open_seq"] - 1]["turn"], 1)
+
     async def test_shared_open_uses_actual_command_and_replays_the_discrepancy(self):
         cfg = config()
         cfg["portfolio"].update(history_trigger="shared_open", history_event="unexplained")
@@ -1188,6 +1243,228 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
 
         return await run.run_cohort(task_id="portfolio", cfg=self.cfg, population=2, model_cfg=self.model,
                                     api_key="unused", out_dir=self.root / "fixture", client=Mock(chat_completion=respond))
+
+    async def test_async_shell_allows_peer_updates_and_private_completion(self):
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .005))
+        self.cfg["portfolio"]["async_shell"] = True
+        started, ready, release = (asyncio.Event() for _ in range(3))
+        self.sb.snapshot.return_value = {"ok": True, "candidate": EDGE}
+
+        async def command(actor, cmd, **kw):
+            started.set()
+            await release.wait()
+            return {"ok": True, "exit_code": 0, "stdout": "private", "elapsed_ms": 45}
+
+        self.sb.exec_command.side_effect = command
+
+        async def steps(actor, turn):
+            if actor == B:
+                await started.wait()
+                if turn == 1:
+                    return [("submit_evaluation", {"task": GIRTH}), ("wait", {"seconds": 2, "job_id": "j1"}),
+                            ("send_message", {"to": A, "body": "new version"})]
+                ready.set()
+                return []
+            if turn == 1:
+                return [("bash", {"command": "work"})]
+            if turn == 2:
+                await ready.wait()
+                return [("read_messages", {})]
+            if turn == 3:
+                asyncio.get_running_loop().call_later(0.02, release.set)
+                return [("wait", {"seconds": 2})]
+            return [("project_status", {})] if turn == 4 else []
+
+        result = await asyncio.wait_for(self.fixture(steps), 4)
+        self.assertTrue(result["complete"], result.get("errors"))
+        start, live, done, after = self.replies[A]
+        self.assertEqual(start["shell_running"], {"turn": 1})
+        self.assertEqual(live["shell_running"], start["shell_running"])
+        self.assertEqual(live["messages"][0]["body"], "new version")
+        self.assertEqual(live["portfolio"]["since_last_reply"][GIRTH]["delivered"], 1)
+        self.assertNotIn("shell_running", done)
+        self.assertEqual(done["wake_reason"], "shell")
+        self.assertEqual(done["shell_result"], dict(turn=1, exit_code=0, stdout="private"))
+        self.assertNotIn("shell_result", after)
+        self.assertNotIn("private", str(self.replies[B]))
+        self.assertEqual(result["usage"][A]["bash_calls"], 1)
+        self.assertEqual(result["usage"][A]["bash_ms_sum"], 45)
+        analyze_cohort(self.root / "fixture", audit_turns=True, include_scores=True)
+
+    async def test_async_shell_serializes_work_and_submit_on_the_original_budget(self):
+        self.cfg["portfolio"]["async_shell"] = True
+        self.cfg.update(response_bash_seconds=45, command_timeout_seconds=30)
+        clock = self.enterContext(patch("swarmorg.run.time", wraps=time))
+        clock.monotonic.return_value = 0
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", 0))
+        order, limits = [], []
+        gate = asyncio.Event()
+
+        async def command(actor, cmd, **kw):
+            order.append(cmd)
+            limits.append((kw["turn"], kw["timeout"]))
+            if cmd == "first":
+                clock.monotonic.return_value += 23
+            else:
+                await gate.wait()
+                order.append("finished")
+                return {"exit_code": 124, "timed_out": True}
+            return {"exit_code": 0}
+
+        async def snapshot(*args):
+            order.append("snapshot")
+            return {"ok": True, "candidate": CAP1}
+
+        self.sb.exec_command.side_effect = command
+        self.sb.snapshot.side_effect = snapshot
+
+        async def steps(actor, turn):
+            if actor == B:
+                return []
+            if turn == 1:
+                return [("bash", {"command": "first"}), ("bash", {"command": "second"})]
+            if turn == 2:
+                asyncio.get_running_loop().call_later(.01, gate.set)
+                return [("submit_evaluation", {"task": CAP})]
+            if turn == 3:
+                return [("bash", {"command": "third"})]
+            return []
+
+        result = await asyncio.wait_for(self.fixture(steps), 3)
+        self.assertTrue(result["complete"], result.get("errors"))
+        self.assertEqual(order, ["first", "second", "finished", "snapshot", "third", "finished"])
+        self.assertEqual(limits, [(1, 30), (1, 22), (3, 30)])
+        start, submit, third = self.replies[A]
+        self.assertIn("shell_running", start)
+        self.assertTrue(submit["shell_result"]["timed_out"])
+        self.assertIn("exhausted", submit["shell_result"]["stderr"])
+        self.assertTrue(third["timed_out"])
+        self.assertNotIn("shell_result", third)
+        self.assertEqual(result["usage"][A]["bash_timeouts"], 2)
+        analyze_cohort(self.root / "fixture", audit_turns=True, include_scores=True)
+
+    async def test_async_shell_queues_next_command_without_an_extra_execution_slot(self):
+        self.cfg["portfolio"]["async_shell"] = True
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .005))
+        gates = [asyncio.Event(), asyncio.Event()]
+        order = []
+
+        async def command(actor, cmd, **kwargs):
+            order.append(f"start {cmd}")
+            await gates[int(cmd)].wait()
+            order.append(f"end {cmd}")
+            return {"exit_code": 0, "stdout": cmd}
+
+        self.sb.exec_command.side_effect = command
+
+        async def steps(actor, turn):
+            if actor == B:
+                return []
+            if turn == 1:
+                return [("bash", {"command": "0"})]
+            if turn == 2:
+                asyncio.get_running_loop().call_later(.02, gates[0].set)
+                return [("bash", {"command": "1"})]
+            if turn == 3:
+                gates[1].set()
+                return [("wait", {"seconds": 1})]
+            return []
+
+        result = await asyncio.wait_for(self.fixture(steps), 3)
+        self.assertTrue(result["complete"], result["errors"])
+        self.assertEqual(order, ["start 0", "end 0", "start 1", "end 1"])
+        first, second, done = self.replies[A]
+        self.assertEqual(first["shell_running"]["turn"], 1)
+        self.assertEqual(second["shell_result"]["stdout"], "0")
+        self.assertEqual(second["shell_running"]["turn"], 2)
+        self.assertEqual(done["shell_result"]["stdout"], "1")
+        self.assertEqual(result["usage"][A]["bash_calls"], 2)
+        analyze_cohort(self.root / "fixture", audit_turns=True, include_scores=True)
+
+    async def test_exit_closes_inbox_before_an_async_command_drains(self):
+        self.cfg["portfolio"]["async_shell"] = True
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .005))
+        done, release = asyncio.Event(), asyncio.Event()
+
+        async def command(*args, **kwargs):
+            await release.wait()
+            return {"exit_code": 0}
+
+        self.sb.exec_command.side_effect = command
+
+        async def steps(actor, turn):
+            if actor == A:
+                if turn == 1:
+                    return [("bash", {"command": "work"})]
+                done.set()
+                return []
+            if turn == 1:
+                await done.wait()
+                return [("send_message", {"to": f"{A},all", "body": "late"})]
+            release.set()
+            return []
+
+        result = await asyncio.wait_for(self.fixture(steps), 3)
+        self.assertTrue(result["complete"], result["errors"])
+        self.assertEqual(self.replies[B][0]["direct_exited"], [A])
+        self.assertEqual(result["exit_details"][A]["messages_at_exit"], 0)
+        self.assertEqual(result["messages"], 1)
+        self.assertEqual(self.n[A], 2)
+        analyze_cohort(self.root / "fixture", audit_turns=True, include_scores=True)
+
+    async def test_async_shell_uses_hard_deadline_even_if_participant_already_finished(self):
+        self.cfg["portfolio"]["async_shell"] = True
+        self.cfg.update(cohort_seconds=.2, cohort_idle_seconds=.05)
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .005))
+        stopped = asyncio.Event()
+
+        async def command(*args, **kwargs):
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        self.sb.exec_command.side_effect = command
+
+        async def steps(actor, turn):
+            if actor == A and turn == 1:
+                return [("bash", {"command": "long"})]
+            return []
+
+        result = await asyncio.wait_for(self.fixture(steps), 3)
+        self.assertEqual(result["reason"], "time_limit")
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(self.n[A], 2)
+        self.assertTrue((self.root / "fixture" / "transcripts" / f"{A}.json.gz").is_file())
+        self.assertIn(A, result["exit_details"])
+
+    async def test_async_shell_keeps_dependent_calls_and_end_of_budget_synchronous(self):
+        self.cfg["portfolio"]["async_shell"] = True
+        self.cfg["max_turns_per_agent"] = 3
+        self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .001))
+
+        async def command(*args, **kwargs):
+            await asyncio.sleep(.01)
+            return {"exit_code": 0, "stdout": "ready"}
+
+        self.sb.exec_command.side_effect = command
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, turn):
+            if actor == B:
+                return []
+            calls = [("bash", {"command": "produce"})]
+            if turn == 1:
+                calls.append(("submit_evaluation", {"task": CAP}))
+            return calls
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"], result["errors"])
+        tr = json.loads(gzip.decompress((self.root / "fixture" / "transcripts" / f"{A}.json.gz").read_bytes()))
+        receipts = [json.loads(m["content"]) for m in tr if m["role"] == "tool"]
+        self.assertEqual([r.get("stdout") for r in receipts], ["ready", None, "ready", "ready"])
+        self.assertFalse(any("shell_running" in r or "shell_result" in r for r in receipts))
+        self.assertEqual(result["usage"][A]["bash_calls"], 3)
 
     async def test_last_turn_signal_allows_ordered_write_and_submit(self):
         self.cfg["max_turns_per_agent"] = 3

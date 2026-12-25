@@ -112,6 +112,9 @@ def _matrix_digest(cfg):
         # canonicalizes the project mapping independently of its presentation.
         study_settings["project_order"] = list(objective["projects"])
         study_settings["portfolio"] = objective
+        if objective["settings"].get("async_shell"):
+            inputs.append(file_sha256(Path(__file__).with_name("async_shell.py")))
+            study_settings["bash_tool"] = cohort_tools(cfg)[0]
         if cfg.get("interaction_arm"):
             study_settings["service_tier"] = "default"
         study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
@@ -254,6 +257,8 @@ def cohort_tools(cfg):
             f" Your bash calls in one response run in order and share {cfg['response_bash_seconds']:g} seconds"
             " of wall time. When that budget runs out, remaining bash calls in that response are skipped."
             " Other tools use none of this budget.")
+    if joint and joint["settings"].get("async_shell"):
+        bash["description"] += " " + portfolio.ASYNC_SHELL_INFO
     messaging = comms_tools() if cfg["comms"]["mode"] == "native" else []
     extra = queue_tools(joint, messaging=bool(messaging)) if joint else []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]

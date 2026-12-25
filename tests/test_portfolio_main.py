@@ -24,6 +24,36 @@ def bundles():
 
 
 class Design(unittest.TestCase):
+    def test_async_shell_is_optional_and_preserves_the_matched_budget(self):
+        base = config()
+        plans = []
+        for enable in (False, True):
+            cfg = deepcopy(base)
+            if enable:
+                cfg["portfolio"]["async_shell"] = True
+            plan, jobs = study.plan_main(cfg, ["sol"], bundles=bundles(), seed=3, repeats=1)
+            plans.append(plan)
+            for c, row in jobs.values():
+                env = study.materials(c, row["population"])
+                self.assertEqual(env["objective"]["settings"].get("async_shell", False), enable)
+                self.assertEqual(c["sandbox"], base["sandbox"])
+                self.assertEqual((c["command_timeout_seconds"], c["response_bash_seconds"]), (30, 45))
+                self.assertEqual(c["portfolio"]["workers"], 2)
+                bash = run.cohort_tools(c)[0]["function"]
+                self.assertEqual("shell_running" in bash["description"], enable)
+                for actor in env["actors"]:
+                    self.assertEqual("shell_result" in env["startup"][actor]["/workspace/environment.txt"], enable)
+        off, on = plans
+        for key in ("max_member_responses", "turns", "bundles", "populations", "response_bash_seconds"):
+            self.assertEqual(on[key], off[key])
+        for x, y in zip(off["blocks"], on["blocks"], strict=True):
+            self.assertEqual(x["projects"], y["projects"])
+            for arm in x["ids"]:
+                self.assertNotEqual(x["ids"][arm], y["ids"][arm])
+                self.assertEqual(x["inputs"][arm]["prompt_sha256"], y["inputs"][arm]["prompt_sha256"])
+                self.assertNotEqual(x["inputs"][arm]["tools_sha256"], y["inputs"][arm]["tools_sha256"])
+        self.assertNotIn("shell_running", run.cohort_tools(dict(base, portfolio_tasks=bundles()[0]))[0]["function"]["description"])
+
     def test_balanced_quartets(self):
         cfg = config()
         original = deepcopy(cfg)
