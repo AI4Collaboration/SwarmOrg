@@ -3,7 +3,7 @@ from itertools import permutations
 from math import log2
 from statistics import mean
 
-from swarmorg.episodes import Work, divide, episodes, labels, measure, paired_test, predictive_gain, score_variants
+from swarmorg.episodes import Work, divide, episodes, labels, measure, predictive_gain, score_variants
 
 
 class EpisodeTests(unittest.TestCase):
@@ -62,9 +62,3 @@ class EpisodeTests(unittest.TestCase):
                     for i in range(36)]
         _, variants = score_variants(complete, 36)
         self.assertGreater(variants["first12"]["delta"], 0)
-
-    def test_units_are_pairs(self):
-        r = paired_test([.1, .1, None, .1, .1])
-        self.assertEqual((r["n"], r["missing_pairs"], r["p"]), (4, 1, .125))
-        self.assertEqual(paired_test([1, -1])["p"], 1)
-        self.assertIsNone(paired_test([None])["p"])

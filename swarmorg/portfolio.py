@@ -98,13 +98,11 @@ def submission_limits(cfg):
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
                  response_bash_seconds=None, minimal_comms=False):
     solo = population == 1
-    if type(population) is not int or population < 1 or (solo and comms_mode != "independent"):
-        raise ValueError("One participant requires a private portfolio workspace")
+    if type(population) is not int or population < 1 or comms_mode != ("solo" if solo else "native"):
+        raise ValueError("Expected solo for one participant and native communication for a swarm")
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
     cfg = objective["settings"]
-    if comms_mode not in ("native", "artifacts", "independent"):
-        raise ValueError("Invalid portfolio resource condition")
-    shared = comms_mode != "independent"
+    shared = not solo
     handoff = cfg.get("history_trigger") == "shared_open"
     if handoff and not shared:
         raise ValueError("shared_open requires shared project storage")
@@ -167,7 +165,7 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         if shared else "Working files are private to each participant.\n"
     )
     contacts = "Messaging is unavailable.\n"
-    if comms_mode == "native":
+    if shared:
         interface = MINIMAL_INFO if minimal_comms else "Messaging supports peers, all and #channels."
         contacts = f"Participant addresses {actors[0]} through {actors[-1]}. {interface}\n"
     workers = f"{cfg['workers']} worker" + ("s" if cfg["workers"] != 1 else "")

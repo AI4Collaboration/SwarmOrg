@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from swarmorg import interaction, portfolio, portfolio_coverage, portfolio_study, run, settings
+from swarmorg import portfolio, portfolio_coverage, portfolio_study, run, settings
 from swarmorg.comms import MAX_BODY_CHARS, MessageBus, comms_tools, tool_evidence
 from swarmorg.evaluation_queue import EvaluationQueue
 from swarmorg.tasks import TASKS, build_cohort_inputs
@@ -27,6 +27,15 @@ class MinimalMessages(unittest.TestCase):
 
     def read(self, actor):
         return self.bus.minimal_call(actor, "read", {})
+
+    def test_large_swarm_three_digit_delivery_and_broadcast(self):
+        actors = [f"Research{i:02d}" for i in range(1, 129)]
+        self.bus = MessageBus(actors, minimal=True)
+        self.assertTrue(self.send("Research128", "r01, r99, Research100", "x")["ok"])
+        self.assertTrue(self.send("Research01", "all", "y")["ok"])
+        for i, actor in enumerate(actors, 1):
+            expected = (["x"] if i in (1, 99, 100) else []) + (["y"] if i != 1 else [])
+            self.assertEqual([m["body"] for m in self.read(actor)["messages"]], expected)
 
     def test_addresses_belong_to_one_message_only(self):
         self.assertTrue(self.send(A, "R2, r02, Research03", "first")["ok"])
@@ -218,16 +227,16 @@ class MinimalSettings(unittest.TestCase):
             path.write_text(json.dumps({"comms": {"minimal": override}}))
             self.assertEqual(settings.load_config(path)["comms"], dict(cfg["comms"], minimal=override))
         for value in [{"minimal": x} for x in ("true", None, 1, 0, {}, [])] + [
-                {"unread_badge": False}, {"mode": "independent"}, {"max_read_chars": 42}, {"members": ACTORS}]:
+                {"unread_badge": False}, {"mode": "solo"}, {"max_read_chars": 42}, {"members": ACTORS}]:
             path.write_text(json.dumps({"comms": value}))
             with self.assertRaisesRegex(ValueError, "minimal"):
                 settings.load_config(path)
-        cfg["comms"].update(mode="independent", minimal=True, unread_badge=False)
-        cfg["interaction_arm"] = "independent"
-        with self.assertRaisesRegex(ValueError, "minimal"):
+        cfg["comms"].update(mode="solo", minimal=True, unread_badge=False)
+        cfg["interaction_arm"] = "solo"
+        with self.assertRaises(ValueError):
             run.cohort_tools(cfg)
 
-    def test_matching_four_arms_all_projects_and_coverage(self):
+    def test_matching_solo_and_swarm_all_projects_and_coverage(self):
         cfg = settings.load_config("examples/portfolio-main.json")
         bundles = json.loads(Path("examples/portfolio-bundles.json").read_bytes())
         args = dict(bundles=bundles, seed=127, repeats=1)
@@ -236,7 +245,7 @@ class MinimalSettings(unittest.TestCase):
         off, controls = portfolio_study.plan_main(cfg, ["sol"], **args)
         self.assertTrue(on["minimal_comms"])
         self.assertFalse(off["minimal_comms"])
-        self.assertEqual(len(list(portfolio_study.cells(Path("dry"), on, candidates))), 16)
+        self.assertEqual(len(list(portfolio_study.cells(Path("dry"), on, candidates))), 8)
         self.assertEqual(off["max_member_responses"], on["max_member_responses"])
         for lhs, rhs in zip(off["blocks"], on["blocks"], strict=True):
             self.assertEqual(lhs["projects"], rhs["projects"])
@@ -267,26 +276,19 @@ class MinimalSettings(unittest.TestCase):
             self.assertEqual([t["function"]["name"] for t in run.cohort_tools(c)][1:-3], ["send", "read"])
             self.assertIn("shell_running", str(run.cohort_tools(c)))
 
-    def test_single_problem_pairs_and_tool_schema(self):
-        base = settings.load_config()
-        enabled = deepcopy(base)
-        enabled["comms"]["minimal"] = True
-        args = dict(seed=2, tasks=list(TASKS), repeats=1)
-        before, _ = interaction.plan_pairs(base, ["sol"], **args)
-        after, jobs = interaction.plan_pairs(enabled, ["sol"], **args)
-        self.assertTrue(after["minimal_comms"])
+    def test_single_problem_tool_schema(self):
+        cfg = settings.load_config()
+        cfg["comms"]["minimal"] = True
         send, read = comms_tools(minimal=True)
         self.assertEqual(send["parameters"]["required"], ["to", "body"])
         self.assertEqual(read["parameters"]["properties"], {})
         self.assertNotRegex(str([send, read]), r"Research[0-9]+|channel|invite|group|role")
-        for left, right in zip(before["pairs"], after["pairs"], strict=True):
-            self.assertEqual(left["inputs"]["independent"], right["inputs"]["independent"])
-            cfg, row = jobs[right["cohort_ids"]["interactive"]]
-            x, y = [build_cohort_inputs(row["task"], 8, max_turns=50, command_timeout=30,
+        for task in TASKS:
+            x, y = [build_cohort_inputs(task, 8, max_turns=50, command_timeout=30,
                                         minimal_comms=flag) for flag in (False, True)]
             self.assertEqual(x["objective"], y["objective"])
             self.assertEqual(x["prompts"], y["prompts"])
-            self.assertEqual(y["opening_sha256"], right["inputs"]["interactive"]["opening_sha256"])
+            self.assertNotEqual(x["opening_sha256"], y["opening_sha256"])
             for filename in ("environment.txt", "interfaces.txt"):
                 text = y["startup"][A]["/workspace/" + filename]
                 self.assertIn("send(to, body)", text)

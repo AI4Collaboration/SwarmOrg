@@ -1,0 +1,190 @@
+"""Matched size plans, adapter routing and offline checks. No inference."""
+from collections import Counter
+from copy import deepcopy
+from itertools import product
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from swarmorg import episodes, evidence, portfolio_pilot as pilot, portfolio_study, reallocation, run
+from swarmorg.tasks import TASKS
+
+
+DESIGN = Path("examples/size-pilot.json")
+
+
+class MatchedSizes(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.out = self.root / "no-run"
+        self.spec = json.loads(DESIGN.read_bytes())
+        for key in ("config", "bundles"):
+            self.spec[key] = str((DESIGN.parent / self.spec[key]).resolve())
+        self.path = self.root / "design.json"
+        self.enterContext(patch("swarmorg.settings.make_client", side_effect=AssertionError("No provider")))
+        self.enterContext(patch("swarmorg.settings.resolve_api_key", side_effect=AssertionError("No credentials")))
+
+    def design(self, **kwargs):
+        self.path.write_text(json.dumps(dict(self.spec, **kwargs)))
+        return self.path
+
+    def test_exact_product_and_real_inputs_at_every_size(self):
+        with patch.object(run, "_memory_plan", side_effect=AssertionError("No Docker")):
+            plan, configs = pilot._build(DESIGN)
+            self.assertEqual(plan, pilot.plan(DESIGN))
+            report = pilot.check(plan, self.out)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(report["ready"])
+        self.assertEqual(len(report["pending"]), len(plan["cells"]))
+        self.assertEqual(plan["models"], ["opus", "sonnet", "astra", "sol"])
+        self.assertEqual(plan["seeds"], [self.spec["pilot_seed"]])
+        self.assertEqual(plan["populations"], [1, 8, 16, 32, 64, 128])
+        self.assertEqual(len(plan["cells"]), 96)
+        self.assertEqual(plan["max_member_responses"], 199200)
+        self.assertEqual(plan["peak_members"], max(plan["populations"]))
+        self.assertEqual(plan["max_member_responses"], sum(c["population"] * 50 for c in plan["cells"]))
+        self.assertEqual(len(configs), len({x["matrix_sha256"] for x in plan["cells"]}))
+        # Each N occupies each launch slot two or three times across the 16 blocks.
+        for i in range(6):
+            counts = Counter(c["population"] for c in plan["cells"][i::6])
+            self.assertEqual(set(counts), set(plan["populations"]))
+            self.assertEqual(set(counts.values()), {2, 3})
+        common = {}
+        for model, n in product(plan["models"], plan["populations"]):
+            arm = "solo" if n == 1 else "interactive"
+            cells = [c for c in plan["cells"] if (c["model"], c["population"], c["arm"]) == (model, n, arm)]
+            self.assertEqual(len(cells), 4)
+            self.assertCountEqual([t for c in cells for t in c["tasks"]], TASKS)
+            for c in cells:
+                cfg = configs[c["id"]]
+                inp = portfolio_study.materials(cfg, n)
+                self.assertEqual(inp["actors"], [f"Research{i:02d}" for i in range(1, n + 1)])
+                self.assertEqual(list(inp["objective"]["projects"]), c["tasks"])
+                self.assertEqual(cfg["max_turns_per_agent"], 50)
+                self.assertEqual(cfg["cohort_seconds"], 7200)
+                self.assertEqual(cfg["response_bash_seconds"], 45)
+                self.assertFalse(cfg["portfolio"]["freeze_on_acceptance"])
+                self.assertEqual([t["function"]["name"] for t in run.cohort_tools(cfg)][1:-3],
+                                 ["send", "read"] if arm == "interactive" else [])
+                # N can affect addresses and the member count, never the task or role.
+                text = inp["prompts"]["Research01"][0]
+                self.assertNotIn(c["id"], text)
+                self.assertNotIn("seed", text)
+                if n > 1:
+                    common_text = text.replace(f"one of {n} participants", "one of N participants")
+                    self.assertEqual(common.setdefault(c["bundle"], common_text), common_text)
+
+    def test_only_full_interaction_even_at_128(self):
+        path = self.design(models=["custom"], populations=[1, 8, 128])
+        plan, configs = pilot._build(path)
+        self.assertEqual(Counter(c["population"] for c in plan["cells"]), {1: 4, 8: 4, 128: 4})
+        for cell in plan["cells"]:
+            n, arm = cell["population"], cell["arm"]
+            cfg = configs[cell["id"]]
+            material = portfolio_study.materials(cfg, n)
+            self.assertEqual(bool(material["repository"]), n > 1)
+            self.assertEqual(arm, "interactive" if n > 1 else "solo")
+            self.assertEqual(cfg["comms"]["unread_badge"], n > 1)
+            self.assertEqual(len(material["startup"]), n)
+            reg = run._registration(material, cfg, run.select_models(cfg)[0], {}, run.cohort_tools(cfg), 1)
+            self.assertEqual(reg["size_cell"]["id"], cell["id"])
+            for k in ("matrix_sha256", "prompt_sha256", "opening_sha256", "tools_sha256"):
+                self.assertEqual(reg[k], cell[k])
+
+    def test_fresh_seeds_only_and_balanced_project_orders(self):
+        path = self.design(populations=[1, 4, 8, 32])
+        formal = pilot.plan(path, selected=[1, 4, 32], seeds=[101, 102, 103])
+        self.assertEqual(formal["phase"], "confirmation")
+        for m, b, n in product(formal["models"], range(1, 5), formal["populations"]):
+            subset = [c for c in formal["cells"] if (c["model"], c["bundle"], c["population"]) == (m, b, n)]
+            self.assertEqual({c["seed"] for c in subset}, {101, 102, 103})
+            for col in zip(*(c["tasks"] for c in subset), strict=True):
+                self.assertCountEqual(col, formal["bundles"][b - 1])
+        for selection, seeds in [([4], None), (None, [1, 2, 3]), ([1], [1, 2, 3]), ([16], [1, 2, 3]),
+                                 ([4], [1, 1, 2]), ([4], [1, 2]), ([4], [1, 2, self.spec["pilot_seed"]])]:
+            with self.assertRaises(ValueError):
+                pilot.plan(path, selected=selection, seeds=seeds)
+
+    def test_invalid_or_unmatched_designs(self):
+        for change in [dict(populations=p) for p in ([1, 8], [1, 8, 8], [8, 0], [8, 256], [True, 8, 16])] + [
+                dict(conditions=["extra"]), dict(models=["a", "A"]), dict(models=["../x"]),
+                dict(pilot_seed=True), dict(config=str(Path("examples/portfolio-short.json").resolve()))]:
+            with self.assertRaises(ValueError):
+                pilot.plan(self.design(**change))
+        reference = pilot.plan(self.design(populations=[2, 3]))
+        for change in ("missing", "extra", "reordered", "different_goal", "different_tools"):
+            plan = deepcopy(reference)
+            rows = plan["cells"]
+            if change == "missing":
+                rows.pop()
+            elif change == "extra":
+                rows.append(rows[0])
+            elif change == "reordered":
+                rows[0]["tasks"].reverse()
+            elif change == "different_goal":
+                rows[0]["objective_sha256"] = "changed"
+            else:
+                rows[0]["tools_sha256"] = "changed"
+            with self.assertRaises(ValueError):
+                pilot.check(plan, self.out)
+
+    async def test_invalid_manifest_rejected_before_adapter_or_output(self):
+        path = self.design(models=["custom"], populations=[2, 3])
+        data = pilot.plan(path)
+        cell = data["cells"][0]
+        cell["population"] = 12
+        bind = Mock()
+        with self.assertRaisesRegex(ValueError, "changed size"):
+            await pilot.run_cell(bind, design=path, manifest=data, cell_id=cell["id"], out=self.out)
+        bind.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
+        path = self.design(models=["custom"], populations=[2, 3])
+        data = pilot.plan(path)
+        first, second, *_ = data["cells"]
+
+        def make_agent(member, prompt, tools):
+            self.assertNotIn("custom", prompt)
+
+            async def step(results):
+                return "Done." if results else [("project_status", {})]
+            return step
+
+        bind = Mock(return_value=make_agent)
+        options = dict(design=path, manifest=data, out=self.out)
+        result = await pilot.run_cell(bind, cell_id=first["id"], **options)
+        self.assertTrue(result["complete"], result["errors"])
+        bind.assert_called_once_with("custom", self.spec["pilot_seed"], 1)
+        (self.out / second["id"]).mkdir()
+        report = pilot.check(data, self.out)
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["complete"], [first["id"]])
+        self.assertEqual(report["incomplete"], [second["id"]])
+        self.assertEqual(len(report["pending"]), len(data["cells"]) - 2)
+        for c in (first, second):
+            with self.assertRaises(FileExistsError):
+                await pilot.run_cell(bind, cell_id=c["id"], **options)
+        self.assertEqual(bind.call_count, 1)
+        sealed = self.root / "sealed"
+        evidence.archive_cohort(self.out / first["id"], sealed, remove_source=False, require_complete=True)
+        archive, = evidence.archive_targets(sealed)
+        audit = reallocation.analyze(archive)
+        self.assertEqual(audit["model_identity"], "external")
+        self.assertIsNotNone(audit["contacts"])
+        team, = episodes.analyze(sealed)["runs"]
+        self.assertEqual((team["sha"], team["cell"], team["model"], team["model_identity"]),
+                         (audit["archive_sha256"], first["id"], "custom", "external"))
+        registration = self.out / first["id"] / "registration.json"
+        altered = json.loads(registration.read_bytes())
+        altered["comms"]["mode"] = "solo"
+        registration.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError, "Wrong inputs"):
+            pilot.check(data, self.out)
+        altered["comms"]["mode"] = "native"
+        altered["size_cell"]["seed"] += 1
+        registration.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError, "Wrong inputs"):
+            pilot.check(data, self.out)

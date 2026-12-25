@@ -6,15 +6,12 @@ from difflib import SequenceMatcher
 import gzip
 import hashlib
 import json
-from pathlib import Path
 import random
 import re
-from statistics import mean
 import tarfile
 
-from swarmorg import episodes, evidence, interaction
+from swarmorg import episodes, evidence
 from swarmorg.comms import tool_evidence
-from swarmorg.scoring import unique_fields
 from swarmorg.tasks import PROJECT
 
 SCHEMA = "swarmorg-semantic-v1"
@@ -75,10 +72,10 @@ def mask(text, *, message=False, limit=1050):
     if re.search(r'(?i)\b(?:bearer\s+\S{12,}|sk-[\w-]{14,}|(?:password|api[_-]?key|access[_-]?token)\s*[:=])', text):
         raise ValueError("Review potential credential locally")
     text = re.sub(r'https?://\S+|\S+@\S+\.\w+|/Users/[^\s/]+', '[redacted]', text)
-    text = re.sub(r'(?i)(?:interactive|independent|terra|sol)(?=\d+\b)', 'item', text)
+    text = re.sub(r'(?i)(?:interactive|solo|terra|sol|opus|sonnet|astra)(?=\d+\b)', 'item', text)
     text = re.sub(r'(?i)(?:research|member|agent|participant|worker|user|peer|team)[_-]?\s*#?\d+', 'anon', text)
     text = re.sub(r'(?i)(?<![a-z])r\d+|(?<=[a-z])r0\d+', 'anon', text)
-    text = re.sub(r'(?i)\b(?:interactive|independent|terra|sol|axonhub|swarmorg|swarm|team(?:mate)?s?|'
+    text = re.sub(r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra|axonhub|swarmorg|swarm|team(?:mate)?s?|'
                   r'peers?|shared?|sharing|project|colleagues?|gpt[\w.-]*)\b', 'item',
                   text.replace(PROJECT, "/files").replace("/workspace", "/files").replace("/tmp/", "/files/"))
     text = re.sub(r'(?i)\b(?:turn|round|response)\s*#?\s*\d+|\b[a-f\d]{20,}\b', '[masked]', text)
@@ -87,7 +84,7 @@ def mask(text, *, message=False, limit=1050):
     else:
         text = re.sub(r'(?i)(score|best|result|rank|rating|elo)\s*[:=]\s*[+-]?[\d.]+', r'\1=#', text)
         text = re.sub(r'\d+\.\d{7,}', '#', text)
-    text = re.sub(r'(?i)\b(?:interactive|independent|terra|sol)\b', 'item', text)
+    text = re.sub(r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra)\b', 'item', text)
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
@@ -195,17 +192,10 @@ def prepare(root, output, *, seed, batch_size=18):
     """Produce two differently shuffled batches. No team metadata in payloads."""
     if not 1 <= batch_size <= 64:
         raise ValueError("Invalid batch size")
-    manifest = json.loads((root / 'plan.json').read_bytes(), object_pairs_hook=unique_fields)
-    if manifest['measurement_sha256'] != evidence.file_sha256(Path(episodes.__file__)):
-        raise ValueError("Use original episode extractor")
-    ledger, inputs, roster, image = [], [], [], None
-    for pair, arm, folder in interaction.cells(root, manifest):
-        path, reg, report = interaction.verify(folder, pair, arm, manifest, image)
-        image = reg['sandbox']['image_id']
-        sha = report['archive_sha256']
-        if any(item['sha'] == sha for item in roster):
-            raise ValueError("Repeated archive")
-        roster.append(dict(pair=pair['pair_id'], arm=arm, sha=sha, responses=report['usage']['responses']))
+    ledger, inputs, roster = [], [], []
+    for path, reg, meta in episodes.archives(root):
+        sha = meta["sha"]
+        roster.append(meta)
         for kind, ev, text, total in excerpts(path, reg):
             if total != roster[-1]['responses']:
                 raise ValueError("Count mismatch")
@@ -228,7 +218,7 @@ def prepare(root, output, *, seed, batch_size=18):
                     ledger[i][panel] = key
     if len({r[s] for r in ledger for s in ('A', 'B')}) != 2*len(ledger):
         raise ValueError("ID collision")
-    data = dict(schema=SCHEMA, plan_sha=digest(manifest), roster=roster, ledger=ledger, jobs_sha=digest(jobs))
+    data = dict(schema=SCHEMA, roster_sha=digest(roster), roster=roster, ledger=ledger, jobs_sha=digest(jobs))
     evidence.write_json(output / 'local-key.json', data)
     evidence.write_json(output / 'jobs.json', jobs)
     return Counter(r['source'] for r in ledger)

@@ -167,36 +167,35 @@ class TransferTest(unittest.TestCase):
 
 
 
-class PairedTest(unittest.TestCase):
+class TechnicalStudy(unittest.TestCase):
     def setUp(self):
         self.books = {"d": {"M": ["m1", "m2", "m3"], "O": ["o1", "o2"]}}
         self.data = dict(roster={}, domain={"q": "d"}, items=[])
-        for i, arm in enumerate(("interactive", "independent")):
-            self.data["roster"][arm] = dict(sha=str(i), pair="p", arm=arm, model="m", task="q",
-                                            repeat=1, N=3, responses=18)
+        for i, team in enumerate(("one", "two")):
+            self.data["roster"][team] = dict(sha=str(i), task="q", N=3, responses=18)
             for j in range(18):
                 actor = "ABC"[j % 3]
                 code = (actor if i == 0 else "A")+"UW"
-                self.data["items"].append(dict(uid=1+j+18*i, label=arm, actor=actor, start=j+1, end=j+1,
+                self.data["items"].append(dict(uid=1+j+18*i, label=team, actor=actor, start=j+1, end=j+1,
                                                turn=1+j//3, last_turn=1+j//3, success=True,
                                                source="local", A=code, B=code))
 
-    def test_one_pair_and_missing_axis(self):
+    def test_team_persistence_and_missing_axis(self):
         from swarmorg.technical_study import study
         result = study(self.data, self.books)
-        self.assertEqual(result["M"]["test"]["n"], 1)
-        self.assertAlmostEqual(result["M"]["test"]["mean"], 200/7)
-        self.assertEqual(result["M"]["test"]["holm"], 1)
-        self.assertEqual(result["O"]["test"]["n"], 0)
-        self.assertEqual(result["O"]["test"]["missing_pairs"], 1)
-        self.assertIsNone(result["O"]["test"]["holm"])
+        self.assertAlmostEqual(result["M"]["teams"]["one"]["persistence"], 200/7)
+        self.assertAlmostEqual(result["M"]["teams"]["two"]["persistence"], 0)
+        self.assertIsNone(result["O"]["teams"]["one"]["persistence"])
         self.assertEqual(result["O"]["agreement"]["q"]["full"]["n"], 36)
+        self.data["roster"].pop("two")
+        self.data["items"] = self.data["items"][:18]
+        self.assertEqual(study(self.data, self.books)["M"]["teams"]["one"], result["M"]["teams"]["one"])
 
-    def test_reject_archive_reuse_mispairing_and_invalid_ratings(self):
+    def test_reject_archive_reuse_and_invalid_ratings(self):
         from swarmorg.technical_study import study
         row = self.data["items"][0]
-        reg = self.data["roster"]["independent"]
-        for target, key, value in [(reg, "sha", "0"), (reg, "repeat", 2), (reg, "arm", "interactive"),
+        reg = self.data["roster"]["two"]
+        for target, key, value in [(reg, "sha", "0"), (reg, "responses", 3),
                                    (row, "uid", 2), (row, "A", "DAW"), (row, "source", "message"),
                                    (row, "end", 19), (reg, "N", 2)]:
             original = target[key]

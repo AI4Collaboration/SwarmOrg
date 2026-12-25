@@ -24,11 +24,46 @@ For a live environment, supply a trusted Python factory `make_agent(member, prom
 
 With the [sandbox image](#instructions-for-the-executing-agent) installed, the caller can use `summary = await environment.run(make_agent, out="../fresh-output", **options)`. The environment enforces sandbox, turn, shell and evaluation limits. The adapter runs on the host and owns inference, credentials, token accounting and spending limits. Send generated commands through `bash` for sandbox execution. Archives label the adapter `external-agent` and leave provider usage unknown. A [scripted test](tests/test_environment.py) exercises the interface without inference.
 
-## Current research design
+## Current size pilot
 
-The [main portfolio experiment](#main-portfolio-study-with-a-solo-baseline) compares one solo agent with three conditions of eight members across all 12 tasks. Every team has one objective and chooses its own division of labor. Start with the offline preview. The [reallocation audit](#following-a-change-of-project) traces who worked on what, when a member changed course, and what peers could have influenced that decision.
+The **main portfolio experiment** screens team size with [your own agent](#bring-your-own-agent). The [design](examples/size-pilot.json) crosses four model labels (`opus`, `sonnet`, `astra`, `sol`) with N1, N8, N16, N32, N64 and N128. Every model and size sees the same [four triples](examples/portfolio-bundles.json), covering all 12 tasks once. Each run has one score across three equally weighted projects. No roles, subgroups or collaboration protocol are assigned.
 
-The single-problem size pilot below is a separate historical protocol. Its scores do not identify how team size affects project allocation. Keep the two designs and their evidence separate.
+| Input | What the pilot fixes |
+|---|---|
+| Schedule | One seed (7281), 16 model–bundle blocks, six sizes per block, **96 runs** |
+| N1 | 16 solo runs with no peers |
+| Larger teams | 80 runs with shared files, Git, `send(to, body)` and `read()` |
+| Budget | 50 turns per member, 7,200 seconds per team, 45 seconds of shell time per response |
+| Feedback | Two program evaluation workers, separate exact checks, 5 s delivery delay, scoring stays open after acceptance |
+
+From the checkout, preview the schedule or audit an existing results directory locally. Neither command runs an agent. Keep the preview file outside the directory reserved for results.
+
+```bash
+python3.12 -m swarmorg.portfolio_pilot > ../size-plan.json
+python3.12 -m swarmorg.portfolio_pilot --check ../size-results
+```
+
+The audit exits nonzero until every cell is complete. It checks the registered inputs, budgets and completion evidence, and rejects mixed sandbox images or public data. A missing cell is pending. Preserve incomplete attempts. Use a fresh directory for a replacement study.
+
+For a live run, the operator supplies `bind(model, seed, bundle)`, which returns a fresh `make_agent` factory. The operator selects a cell ID from the preview and calls the following function in the host application. It starts exactly one cell and refuses to overwrite a prior attempt.
+
+```python
+from swarmorg import portfolio_pilot
+
+design = "examples/size-pilot.json"
+manifest = portfolio_pilot.plan(design)
+
+async def run_one(bind, cell_id):
+    return await portfolio_pilot.run_cell(
+        bind, design=design, manifest=manifest, cell_id=cell_id, out="../size-results"
+    )
+```
+
+Use a fresh sandbox and agent state per run. Keep the adapter, resolved model version, reasoning settings and request limits fixed across sizes within a model. Record those settings, actual usage, throttling and provider seed support outside the repo. The adapter owns request concurrency and spending. Model labels and schedule seeds are operator metadata. The environment cannot verify the model served or force deterministic sampling. Plan for up to 128 active members per run and **199,200 member responses** over the pilot.
+
+Keep the listed order within each block. Size order rotates across blocks and the project order stays fixed across sizes. Screen for changes in sustained complementary ownership, reuse and coordination across several blocks. Check submission delays, active members, elapsed time and token cost alongside the [reallocation audit](#following-a-change-of-project). Total available work increases with N. One seed is exploratory and cannot isolate the causal contribution of communication.
+
+After screening, supply the chosen sizes via `--selected` and three distinct fresh integers via `--seeds` to preview a confirmation schedule. The Python equivalent uses `plan(design, selected=sizes, seeds=seeds)`. Each replicate rotates project order identically for every size and model. Keep confirmation results separate. The [built-in gateway example](#gateway-example-for-n1-and-n8) and the historical single-problem `--pilot` command below have separate schedules.
 
 ## Historical single-problem pilot
 
@@ -257,7 +292,7 @@ The formal study has **792 rollouts** at N=16 and N=64 across **12 automatically
 
 Use `--portfolio` to put the selected projects in **one cohort with one team score**. All participants have identical permissions, a private workspace, a shared directory, an offline Git remote and native messaging. The environment assigns no teams, roles, projects or approval procedures. Members can move between projects without resetting conversation history, files, identity or budget.
 
-This separate study is opt-in. The single-task matrix, T50, pilot, turn ablation and independent comparison retain their original selection and stopping rules. Build the updated image with Git as in Step 1. Use a fresh output root because the runner and sandbox fingerprints have changed. Keep the original checkout and image for resuming existing attempts.
+This separate study is opt-in. The single-task matrix and turn ablation retain their original selection and stopping rules. Build the updated image with Git as in Step 1. Use a fresh output root because the runner and sandbox fingerprints have changed. Keep the original checkout and image for resuming existing attempts.
 
 Preview a single cohort with two projects open at the start and a third opening after 120 seconds. This command makes no model calls.
 
@@ -267,11 +302,11 @@ swarmorg-run --portfolio --config examples/portfolio.json \
   --models haiku --populations 16 --repeats 1
 ```
 
-The same input builder supports all 12 catalog tasks. Each selected population must support the whole list. The runner omits the optional stress population if it cannot cover every project, and rejects explicitly requested incompatible sizes. The normal formal collection, gateway and billing gates still apply. The example defines no new pilot.
+The same input builder supports all 12 catalog tasks. The following size restrictions apply only to `swarmorg.run`. Each selected population must support the whole list. The runner omits the optional stress population if it cannot cover every project, and rejects explicitly requested incompatible sizes. The normal formal collection, gateway and billing gates still apply. The example defines no new pilot.
 
 ### Workspace and evaluation
 
-- The opening prompt includes a compact project index in the registered order. Each row gives the ID, title, metric, direction, public target, submission path and any opening delay. The four main conditions share the same order, equal weights and targets. The prompt gives no assignments. Reaching all targets leaves the main study open for improvements.
+- The opening prompt includes a compact project index in the registered order. Each row gives the ID, title, metric, direction, public target, submission path and any opening delay. Every size in a pilot block has the same project order, equal weights and targets. The prompt gives no assignments. Reaching all targets leaves the main study open for improvements.
 - The index marks approximate targets with `≈`. Exact thresholds and scoring details remain in `/workspace/task.md`. Resolve an open project directly with `project_status(task=...)` or read `/workspace/<ID>.md` for projects available at the start. A delayed brief becomes available through `project_status(task=...)` at its scheduled offset. Every member sees the same schedule. Until release, the corresponding public benchmark directory is masked inside each private mount namespace. The first shell started at or after release sees the files. A running command keeps its original view. Project names, metrics, the manifest and common evaluation code remain public.
 - Shared files are under `/var/tmp/exports/project`. The empty bare repository at `/var/tmp/exports/project/shared.git` supports local clones, branches, pushes and pulls. Each account has its own Git identity by default. Commit author strings can be changed. The project archive preserves the repository, reflogs and reachable history. The timeline records account-attributed opens, writable closes and observed loose ref object IDs when available. A writable close alone cannot identify a writer or prove a push succeeded.
 - Only `submit_evaluation(task=...)` submits a version in this mode. It snapshots that member's private file immediately and returns a job ID. Later edits cannot change the bytes under evaluation. Identical content within the same project shares one job. Calls within a reply execute in order. Other members and workers continue concurrently. Local experiments and Git commits do not submit anything.
@@ -290,16 +325,16 @@ For a valid delivered job, `project_status(job_id=...)` reports that version's `
 
 ### Minimal messaging
 
-All portfolio examples and the `--portfolio`, `portfolio_study` and `portfolio_coverage` command lines default to `"comms": {"minimal": true}`. This also applies to partial overrides that omit the flag. The interactive condition has two communication tools. Each member starts with the same permissions and the same team objective.
+All portfolio examples and the `--portfolio`, `portfolio_study` and `portfolio_coverage` command lines default to `"comms": {"minimal": true}`. This also applies to partial overrides that omit the flag. Every swarm in the size pilot has two communication tools. Each member starts with the same permissions and the same team objective.
 
 - `send(to, body)` addresses one peer, comma-separated peer IDs, or `all` alone. Recipients see the sender, this message's recipients and the body. The sender's own address is ignored. Success requires delivery to at least one other active inbox. Unknown IDs or a mix of named IDs and `all` fail before posting. Only the sender sees any `direct_exited` addresses. Other active recipients still receive their copy. The first 8,000 characters must contain nonblank, valid UTF-8 text. Longer messages return `body_truncated` to the sender.
 - `read()` returns unread messages in order and marks the returned messages read. A page holds up to 30 messages within the character budget, always including the first match. `remaining_unread` counts the rest. A badge shows only the reader's unread count. A message wakes general waits only for recipients with unread mail.
 
 The interface has no topics, invitations, group addresses, membership lists or automatic subscriptions. Repeating a recipient set has no effect on later delivery. Shared storage, Git and public evaluation feedback keep their existing visibility. The operator archive retains global order, recipients and read receipts. Transcript `_message_ids` link minimal tool results to the archive without exposing global counters to participants.
 
-The single-task catalog keeps `comms.minimal` false for the original messaging interface. Set it explicitly to false in a copy of a portfolio configuration to compare interfaces. Python callers loading partial settings can use `settings.load_config(path, for_portfolio=True)`. Solo, independent and artifacts conditions always omit messaging. The switch is recorded in the plan and registration and changes the interactive tools and input fingerprints. Use a fresh run directory.
+The single-task catalog keeps `comms.minimal` false for the original messaging interface. Set it explicitly to false in a copy of a portfolio configuration to compare interfaces. Python callers loading partial settings can use `settings.load_config(path, for_portfolio=True)`. Solo runs have no messaging tools. The switch is recorded in the plan and registration and changes the interactive tools and input fingerprints. Use a fresh run directory.
 
-### Four-model portfolio preview
+### Four-model diagnostic preview
 
 Portfolio commands accept `opus` (`anthropic/claude-opus-5.5`), `sonnet` (`anthropic/claude-sonnet-5.5`), `astra` (`openai/gpt-6.3-astra`) and `sol` (`openai/gpt-6.1-sol`). Extra aliases require explicit selection. The original single-task `--pilot` roster and sizes stay fixed.
 
@@ -339,9 +374,9 @@ The default [configuration](config.json) opens all projects immediately and keep
 
 `progress.jsonl` records submission hashes, immutable text, queueing, computation, delivery and cancellation. The analyzed `portfolio` block separates per-project acceptance times, all-project acceptance, each member's first tool reply containing that notice, and responses after that notice. A response already in flight may finish after acceptance without prior exposure. Runs ending before acceptance have no post-completion opportunity. Distinguish voluntary exit, a turn cap and the cohort deadline when comparing these observations.
 
-### Main portfolio study with a solo baseline
+### Gateway example for N1 and N8
 
-Preview the [four conditions](examples/portfolio-main.json) without creating the output directory or contacting a model.
+This optional [gateway example](examples/portfolio-main.json) compares N1 and N8. Use the [size pilot](#current-size-pilot) for the full six-size screen. The following preview reads local files only.
 
 ```bash
 python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
@@ -349,22 +384,15 @@ python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
   --seed 7281 --out ../portfolio-main
 ```
 
-Each [bundle](examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains four fresh runs.
+Each [bundle](examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains one solo run and one fully interactive team of eight.
 
-| Condition | Members | Shared files and Git | Peer messaging |
-|---|---:|---|---|
-| solo | 1 | no | no |
-| independent | 8 | no | no |
-| artifacts | 8 | yes | no |
-| interactive | 8 | yes | yes |
-
-All conditions use a public results board, two program evaluation workers, a separate serial queue for exact checks, 5 seconds of additional delivery delay and 45 seconds of cumulative bash time per response. Acceptance leaves the score open. Each participant gets up to 50 responses within the common 7200-second deadline. The solo comparison measures scaling at fixed per-member turns. Aggregate tokens can differ. The three N8 conditions isolate access to files and messaging **given** public feedback, deduplication and queue delays. Files can carry messages. No history event is injected.
+Both sizes use a public results board, two program evaluation workers, a separate serial queue for exact checks, 5 seconds of additional delivery delay and 45 seconds of cumulative bash time per response. Acceptance leaves the score open. Each participant gets up to 50 responses within the common 7,200-second deadline. The swarm also shares Git, files and peer messaging. No history event is injected.
 
 The main and T50 coverage configurations set `portfolio.dev_case_workers` to 2. Each program worker can grade two independent inputs concurrently within its existing 4 GiB container. The ALE backend compiles once, checks all 20 public cases, enforces CPU, wall and memory limits separately and reports scores and errors in input order. ADRS keeps its sequential solver calls and shared state. Local quick checks and private grading remain serial. Other configurations default to 1.
 
 Allow for four simultaneous case processes per active team in addition to shell work. Host contention can change the output of time-budgeted searches and cause timeouts. Keep CPU capacity and settings comparable across conditions. The new worker changes the benchmark manifest. Prepare a fresh benchmark pair, rebuild the image and use a fresh run root as described in Step 1. Retain previous assets with their original runs.
 
-Three repeats rotate project positions. The launch order balances arm positions across bundles. The default preview has 24 matched blocks, 96 runs and at most 30,000 responses. A seed controls order only. Collection also requires a gateway, credentials and `--formal --execute --allow-paid`. Use `--max-blocks` for bounded collection. A `PAUSE` file stops launches between blocks. Resume with the original arguments, environment, image and plan. The older single-portfolio CLI below stays separate.
+Three repeats rotate project positions. Launch order balances the two sizes across bundles. This preview has 24 matched blocks, 48 runs and at most 10,800 responses. A seed controls order only. Collection also requires a gateway, credentials and `--formal --execute --allow-paid`. Use `--max-blocks` for bounded collection. A `PAUSE` file stops launches between blocks. Resume with the original arguments, environment, image and plan.
 
 #### Offline ownership and paired comparisons
 
@@ -372,7 +400,7 @@ Add `--analyze` to the same preview command for a collected root, retaining its 
 
 - `ownership.projects` includes every member, delivered distinct versions, valid submissions by half, first selection, subsequent strict gains, explicit tie replacements, repeat submitters and final selection. Submission credit identifies who submitted a version. Authors and collaborators can differ.
 - `submission_continuity` compares each member's early and late project shares by dot product. Average over members with valid submissions in both halves and subtract the exact mean over all permutations of late member profiles. At least three such members are required. This controls for common project popularity and gives each eligible member equal weight.
-- `work` counts successful local technical responses with exactly one identifiable project in the command or directly invoked script. It reports ambiguous and unattributed responses separately. A member needs three labeled responses per half. Compare late work on the unique early favorite with the same identity shuffle among eligible members. Flag persistence when a unique favorite recurs with at least two observations and a share at least 15 percentage points above pooled eligible peers in each half. Insufficient evidence and solo peer comparisons return null. Report label coverage by condition.
+- `work` counts successful local technical responses with exactly one identifiable project in the command or directly invoked script. It reports ambiguous and unattributed responses separately. A member needs three labeled responses per half. Compare late work on the unique early favorite with the same identity shuffle among eligible members. Flag persistence when a unique favorite recurs with at least two observations and a share at least 15 percentage points above pooled eligible peers in each half. Insufficient evidence and solo peer comparisons return null. Report label coverage by size.
 - Split at the midpoint of the registered turn cap, using the submitting member's turn for attribution and delivery order for changes to the public board. Compare matched runs, keeping proposals, actual receipt, subsequent action and reuse as separate process evidence. Preference alone cannot establish coordination.
 
 ### Following a change of project
@@ -385,7 +413,7 @@ python3.12 -m swarmorg.reallocation "$ARCHIVE" --export-messages > ../messages.j
 python3.12 -m swarmorg.reallocation "$ARCHIVE" --annotations ../labels.json > ../review.json
 ```
 
-The default report follows each member's valid submissions in submission order. Count changes from the first to second submission among members with two, report their number, and inspect subsequent switches and returns separately. The paired study also reports these measures. Unobserved intentions in no-message arms stay missing. Match rates alone cannot identify adoption.
+The default report follows each member's valid submissions in submission order. Count changes from the first to second submission among members with two, report their number, and inspect subsequent switches and returns separately. When no intention is observable, leave it missing. Match rates alone cannot identify adoption.
 
 For message-enabled runs, code commitments and directed project proposals from the message export before consulting outcomes. The export includes message bodies and receipts. It omits grade and submission tables, although messages themselves can mention results. The label format below uses illustrative identifiers. Substitute actual archive, message, member and project identifiers. One row may contain both a commitment and proposals to other members.
 
@@ -404,36 +432,13 @@ For message-enabled runs, code commitments and directed project proposals from t
 - Record a commitment for a definite intended project. Exclude exploratory reading, hypothetical offers and changes of method within a project. Record a proposal only for a specific peer and project. Omit the sender from its own proposal. Use `accept` only for explicit adoption language. Use `crowding: true` on a commitment if the actor cites imbalance or unmet coverage. Label the full chosen horizon including conflicting plans, reversals and confirmations.
 - An explicit change requires a different prior commitment, a matching proposal read after the earlier decision, and an acknowledgment in a later response. The analyst codes meaning. The program checks recipient, project and order. Earlier exposure, agreement without attribution, self-directed rebalancing and unexplained changes stay separate. A member can respond to others' intentions without following an assignment. A matching commitment before receipt is a confirmation at most. The proposal table includes unread and non-adopted proposals. Multiple proposals can refer to one choice.
 - Audit realized switches across the entire run separately. An optional top-level `switches` list links the first new submission in each transition to a self-initiated proposal, a peer cue, or both. For example, `{"after":"j9","target":"project-b","initiative":"m000020","cue":"m000025","cue_type":"method"}`. Use `request` for a directed assignment, `method` for a suggestion about how to work and `general` for an open invitation. A prior offer or technical action establishes existing interest. A cue arriving first still needs semantic review. Do not infer autonomous intent from a missing cue. `after_notice` requires a later response than the member's completion notice.
-- For a file-based proposal, add a `files` list containing the exact text (including final newline), `write_seq`, `author` and `propose` mapping. Use an empty `labels` list in a file-only arm. The audit checks the close hash, process, inode, author open, peer open and rendered shell result separately. This stricter test can miss truncated, transformed or verbalized content. Temporal alignment with a file is never coded as explicit assent.
+- For a file-based proposal, add a `files` list containing the exact text (including final newline), `write_seq`, `author` and `propose` mapping. Use an empty `labels` list when only file evidence is available. The audit checks the close hash, process, inode, author open, peer open and rendered shell result separately. This stricter test can miss truncated, transformed or verbalized content. Temporal alignment with a file is never coded as explicit assent.
 - Subsequent contributions must occur in a later response, before the next coded change. Track any preexisting target work, returns to earlier choices, strict public gains and final selection separately. The stable submission criterion requires the target to be the member's unique most frequent project in each half, with valid submissions in both after the change. Complementary coverage also requires a strict improvement on it and a different member with stable submissions and an improvement on another project. Report non-submitters and the sensitivity to technical labels.
 - An improving relay uses an exact open of another member's valid version followed by a distinct, improving same-project submission with at least 30 distinctive identifier-bearing 16-token windows covering at least 10% of its windows. Other members' earlier submissions are excluded from the source fingerprint. This measure misses non-textual reuse. Early reciprocal direct-message components and later repeated ties are computed without using project assignments. Compare late project agreement on these edges with all eligible pairs in the same run. Early shared interests can explain both contact and later agreement. Neither graph components nor file matches alone establish specialization or causal effects.
 
-### Matched portfolio resource study (legacy triplets)
-
-Use one group objective, identical project materials, the same public board, queue and budgets. The three conditions vary only the available resources.
-
-| Condition | Common board and evaluation | Shared files and offline Git | Messaging |
-|---|---|---|---|
-| independent | yes | no | no |
-| artifacts | yes | yes | no |
-| interactive | yes | yes | yes |
-
-The independent condition retains indirect information through public results and shared queue delays. The artifacts condition permits communication through files, including notes. Compare artifacts to independent for the effect of access to shared storage, and interactive to artifacts for the additional messaging interface. The environment supplies no roles or subgroup assignments.
-
-Preview the [unlocked example](examples/portfolio-study.json) with three repeats per model. It retains the previous field study's geometry target and 120-second delay for the third listed task, regardless of its presentation position.
-
-```bash
-python3.12 -m swarmorg.portfolio_study --config examples/portfolio-study.json \
-  --models terra sol --populations 16 --repeats 3 --seed 12973 \
-  --tasks open-heilbronn-triangle adrs-cant-be-late ale-ahc002 \
-  --out ../portfolio-study
-```
-
-The seed controls the shuffled blocks, launch order and rotated presentation within each model. It does not replay model samples. All three arms in one block see the same order. Each arm has its own sandbox, queue, clock, and archive. Across two models and three repeats each, the three-project example uses every presentation order once. Select any supported project set with matching release and target keys. Execution requires an explicit gateway, credentials, `--formal --execute --allow-paid` and an external output root. The study requests `service_tier=default`. It verifies each sealed archive against its plan, audits turns and rejects unplanned messaging or shared workspace activity in the isolated condition. Resume only from an unchanged plan with the same image. Compare completed blocks at the team level.
-
 ### Environment diagnostics before replication
 
-Run `python3.12 -B -m unittest discover -s tests -p 'test_portfolio_coverage.py'` to check all catalog projects across resource conditions, including delayed release, brief consistency and threshold scoring. This takes no model calls. The full CI suite also exercises real evaluators. For code tasks, the portfolio uses the metric shown in task.md. The heuristic score is the mean case score times the reference case count. SQL uses prefix hit percentage. Standalone scoring retains its own definitions.
+Run `python3.12 -B -m unittest discover -s tests -p 'test_portfolio_coverage.py'` to check all catalog projects under full interaction, including delayed release, brief consistency and threshold scoring. This takes no model calls. The full CI suite also exercises real evaluators. For code tasks, the portfolio uses the metric shown in task.md. The heuristic score is the mean case score times the reference case count. SQL uses prefix hit percentage. Standalone scoring retains its own definitions.
 
 For a single pass over the catalog, preview four interactive teams of eight participants. Each has one team score across three simultaneously available projects, at most 15 turns per participant and 900 seconds including evaluation. There are no assigned project owners. The bundle file must partition the full catalog exactly once. Model aliases rotate in command-line order. Each portfolio gets one attempt and no additional control arms.
 
@@ -444,7 +449,7 @@ python3.12 -m swarmorg.portfolio_coverage --config examples/portfolio-short.json
 
 The opening includes the compact project index by default. The diagnostic `--inline-brief` switch expands it to the full task index and resource sheet, with each file shown once. File contents, team scoring and release times stay the same. Tool replies signal the final upcoming turn. When a new public evaluation is missing from both the board and a tool reply, the submitter receives a compact `your_results` entry on that reply. Only explicit submissions enter scoring.
 
-The short example uses the main portfolio's two program workers, two parallel cases per worker, separate serial exact checks, 5-second delivery delay and 45-second cumulative shell budget per response. Delivery delay runs outside the worker. Supply `--workers K` for a common worker count or pass one count per bundle. The same `--workers K` switch sets the common width across matched arms in `portfolio_study`. Each additional public evaluation worker reserves 4 GiB per active team. Worker count changes the environment description and matrix identity.
+The short example uses the main portfolio's two program workers, two parallel cases per worker, separate serial exact checks, 5-second delivery delay and 45-second cumulative shell budget per response. Delivery delay runs outside the worker. Supply `--workers K` for a common worker count or pass one count per bundle. Each additional public evaluation worker reserves 4 GiB per active team. Worker count changes the environment description and matrix identity.
 
 The preview above uses a single model and schedules one team at a time. With `--models terra sol --parallel 2`, teams alternate deployments and share a gateway budget of 16 concurrent requests. These limits are independent of evaluation workers. The short diagnostic uses standard service and defaults to a dry run. To collect, add an explicit `--base-url`, a fresh external `--out`, `--execute` and `--allow-paid`. A `PAUSE` file under the output root stops new batches after the active batch. Existing output roots are never reused.
 
@@ -495,20 +500,15 @@ The base configuration uses one shared FIFO queue. The main and T50 coverage con
 
 To compare queue widths without model calls, run `python3.12 -m swarmorg.queue_replay /path/to/cohort.tar.gz --workers 1 2`. Each schedule holds submission times, measured computation and delivery delays fixed. It includes invalid jobs and rejects unfinished jobs. Compare the recorded width against observed timestamps to check the approximation. Changes in queue waiting time do not directly predict team runtime or quality. The four portfolios have different tasks, so comparisons between them are descriptive.
 
-Use [the optional diagnostic configuration](examples/portfolio-diagnostic.json) to bound sequential shell calls. This preview has two matched blocks and schedules only the first one.
+Use [the optional diagnostic configuration](examples/portfolio-diagnostic.json) to preview a one-worker environment with a cumulative shell budget.
 
 ```bash
-python3.12 -m swarmorg.portfolio_study --config examples/portfolio-diagnostic.json \
-  --models terra sol --populations 16 --repeats 1 --seed 12973 --max-blocks 1 \
-  --tasks open-erdos-autocorrelation adrs-cloudcast ale-ahc006 \
-  --out ../portfolio-diagnostic
+python3.12 -m swarmorg.portfolio_coverage --config examples/portfolio-diagnostic.json --models sol --bundles examples/portfolio-bundles.json
 ```
-
-Each invocation counts pending blocks in registered order. Create a file called `PAUSE` in the output root to let the current block finish and stop before the next. Remove the file before resuming. Neither control changes the plan. Failed or partial attempts still require review.
 
 A general wait returns `no_pending_events` when all active members are waiting, all releases have occurred, and the queue is empty. Pending results and unread messages still take priority. The member can continue working.
 
-The example limits each participant to 45 seconds of cumulative shell time per response. The 30-second per-command limit still applies. Further shell calls in that response return exit 125 with an explanation. Message, status and wait calls use no shell time. Command teardown can add overhead. The optional setting changes the tool description and experiment fingerprint. Use a new output root for diagnostic data. The default study has no cumulative shell limit.
+The example limits each participant to 45 seconds of cumulative shell time per response. The 30-second per-command limit still applies. Further shell calls in that response return exit 125 with an explanation. Message, status and wait calls use no shell time. Command teardown can add overhead. The optional setting changes the tool description and experiment fingerprint. Use a new output root for diagnostic data. The current size pilot uses this same 45-second limit.
 
 ### Public reliability checks
 
@@ -639,20 +639,12 @@ For scored pairs, `gain_sign` is −1, 0 or 1. It uses exact math scores or the 
 
 `turns_above_baseline` sums responses beyond the shorter limit across participants. `best_candidate_turn` is the submitting participant's local turn, which can differ from the order on the shared clock. Communication counts describe within-cohort activity. Usage in this comparison covers delivered responses from the matched cohorts. For all billed attempts, including retries, consult the invocation ledgers and the provider.
 
-## Interaction study
+## Within-swarm specialization
 
-This optional experiment uses a separate root, matrix IDs and plan. It does not change the pilot, formal collection, or turn ablation. Each pair uses the same deployment, task, population, turn and time limits, private workspaces, and pooled selection rule. The team objective is identical. Both conditions isolate scratch and IPC per participant. The interactive condition has messaging and the shared project. The independent condition has only bash, with no shared project, messaging dispatch or unread badges. The two swarms cannot exchange information with each other.
+Use a directory of sealed cohort archives. For a completed external cell, `swarmorg.evidence.archive_cohort(results / cell_id, sealed_dir, require_complete=True, remove_source=False)` creates a seal and keeps the source for `--check`. Use `Path` objects and separate directories. The reported model label for external agents comes from the schedule and retains `model_identity="external"`. Each team can be measured on its own. The extractor verifies archive checksums and completion evidence, rejects repeated archives and records the measurement code digest.
 
-Preview from a clean checkout with the explicit gateway set in OPENAI_BASE_URL. The default selection below uses the three pilot tasks, eight participants, three repeats and two models. The seed randomizes which arm runs first in each pair and the order of pairs. It does not seed model outputs. Use a new seed and root for a new experiment.
-
-```sh
-python3.12 -m swarmorg.interaction --models terra sol --seed 173488 --out ../interaction-study
-```
-
-Only an authorized run should append `--execute --allow-paid`. Optional `--workers` bounds simultaneous pairs. The two arms of each pair run sequentially. One invocation shares gateway, model pacing and spend limits across all pairs. Check the budgets on each invocation including resumes. Reuse the same plan and root to resume. Never move an arm into a different pair. Verify sealed inputs before analysis.
-
-```sh
-python3.12 -m swarmorg.episodes ../interaction-study --json-out ../interaction-study/episodes.json
+```bash
+python3.12 -m swarmorg.episodes ../sealed-cohorts --json-out ../episodes.json
 ```
 
 ### Measurement
@@ -663,30 +655,30 @@ Collapse consecutive identical commands without a new candidate within three per
 
 Split at quarters of the swarm's response clock. Omit episodes crossing a boundary. Compare the same people in all four quarters, requiring at least two usable episodes per person per quarter and at least three eligible people. For each consecutive training and test window, smooth the pooled training distribution with 0.5 per category and shrink each person's distribution towards it with eight pooled observations. Compute the equal-person mean test log2 likelihood gain over the pool. Subtract the expected gain under all permutations of whole test histories. Compute this reference exactly from the average of the normalized per-person test distributions.
 
-The primary swarm statistic is the corrected gain from Q3 to Q4 minus that from Q1 to Q2. Subtract the independent value from the interactive value within each pair. Report coverage and a two-sided sign-flip test of the mean paired contrast. Enumerate all assignments for up to 20 pairs. Treat missing contrasts as unavailable. Incomplete coverage can depend on treatment, so the available-pair estimate alone cannot identify an effect on all assigned swarms. The half-to-half persistence estimate is a separate outcome. Secondary definitions vary eligibility, personal windows, the first 12 completed episodes, candidate labels, failures and merging. Report reuse, functional contributions and held-out quality separately. Use the standard offline scorer on sealed archives for outcomes.
+The primary swarm statistic is the corrected gain from Q3 to Q4 minus that from Q1 to Q2. Report coverage and leave unavailable estimates missing. The half-to-half persistence estimate is a separate outcome. Secondary definitions vary eligibility, personal windows, the first 12 completed episodes, candidate labels, failures and merging. Report reuse, functional contributions and held-out quality separately. Use the standard offline scorer on sealed archives for outcomes.
 
 ### Two-panel semantic review of existing work
 
-This is an offline analysis of a sealed interaction study. It uses the original episode boundaries, masked technical excerpts and separate message functions. It requires no new rollout and makes no API calls. Keep the private directory, including the crosswalk and excerpts, outside Git. Inspect masks for residual identifiers and sensitive content before any annotation.
+This is an offline analysis of sealed cohort archives. It uses the original episode boundaries, masked technical excerpts and separate message functions. It requires no new rollout and makes no API calls. Keep the private directory, including the crosswalk and excerpts, outside Git. Inspect masks for residual identifiers and sensitive content before any annotation.
 
 ```sh
-python3.12 -m swarmorg.semantic_analysis prepare ../interaction-study --out ../private-review --seed 9527381
+python3.12 -m swarmorg.semantic_analysis prepare ../sealed-cohorts --out ../private-review --seed 9527381
 python3.12 -m swarmorg.semantic_analysis agreement ../private-review ../review-receipts --out ../agreement.json
 python3.12 -m swarmorg.semantic_analysis analyze ../private-review ../review-receipts --out ../semantic-effects.json
 ```
 
-The first command builds two independently shuffled sets of work and message batches. For each batch in `jobs.json`, present only its items and `swarmorg.semantic.rubric(kind)` to the assigned annotator, with fresh context. Keep authors, conditions, times, scores, identifiers of the other panel and original reasoning unavailable to annotators. The work itself may still suggest the condition. Messages imply channel availability and are excluded from the paired work measure.
+The first command builds two independently shuffled sets of work and message batches. For each batch in `jobs.json`, present only its items and `swarmorg.semantic.rubric(kind)` to the assigned annotator, with fresh context. Keep authors, conditions, times, scores, identifiers of the other panel and original reasoning unavailable to annotators. The work itself may still suggest the condition. The work measure excludes messages.
 
 Each batch has one receipt file named `{panel}-{index:04d}.json` with the zero-based global job index. Store the panel, the job digest from `swarmorg.semantic.digest(job)`, the served model and one row per item in `labels`. Each row contains the opaque key, a primary code and one optional secondary code or a dash. Record the actual serving identity and check it against the intended deployment separately. The offline tool rejects incomplete, duplicated or misbound labels and requires distinct panel model names. It cannot establish provider independence or validate the receipt provenance alone.
 
-Report exact primary agreement, Cohen's kappa, per-class symmetric F1, confusion counts and set Jaccard before testing the treatment contrast. Include mechanical and unknown responses in reliability. For common effective episodes with substantive codes from both panels, predict B's later labels using A's earlier labels, then reverse the panels and average. Use the same actor and time requirements, chance correction and paired test as above. Separately identify a repeated preference only if the unique most frequent primary function occurs at least twice, exceeds the pooled rest by 15 percentage points and is the same in both halves for both panels. This measures functional differentiation. Establishing complementarity requires independent time-ordered evidence of a downstream use of another person's contribution.
+Report exact primary agreement, Cohen's kappa, per-class symmetric F1, confusion counts and set Jaccard before interpreting differences across teams. Include mechanical and unknown responses in reliability. For common effective episodes with substantive codes from both panels, predict B's later labels using A's earlier labels, then reverse the panels and average. Use the same actor and time requirements and chance correction as above. Separately identify a repeated preference only if the unique most frequent primary function occurs at least twice, exceeds the pooled rest by 15 percentage points and is the same in both halves for both panels. This measures functional differentiation. Establishing complementarity requires independent time-ordered evidence of a downstream use of another person's contribution.
 
 ### Static script context and time-varying functional preferences
 
-Run these offline steps against archived paired studies with Python 3.12. Keep all private artifacts outside the checkout. The preparation step emits work only. The earlier message panel can be audited separately.
+Run these offline steps against sealed cohort archives with Python 3.12. Keep all private artifacts outside the checkout. The preparation step emits work only. The earlier message panel can be audited separately.
 
 ~~~sh
-python3.12 -m swarmorg.script_context ../interaction-study --out ../context-review --seed 397621 --control-fraction 0.25
+python3.12 -m swarmorg.script_context ../sealed-cohorts --out ../context-review --seed 397621 --control-fraction 0.25
 python3.12 -m swarmorg.semantic_analysis agreement ../context-review ../context-receipts --out ../context-agreement.json
 python3.12 -m swarmorg.dynamics ../context-review ../context-receipts --out ../window-effects.json
 ~~~
@@ -695,23 +687,23 @@ Use the two-panel receipt protocol above between preparation and agreement. Pres
 
 The extractor uses only earlier commands from the same actor and definitions visible before a call in the current command. It recognizes a subset of shell and Python write patterns. It never executes archived code or uses final files as historical evidence. A possible ancestor conveys source history only. Command-level exit codes cannot establish each intermediate write or the actual code executed. Masking and syntax extraction are heuristic. Review excerpts before sharing. An independently sampled subset of enriched observations appears again without context in separate batches. The control rows are excluded from forecasts.
 
-For each function the continuous preference is the individual's smoothed frequency minus the team frequency. The shrinkage weight is four pooled observations. Forecasts use one panel for the past and the other for the target, in both directions. The reported gain equals 100 times the improvement in mean probability assigned to the future function over permuting whole member histories. It is also the reduction in half Brier loss in percentage points. Positive gain indicates that matching identities helps. The primary contrast subtracts the gain from Q1 to Q4 from the gain from Q3 to Q4 for a fixed set of at least three members with observations in each of those windows. Compare this difference between matched swarms. Report unavailable pairs and the half-to-half and all-four-window results separately. Recency by itself does not demonstrate reassignment or complementarity.
+For each function the continuous preference is the individual's smoothed frequency minus the team frequency. The shrinkage weight is four pooled observations. Forecasts use one panel for the past and the other for the target, in both directions. The reported gain equals 100 times the improvement in mean probability assigned to the future function over permuting whole member histories. It is also the reduction in half Brier loss in percentage points. Positive gain indicates that matching identities helps. The primary contrast subtracts the gain from Q1 to Q4 from the gain from Q3 to Q4 for a fixed set of at least three members with observations in each of those windows. Compare this difference across sizes within each model and bundle. Report unavailable estimates and the half-to-half and all-four-window results separately. Recency by itself does not demonstrate reassignment or complementarity.
 
-For externally audited version records, use the functions in swarmorg/relay.py. Bind a writer, close sequence, exact version hash, reader, open sequence and successful consumer action to one verified archive. Verify snapshots and actual command use before scoring. A new snapshot after copying input provides weaker evidence than a matched source edit. A plain open, copy, message or self-description is insufficient. Keep later test execution, feedback receipt and subsequent change distinct. Cut histories off before the source episode and before the earlier of the first version contact and the receiving episode. Preserve whole identities in permutation controls and treat each reader-version as one event. The absence of a channel in the independent arm cannot serve as a zero-valued causal baseline for handoffs.
+For externally audited version records, use the functions in swarmorg/relay.py. Bind a writer, close sequence, exact version hash, reader, open sequence and successful consumer action to one verified archive. Verify snapshots and actual command use before scoring. A new snapshot after copying input provides weaker evidence than a matched source edit. A plain open, copy, message or self-description is insufficient. Keep later test execution, feedback receipt and subsequent change distinct. Cut histories off before the source episode and before the earlier of the first version contact and the receiving episode. Preserve whole identities in permutation controls and treat each reader-version as one event.
 
 ### Technical specialization and time-ordered evidence
 
 Keep method, conceptual work object, job function and physical version in separate fields. A method is an algorithmic mechanism. An object is the particular constraint, component or topic under study. A version is a content digest. Use domain-local dictionaries so identical letters in different dictionaries are never compared.
 
-* Freeze a calibration sample from early work, the two dictionaries per domain, held-out period, missingness rules and paired analysis before rating. Supply a book with two keys `M` and `O`, each a list of descriptions. Use `swarmorg.technical.rubric(book, kind)` for each independent panel and `validate` on rows containing opaque id, M, O and flag. U means unresolved and X means a clear focus outside the dictionary. Use W for work. K marks actionable message content and N covers other messages. Only the technical evidence and the rubric go to the annotators. Keep the crosswalk private.
-* Compute `swarmorg.specialization.reliability` separately by dictionary and axis before analyzing conditions. Report both full and jointly identified coverage and agreement. From successful comparable local episodes use `focus(ratings, axis)` on M, O or MO. Skip missing pairs. Pass one team's `Work` records and response horizon to `measure`. Both windows must have three observations per eligible person. The two directions of cross-panel prediction weight each person equally, using four pooled observations of shrinkage. The reference averages over permutations of intact future histories. Stable preference requires the same unique mode in both halves and panels, with two hits and a 15 percentage point lead over peers. Report missing teams separately. Apply paired inference to swarm differences only.
+* Freeze a calibration sample from early work, the two dictionaries per domain, held-out period, missingness rules and analysis before rating. Supply a book with two keys `M` and `O`, each a list of descriptions. Use `swarmorg.technical.rubric(book, kind)` for each independent panel and `validate` on rows containing opaque id, M, O and flag. U means unresolved and X means a clear focus outside the dictionary. Use W for work. K marks actionable message content and N covers other messages. Only the technical evidence and the rubric go to the annotators. Keep the crosswalk private.
+* Compute `swarmorg.specialization.reliability` separately by dictionary and axis before comparing team sizes. Report both full and jointly identified coverage and agreement. From successful comparable local episodes use `focus(ratings, axis)` on M, O or MO. Skip unresolved ratings. Pass one team's `Work` records and response horizon to `measure`. Both windows must have three observations per eligible person. The two directions of cross-panel prediction weight each person equally, using four pooled observations of shrinkage. The reference averages over permutations of intact future histories. Stable preference requires the same unique mode in both halves and panels, with two hits and a 15 percentage point lead over peers. Report missing teams separately.
 * For an audited downstream use call `swarmorg.knowledge.implementation` on the verified edge, its endpoints, local work histories and the set of reliable codes. The prospective check ends before production and before first contact. Keep agreement, prior preferences, later stability, source editing, retesting and changed outputs after input copies separate. Use endpoint exclusion to test circularity.
 * `knowledge.exposures` takes one team's messages, observed receipts and work. Supply an agreed focus and require both panels to flag actionable content. `uptake` checks the first receipt per recipient and focus, previous knowledge proxies and the next five personal turns. `permutation` shuffles the contents of eligible messages within a team while keeping all recipients of a broadcast together. This tests timing and topic alignment conditional on the observed channels. No message receipt can prove that the recipient learned the mechanism or that the team's result improved.
 
-Replay the two primary contrasts from an already linked, de-identified study with the following offline command.
+Measure method and object persistence within each team using an already linked, de-identified study.
 
 ~~~sh
-python3.12 -m swarmorg.technical_study data.json books.json --out effects.json
+python3.12 -m swarmorg.technical_study data.json books.json --out persistence.json
 ~~~
 
-The input has a `roster` keyed by unique team label with archive digest `sha`, `pair`, `arm`, `model`, `task`, `repeat`, `N` and `responses`. Each pair has an interactive and an independent arm. The `domain` map points from task to a distinct key in the books file. Each row of `items` supplies a globally unique integer `uid`, team `label`, `actor`, `source` (local, extra or message), Boolean `success`, inclusive response positions `start` and `end`, personal `turn` and `last_turn`, and panel strings `A` and `B` of three letters each. Use one-based clocks. Verify identities, receipts and hashes before binding. The command checks the supplied structure and cannot authenticate its provenance. It reports within-domain reliability, both paired sign-flip tests and Holm adjustments. Interpret the tests under sign symmetry of paired differences.
+The input has a `roster` keyed by unique team label with archive digest `sha`, `task`, `N` and `responses`. The `domain` map points from task to a distinct key in the books file. Each row of `items` supplies a globally unique integer `uid`, team `label`, `actor`, `source` (local, extra or message), Boolean `success`, inclusive response positions `start` and `end`, personal `turn` and `last_turn`, and panel strings `A` and `B` of three letters each. Use one-based clocks. Verify identities, receipts and hashes before binding. The command checks the supplied structure and reports reliability within each domain and persistence within each team. It cannot authenticate the input provenance.

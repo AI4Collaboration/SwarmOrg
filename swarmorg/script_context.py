@@ -4,15 +4,13 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from functools import lru_cache
-import json
 from pathlib import Path
 import posixpath
 import random
 import re
 import shlex
 
-from swarmorg import episodes, evidence, interaction, semantic
-from swarmorg.scoring import unique_fields
+from swarmorg import episodes, evidence, semantic
 
 # Limited shell syntax on purpose. A visible ancestor is not a runtime snapshot.
 HERE = re.compile(r"""<<\s*(['"]?)([a-zA-Z_]\w*)\1""")
@@ -286,17 +284,10 @@ def prepare(root, output, *, seed, batch_size=18, control_fraction=.25):
     """Build two masked work panels, plus separately batched no-context replications."""
     if not 1 <= batch_size <= 64 or not 0 <= control_fraction <= 1:
         raise ValueError("Invalid preparation parameters")
-    plan = json.loads((root / "plan.json").read_bytes(), object_pairs_hook=unique_fields)
-    if plan["measurement_sha256"] != evidence.file_sha256(Path(episodes.__file__)):
-        raise ValueError("Use original episode extractor")
-    ledger, inputs, roster, image, seen = [], [], [], None, set()
-    for pair, arm, folder in interaction.cells(root, plan):
-        path, reg, report = interaction.verify(folder, pair, arm, plan, image)
-        image, sha = reg["sandbox"]["image_id"], report["archive_sha256"]
-        if sha in seen:
-            raise ValueError("Repeated archive")
-        seen.add(sha)
-        roster.append(dict(pair=pair["pair_id"], arm=arm, sha=sha, responses=report["usage"]["responses"]))
+    ledger, inputs, roster = [], [], []
+    for path, reg, cohort in episodes.archives(root):
+        sha = cohort["sha"]
+        roster.append(cohort)
         for kind, ev, raw, suffix, n, meta in enrich(path, reg):
             if n != roster[-1]["responses"]:
                 raise ValueError("Unexpected archive clock")
@@ -327,7 +318,7 @@ def prepare(root, output, *, seed, batch_size=18, control_fraction=.25):
         raise ValueError("Overlapping IDs")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     evidence.write_json(output / "jobs.json", jobs)
-    evidence.write_json(output / "local-key.json", dict(schema=semantic.SCHEMA, plan_sha=semantic.digest(plan),
+    evidence.write_json(output / "local-key.json", dict(schema=semantic.SCHEMA, roster_sha=semantic.digest(roster),
                         roster=roster, ledger=ledger, jobs_sha=semantic.digest(jobs), mode="static-context-v1"))
     return Counter(r["source"] for r in ledger)
 

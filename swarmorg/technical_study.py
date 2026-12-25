@@ -1,10 +1,10 @@
-"""Replay the primary paired contrasts on de-identified, already bound technical ratings."""
+"""Measure technical specialization per cohort using de-identified, bound ratings."""
 import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
 
-from swarmorg import episodes, evidence, specialization, technical
+from swarmorg import evidence, specialization, technical
 from swarmorg.scoring import unique_fields
 
 
@@ -15,17 +15,9 @@ def validate(data, books):
             or set(domains) != {z["task"] for z in roster.values()}
             or len(set(domains.values())) != len(domains) or set(domains.values()) != set(books)):
         raise ValueError("Archive or dictionary mismatch")
-    pairs = defaultdict(dict)
-    signature = {}
-    for team, z in roster.items():
-        key, arm = z["pair"], z["arm"]
-        ids = tuple(z[k] for k in ("model", "task", "repeat", "N"))
-        if (signature.setdefault(key, ids) != ids or arm in pairs[key] or z["responses"] < 4
-                or z["N"] < 1 or not z["sha"]):
-            raise ValueError("Invalid pair")
-        pairs[key][arm] = team
-    if any(set(v) != {"interactive", "independent"} for v in pairs.values()):
-        raise ValueError("Missing arm")
+    for z in roster.values():
+        if z["responses"] < 4 or z["N"] < 1 or not z["sha"]:
+            raise ValueError("Invalid cohort")
     seen = set()
     actors = defaultdict(set)
     batches = defaultdict(list)
@@ -46,7 +38,6 @@ def validate(data, books):
         raise ValueError("Check members and team coverage")
     for (book, kind, _), rows in batches.items():
         technical.validate(rows, {r[0] for r in rows}, books[book], kind)
-    return pairs
 
 
 def work(row, axis, *, panel=None):
@@ -60,8 +51,8 @@ def work(row, axis, *, panel=None):
 
 
 def study(data, books):
-    """All contrasts are interactive minus independent. Unknown codes stay in agreement."""
-    pairs = validate(data, books)
+    """Report persistence and agreement. Unknown codes stay in agreement."""
+    validate(data, books)
     roster = data["roster"]
     results = {}
     for axis, column in (("M", 0), ("O", 1)):
@@ -77,27 +68,13 @@ def study(data, books):
             if x:
                 local[team].append(x)
         runs = {team: specialization.measure(local[team], z["responses"]) for team, z in roster.items()}
-        gaps = {}
-        for pair, names in pairs.items():
-            a, b = (runs[names[k]]["persistence"] for k in ("interactive", "independent"))
-            gaps[pair] = a-b if a is not None and b is not None else None
         agreement = {}
         for task in data["domain"]:
             rows = ratings[task]
             identified = [v for v in rows if not set(v) & {technical.OUTSIDE, technical.UNKNOWN}]
             agreement[task] = dict(full=specialization.reliability(rows),
                                    identified=specialization.reliability(identified))
-        results[axis] = dict(agreement=agreement, teams=runs, gaps=gaps,
-                             test=episodes.paired_test(list(gaps.values())))
-    # Preserve both planned hypotheses even if one is entirely missing.
-    floor = 0
-    for i, p in enumerate(sorted((v["test"] for v in results.values()),
-                                 key=lambda v: v["p"] if v["p"] is not None else 1)):
-        if p["p"] is None:
-            p["holm"] = None
-        else:
-            floor = min(1, max(floor, (2-i)*p["p"]))
-            p["holm"] = floor
+        results[axis] = dict(agreement=agreement, teams=runs)
     return results
 
 

@@ -135,15 +135,16 @@ class ForecastTests(unittest.TestCase):
         self.assertFalse(relay.prefer_at(hist, 9, total=36, mode="previous"))
         self.assertEqual(relay.prefer_at(hist, 10, total=36, mode="previous"), before)
 
-    def test_study_missing_and_duplicate_arms(self):
-        key = dict(roster=[dict(arm="interactive", sha="archive", pair="one", responses=36)])
+    def test_study_single_swarm_missing_and_duplicate_archives(self):
+        key = dict(roster=[dict(sha="archive", responses=36)])
         rows = make(["OBV"]*4)
-        self.assertRaises(ValueError, dy.study, key, rows)
+        self.assertEqual(len(dy.study(key, rows)["runs"]), 1)
         key["roster"].append(dict(key["roster"][0], sha="other"))
-        rows += [dict(r, sha="other") for r in rows]
         self.assertRaises(ValueError, dy.study, key, rows)
-        key["roster"][1]["arm"] = "independent"
-        self.assertEqual(dy.study(key, rows)["primary"]["n"], 1)
+        rows += [dict(r, sha="other") for r in rows]
+        self.assertEqual(len(dy.study(key, rows)["runs"]), 2)
+        key["roster"][1]["sha"] = "archive"
+        self.assertRaises(ValueError, dy.study, key, rows)
 
 
 class RelayTests(unittest.TestCase):

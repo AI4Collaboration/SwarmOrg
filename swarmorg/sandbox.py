@@ -32,7 +32,7 @@ ACTOR_LOCKS: dict[str, threading.Lock] = {}
 ACTOR_TURNS = {}
 MASKED: dict[str, dict[str, int]] = {}
 STOPPING = threading.Event()
-PAIRED = False
+ISOLATED = False
 REMOTE = None
 
 def emit(obj: dict) -> None:
@@ -213,19 +213,18 @@ def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: 
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     err_file = home / "err.log"
     sh = f"set -eu; mkdir -p /workspace /tmp; mount -t tmpfs -o size={ws_mb}m,nosuid,nodev,mode=1777 tmpfs /workspace; mount -t tmpfs -o size={tmp_mb}m,nosuid,nodev,mode=1777 tmpfs /tmp; echo $$; exec sleep 172900 >/dev/null"
-    # In the paired study both arms get private scratch, sockets and IPC. Keep
-    # the daemon's export volume outside the actor view except for the shared
-    # project in the interactive condition.
+    # Portfolio members get private scratch, sockets and IPC. Only the
+    # project directory is shared across members.
     namespaces = ["--mount", "--propagation", "private"]
     if arm:
         namespaces.extend(["--net", "--ipc"])
         private = "set -eu; "
-        if arm in ("interactive", "artifacts"):
+        if arm == "interactive":
             private += f"mkdir {home}/project; mount --bind {PROJECT} {home}/project; "
         for path, size in (("/var/tmp", tmp_mb), ("/dev/shm", 64)):
             private += f"mount -t tmpfs -o size={size}m,nosuid,nodev,mode=1777 tmpfs {path}; "
         private += "mount -t mqueue mqueue /dev/mqueue; "
-        if arm in ("interactive", "artifacts"):
+        if arm == "interactive":
             private += f"mkdir -p {PROJECT}; mount --bind {home}/project {PROJECT}; "
         sh = private + sh
     # Cover the entire task-specific subtree before the first actor can run.
@@ -306,9 +305,9 @@ def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.
         time.sleep(0.005)
 
 def handle_bootstrap(msg: dict) -> dict:
-    global PAIRED, REMOTE
+    global ISOLATED, REMOTE
     arm = msg.get("interaction_arm")
-    PAIRED = bool(arm)
+    ISOLATED = bool(arm)
     Path("/run/swarmorg").mkdir(mode=0o700, parents=True, exist_ok=True)
     subprocess.run(["mount", "-o", "remount,hidepid=2", "/proc"], capture_output=True)
     PROJECT.mkdir(parents=True, exist_ok=True)
@@ -318,7 +317,7 @@ def handle_bootstrap(msg: dict) -> dict:
         # Bootstrap an empty bare remote before any participant runs. No host
         # checkout, hook or credential is exposed to the shared workspace.
         REMOTE = str(PROJECT / "shared.git")
-        if msg["repository"] != REMOTE or arm not in ("interactive", "artifacts"):
+        if msg["repository"] != REMOTE or arm != "interactive":
             raise ValueError("Invalid shared repository")
         git = ["git", "-C", REMOTE]
         subprocess.run(["git", "init", "--bare", "--initial-branch=main", "--template=", REMOTE],
@@ -408,7 +407,7 @@ def handle_exec(msg: dict) -> dict:
         os.fchown(sfd, uid, uid); os.fchmod(sfd, 0o400)
         argv = [
             "nsenter", f"--mount=/proc/{ns_pid}/ns/mnt",
-            *([f"--net=/proc/{ns_pid}/ns/net", f"--ipc=/proc/{ns_pid}/ns/ipc"] if PAIRED else []),
+            *([f"--net=/proc/{ns_pid}/ns/net", f"--ipc=/proc/{ns_pid}/ns/ipc"] if ISOLATED else []),
             "--wdns=/workspace", "--",
             "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--no-new-privs",
             "env", "-i", "HOME=/workspace", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -751,12 +750,11 @@ class SwarmOrgSandbox:
 
     def _start(self) -> dict[str, Any]:
         t0, sb = time.monotonic(), self.cfg["sandbox"]
-        arm = self.cfg.get("interaction_arm") or ("interactive" if self._portfolio else None)
-        modes = {None: "native", "interactive": "native", "independent": "independent"}
-        if self._portfolio:
-            modes.update(artifacts="artifacts", solo="independent")
-        if (arm not in modes or self.inputs["comms_mode"] != modes[arm]
-                or bool(self.inputs.get("repository")) != (self._portfolio and arm in ("interactive", "artifacts"))):
+        arm = ("solo" if self.population == 1 else "interactive") if self._portfolio else None
+        mode = "solo" if arm == "solo" else "native"
+        if (self.cfg.get("interaction_arm", arm) != arm or self.inputs["comms_mode"] != mode
+                or self.cfg["comms"]["mode"] != mode
+                or bool(self.inputs.get("repository")) != (arm == "interactive")):
             raise ValueError("Mismatched workspace isolation")
         masked = {}
         if self._portfolio:

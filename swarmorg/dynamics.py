@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from statistics import mean
 
-from swarmorg import episodes, evidence, interaction, semantic_analysis as analysis
+from swarmorg import evidence, semantic_analysis as analysis
 from swarmorg.semantic import FUNCTIONS
 from swarmorg.scoring import unique_fields
 
@@ -112,7 +112,7 @@ def past(history, before, *, limit=None, after=0, minimum=2, strength=4):
 
 def study(key, rows):
     roster = {r["sha"]: r for r in key["roster"]}
-    groups, pairs = defaultdict(list), defaultdict(dict)
+    groups = defaultdict(list)
     if len(roster) != len(key["roster"]):
         raise ValueError("Repeated archive")
     for row in rows:
@@ -128,17 +128,7 @@ def study(key, rows):
         old = analysis.measure(hist, meta["responses"])
         roles = analysis.stable(hist, meta["responses"])
         runs.append(dict(**meta, windows=q, previous=old, stability=roles))
-        pair = pairs[meta["pair"]]
-        if meta["arm"] in pair:
-            raise ValueError("Repeated condition")
-        pair[meta["arm"]] = q["delta"]
-    gaps = []
-    for pair in pairs.values():
-        if set(pair) != set(interaction.ARMS):
-            raise ValueError("Incomplete pair")
-        left, right = (pair[k] for k in interaction.ARMS)
-        gaps.append(None if None in (left, right) else left-right)
-    return dict(runs=runs, primary=episodes.paired_test(gaps))
+    return dict(runs=runs)
 
 
 def main():

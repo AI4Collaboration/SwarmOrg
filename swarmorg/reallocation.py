@@ -410,7 +410,7 @@ def analyze(path, *, annotations=None, export=False):
     path = Path(path)
     digest = evidence.verified_archive_digest(path, require_complete=True)
     report = analyze_cohort(path, include_scores=True, audit_turns=True)
-    if (report["task"] != "portfolio" or not report["complete"] or report["model_identity"] != "matched"
+    if (report["task"] != "portfolio" or not report["complete"] or report.get("model_identity") not in ("matched", "external")
             or report["archive_sha256"] != digest):
         raise ValueError("Expected one verified, complete portfolio")
     progress = report["progress"]
@@ -451,10 +451,11 @@ def analyze(path, *, annotations=None, export=False):
     links = handoffs(jobs, opens, sources)
     work = [dict(actor=a, turn=t, seq=clock[a, t], project=labels[0]) for a in actors
             for t, labels in technical[a].items() if len(labels) == 1]
-    contacts = reciprocal_contacts(messages, actors, clock, cap) if report.get("interaction_arm") == "interactive" else None
+    contacts = reciprocal_contacts(messages, actors, clock, cap) if report["comms_mode"] == "native" else None
     if contacts is not None:
         contacts["late_submissions"] = contact_alignment(contacts, panel)
     out = dict(schema="swarmorg-reallocation-v1", archive_sha256=digest, arm=report.get("interaction_arm"),
+               model_identity=report["model_identity"],
                projects=projects, cap=cap, members=panel, jobs=jobs, handoffs=links, explicit_work=work,
                message_count=len(messages), contacts=contacts, changes=None, confirmations=None,
                **switch_counts(progress["candidates"]))

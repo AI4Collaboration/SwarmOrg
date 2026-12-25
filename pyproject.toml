@@ -14,7 +14,6 @@ swarmorg-run = "swarmorg.run:main"
 swarmorg-analyze = "swarmorg.analyze:main"
 swarmorg-ablation = "swarmorg.ablation:main"
 swarmorg-paired = "swarmorg.paired:main"
-swarmorg-interaction = "swarmorg.interaction:main"
 swarmorg-portfolio-study = "swarmorg.portfolio_study:main"
 swarmorg-episodes = "swarmorg.episodes:main"
 

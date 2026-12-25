@@ -178,7 +178,7 @@ class SandboxTests(unittest.TestCase):
 
 
 class SandboxDockerTests(unittest.TestCase):
-    def test_portfolio_material_release_and_isolation_in_all_conditions(self):
+    def test_portfolio_material_release_and_isolation(self):
         # Two unrelated catalog directories, two opening times. A participant
         # must not get the statement, tester, examples or dev data by shell.
         cfg = load_config()
@@ -192,7 +192,7 @@ class SandboxDockerTests(unittest.TestCase):
                   "test -s ale/ahc002/dev/0000.txt; test ! -w ale/ahc002/statement_en.md; "
                   "test ! -r adrs/llm_sql/dev/beer.csv")
 
-        async def exercise(sb, shared):
+        async def exercise(sb):
             first, second = sb.inputs["actors"]
 
             async def check(actor, cmd):
@@ -212,21 +212,16 @@ class SandboxDockerTests(unittest.TestCase):
                                    "test ! -r /workspace/alias/statement_en.md")
                 self.assertEqual((await sb.snapshot(first, "adrs-cant-be-late"))["candidate"], "private\n")
                 self.assertNotIn("candidate", await sb.snapshot(second, "adrs-cant-be-late"))
-                if shared:
-                    await check(first, f"echo shared > {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
-                    await check(second, f"grep -qx shared {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
-                    # An in-flight shell cannot see another user's unmask.
-                    async with asyncio.timeout(10):
-                        watcher = asyncio.create_task(check(first,
-                            f"touch {PROJECT}/ready; until test -e {PROJECT}/go; do sleep .01; done; " + early))
-                        await check(second, f"until test -e {PROJECT}/ready; do sleep .01; done")
-                        clock.monotonic.return_value = 1120.
-                        await check(second, midway + f"; touch {PROJECT}/go")
-                        await watcher
-                else:
-                    await check(first, f"test ! -e {PROJECT}")
-                    await check(second, f"test ! -e {PROJECT}")
-
+                await check(first, f"echo shared > {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
+                await check(second, f"grep -qx shared {PROJECT}/proof; test -d {portfolio.REPOSITORY}")
+                # An in-flight shell cannot see another user's unmask.
+                async with asyncio.timeout(10):
+                    watcher = asyncio.create_task(check(first,
+                        f"touch {PROJECT}/ready; until test -e {PROJECT}/go; do sleep .01; done; " + early))
+                    await check(second, f"until test -e {PROJECT}/ready; do sleep .01; done")
+                    clock.monotonic.return_value = 1120.
+                    await check(second, midway + f"; touch {PROJECT}/go")
+                    await watcher
                 clock.monotonic.return_value = 1120.
                 await check(first, midway + "; test -r /workspace/alias/statement_en.md")
                 await check(first, midway)  # no second unmount of an already open asset
@@ -234,21 +229,14 @@ class SandboxDockerTests(unittest.TestCase):
                 final = "test -s adrs/llm_sql/dev/beer.csv; test -s ale/ahc002/statement_en.md"
                 await asyncio.gather(check(first, final), check(second, final))
 
-        images = set()
-        for arm, mode in (("independent", "independent"), ("artifacts", "artifacts"), ("interactive", "native")):
-            with self.subTest(arm=arm):
-                cfg["interaction_arm"] = arm
-                cfg["comms"]["mode"] = mode
-                inputs = portfolio.build_inputs(objective, 2, turns=50, timeout=30, seconds=7200, comms_mode=mode)
-                sb = sandbox.SwarmOrgSandbox(inputs, cfg)
-                try:
-                    info = sb.start()
-                    self.assertRegex(info["public_sha256"], r"^[a-f0-9]{64}$")
-                    images.add(info["public_sha256"])
-                    asyncio.run(exercise(sb, arm != "independent"))
-                finally:
-                    sb.close()
-        self.assertEqual(len(images), 1)
+        inputs = portfolio.build_inputs(objective, 2, turns=50, timeout=30, seconds=7200)
+        sb = sandbox.SwarmOrgSandbox(inputs, cfg)
+        try:
+            info = sb.start()
+            self.assertRegex(info["public_sha256"], r"^[a-f0-9]{64}$")
+            asyncio.run(exercise(sb))
+        finally:
+            sb.close()
 
     def test_highs_default_thread_count_at_pilot_concurrency(self):
         # Exercise the installed wrapper as an ordinary sandbox user. No solver

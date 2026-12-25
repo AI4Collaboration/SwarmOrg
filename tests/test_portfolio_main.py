@@ -54,22 +54,22 @@ class Design(unittest.TestCase):
                 self.assertNotEqual(x["inputs"][arm]["tools_sha256"], y["inputs"][arm]["tools_sha256"])
         self.assertNotIn("shell_running", run.cohort_tools(dict(base, portfolio_tasks=bundles()[0]))[0]["function"]["description"])
 
-    def test_balanced_quartets(self):
+    def test_balanced_solo_swarm_pairs(self):
         cfg = config()
         original = deepcopy(cfg)
         plan, jobs = study.plan_main(cfg, ["sol", "terra"], bundles=bundles(), seed=7281)
         self.assertEqual(cfg, original)
         self.assertEqual(plan, study.plan_main(cfg, ["sol", "terra"], bundles=bundles(), seed=7281)[0])
-        self.assertEqual(len(jobs), 96)
-        self.assertEqual(plan["max_member_responses"], 30000)
-        self.assertEqual(plan["populations"], dict(solo=1, independent=8, artifacts=8, interactive=8))
+        self.assertEqual(len(jobs), 48)
+        self.assertEqual(plan["max_member_responses"], 10800)
+        self.assertEqual(plan["populations"], dict(solo=1, interactive=8))
         self.assertTrue(plan["minimal_comms"])
         self.assertEqual(plan["portfolio"]["dev_case_workers"], 2)
         self.assertTrue(plan["portfolio"]["separate_local_checks"])
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
         self.assertEqual(len(study.preflight(root, plan, jobs)[0]), 24)
         cells = list(study.cells(root, plan, jobs))
-        self.assertEqual(len(set(folder for _, _, folder in cells)), 96)
+        self.assertEqual(len(set(folder for _, _, folder in cells)), 48)
         self.assertFalse(root.exists())
         for model in plan["models"]:
             blocks = [b for b in plan["blocks"] if b["model"] == model]
@@ -77,12 +77,12 @@ class Design(unittest.TestCase):
                 group = [b for b in blocks if b["repeat"] == rep]
                 self.assertEqual(Counter(t for b in group for t in b["projects"]), Counter(TASKS))
                 for col in zip(*(b["order"] for b in group)):
-                    self.assertEqual(set(col), set(study.MAIN_SIZES))
+                    self.assertEqual(Counter(col), {"solo": 2, "interactive": 2})
             for i in range(1, 5):
                 for col in zip(*(b["projects"] for b in blocks if b["bundle"] == i)):
                     self.assertEqual(set(col), set(bundles()[i-1]))
         for b in plan["blocks"]:
-            self.assertEqual(len({b["inputs"][a]["prompt_sha256"] for a in study.ARMS}), 1)
+            self.assertEqual(set(b["inputs"]), {"solo", "interactive"})
             objective = None
             for a, ident in b["ids"].items():
                 c, row = jobs[ident]
@@ -122,7 +122,7 @@ class Design(unittest.TestCase):
                 self.assertNotRegex(prompt.lower(), "speciali[sz]|roles?|leaders?|divide|workflow|assign")
                 self.assertEqual("Work together" in prompt, n == 8)
                 self.assertEqual("only participant" in prompt, n == 1)
-                self.assertEqual(bool(inp["repository"]), a in ("interactive", "artifacts"))
+                self.assertEqual(bool(inp["repository"]), a == "interactive")
                 tools = [t["function"]["name"] for t in run.cohort_tools(c)]
                 self.assertEqual(tools[1:-3], ["send", "read"] if a == "interactive" else [])
                 self.assertNotRegex(files["/workspace/environment.txt"], r"#channel|list_channels|send_message")
@@ -143,7 +143,7 @@ class Design(unittest.TestCase):
             with patch("sys.argv", args), redirect_stdout(output):
                 study.main()
             preview = json.loads(output.getvalue())
-            self.assertEqual((preview["pending"], preview["scheduled"]), (16, 4))
+            self.assertEqual((preview["pending"], preview["scheduled"]), (8, 2))
             for wrong in (args[:-1], args + ["--execute"], args + ["--execute", "--analyze"]):
                 with patch("sys.argv", wrong), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                     study.main()
@@ -156,7 +156,7 @@ class Design(unittest.TestCase):
         plan, jobs = study.plan_main(cfg, ["sol"], **args)
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
         for key, value in (("max_turns_per_agent", 60), ("response_bash_seconds", 46),
-                           ("portfolio_main", dict(study.MAIN_SIZES, independent=16)),
+                           ("portfolio_main", dict(study.MAIN_SIZES, interactive=16)),
                            ("portfolio", dict(cfg["portfolio"], freeze_on_acceptance=True)),
                            ("portfolio", dict(cfg["portfolio"], dev_case_workers=1)),
                            ("portfolio", dict(cfg["portfolio"], separate_local_checks=False))):
@@ -177,13 +177,13 @@ class Design(unittest.TestCase):
         with self.assertRaises(ValueError):
             study.materials(solo, 8)
         with self.assertRaises(ValueError):
-            study.materials(jobs[b["ids"]["independent"]][0], 1)
+            study.materials(jobs[b["ids"]["interactive"]][0], 1)
         with self.assertRaises(ValueError):
             run._prepare([dict(row, task=b["projects"][0])], solo, root)
         with self.assertRaises(ValueError):
             run.build_suite_plan(cfg=settings.load_config(), models=[row["model_cfg"]], populations=[1])
         todo, _ = study.preflight(root, plan, jobs)
-        self.assertEqual(len(list(study.pending_blocks(todo, root, 1))[0]), 4)
+        self.assertEqual(len(list(study.pending_blocks(todo, root, 1))[0]), 2)
         root.mkdir()
         (root / "plan.json").write_text(json.dumps(plan))
         (root / "PAUSE").touch()
@@ -193,13 +193,13 @@ class Design(unittest.TestCase):
 class Allocation(unittest.TestCase):
     def test_paired_deltas_never_impute_solo_specialization(self):
         rows = {a: dict(metrics=dict(public_score=i, work_excess=None if a == "solo" else i * .1))
-                for i, a in enumerate(["solo", "independent", "artifacts", "interactive"])}
+                for i, a in enumerate(["solo", "interactive"])}
         diff = study.contrasts(rows)
-        self.assertEqual(diff["interactive_minus_solo"]["public_score"], 3)
+        self.assertEqual(diff["interactive_minus_solo"]["public_score"], 1)
         self.assertIsNone(diff["interactive_minus_solo"]["work_excess"])
-        self.assertAlmostEqual(diff["interactive_minus_independent"]["work_excess"], .2)
-        self.assertAlmostEqual(diff["artifacts_minus_independent"]["work_excess"], .1)
-        self.assertAlmostEqual(diff["interactive_minus_artifacts"]["work_excess"], .1)
+        self.assertEqual(set(diff), {"interactive_minus_solo"})
+        with self.assertRaises(ValueError):
+            study.contrasts(dict(rows, extra=rows["interactive"]))
 
     def test_unattributed_and_ambiguous_work(self):
         messages = []
@@ -287,10 +287,10 @@ class SoloDocker(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(report["ownership"]["work"]["excess"])
         self.assertEqual(report["ownership"]["projects"]["open-cap-set"]["selected"]["job_id"], "j1")
         todo, used = study.preflight(root, plan, jobs)
-        self.assertEqual(sum(map(len, todo.values())), 15)
+        self.assertEqual(sum(map(len, todo.values())), 7)
         self.assertEqual(used, 40)
         reviewed = study.review(root, plan, jobs)
         self.assertTrue(all(r["contrasts"] is None for r in reviewed["blocks"]))
         current, = [r for r in reviewed["blocks"] if r["arms"]]
         self.assertEqual(current["arms"]["solo"]["metrics"]["covered"], 1)
-        self.assertEqual(set(current["missing"]), set(study.ARMS))
+        self.assertEqual(set(current["missing"]), {"interactive"})

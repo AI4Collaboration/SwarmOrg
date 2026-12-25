@@ -142,24 +142,13 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.plan()
 
-    def test_preview_and_matched_study_override(self):
+    def test_coverage_preview_worker_override(self):
         args = ["preview", "--config", str(EXAMPLES / "portfolio-short.json"), "--models", *MODELS,
-                "--workers", "2"]
-        with tempfile.TemporaryDirectory() as tmp, patch.object(run, "execute_matrix") as execute:
-            for module, extra in [(cover, ["--bundles", str(EXAMPLES / "portfolio-bundles.json")]),
-                                  (study, ["--out", str(Path(tmp) / "new"), "--tasks", *self.bundles[0], "--populations", "16", "--seed", "7",
-                                           "--repeats", "1"])]:
-                with patch("sys.argv", args + extra), redirect_stdout(io.StringIO()) as out:
-                    module.main()
-                blocks = json.loads(out.getvalue())["blocks"]
-                if module is cover:
-                    self.assertEqual([b["workers"] for b in blocks], [2] * 4)
-                else:
-                    expected = deepcopy(self.cfg)
-                    expected["portfolio"]["workers"] = 2
-                    plan, _ = study.plan_blocks(expected, MODELS, tasks=self.bundles[0], population=16,
-                                                seed=7, repeats=1)
-                    self.assertEqual(blocks, plan["blocks"])
+                "--workers", "2", "--bundles", str(EXAMPLES / "portfolio-bundles.json")]
+        with patch.object(run, "execute_matrix") as execute, patch("sys.argv", args), \
+                redirect_stdout(io.StringIO()) as out:
+            cover.main()
+            self.assertEqual([b["workers"] for b in json.loads(out.getvalue())["blocks"]], [2] * 4)
             execute.assert_not_called()
 
     async def test_four_jobs_one_budget_and_no_automatic_repeats(self):

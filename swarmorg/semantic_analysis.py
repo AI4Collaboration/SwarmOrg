@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import mean
 
-from swarmorg import episodes, evidence, interaction, semantic
+from swarmorg import episodes, evidence, semantic
 from swarmorg.scoring import unique_fields
 
 
@@ -39,6 +39,8 @@ def link(key, jobs, receipts):
     """Enforce distinct masks, matched evidence and exactly one complete answer per panel."""
     if key["schema"] != semantic.SCHEMA or semantic.digest(jobs) != key["jobs_sha"]:
         raise ValueError("Changed jobs")
+    if "roster_sha" in key and key["roster_sha"] != semantic.digest(key["roster"]):
+        raise ValueError("Changed cohort roster")
     ledger = key["ledger"]
     crosswalk = {row[p]: (p, row["source"], row["text_hash"]) for row in ledger for p in "AB"}
     if len(crosswalk) != len(ledger)*2:
@@ -168,24 +170,14 @@ def study(key, rows):
     roster = key["roster"]
     if len(groups) != len(roster) or set(groups) != {r["sha"] for r in roster}:
         raise ValueError("Cohort mismatch")
-    out, by_pair = [], defaultdict(dict)
+    out = []
     for cohort in roster:
         total = cohort["responses"]
         history = samples(groups[cohort["sha"]])
         res = measure(history, total)
         roles = stable(history, total)
         out.append({**cohort, "main": res, "stable": roles})
-        pair = by_pair[cohort["pair"]]
-        if cohort["arm"] in pair:
-            raise ValueError("Duplicate arm")
-        pair[cohort["arm"]] = res["delta"]
-    diffs = []
-    for pair in by_pair.values():
-        if set(pair) != set(interaction.ARMS):
-            raise ValueError("Incomplete pair")
-        a, b = (pair[k] for k in interaction.ARMS)
-        diffs.append(a-b if None not in (a, b) else None)
-    return dict(agreement=agreement_report(rows), runs=out, paired=episodes.paired_test(diffs))
+    return dict(agreement=agreement_report(rows), runs=out)
 
 
 def main():

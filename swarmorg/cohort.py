@@ -53,6 +53,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     """Use only the registered settings for this attempt."""
     ccfg = registration["comms"]
     population = registration["population"]
+    solo = population == 1 and inputs["task_id"] == "portfolio"
+    if ccfg["mode"] != ("solo" if solo else "native"):
+        raise ValueError("Communication must match the cohort size")
     t0 = timeline.start_ns / 1e9
     bus = MessageBus(inputs["actors"], max_read_chars=ccfg["max_read_chars"], start=t0,
                      minimal=minimal_comms(registration))
@@ -131,8 +134,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             return pay
         if service and name in ("submit_evaluation", "wait", "project_status"):
             return await service.dispatch(actor, usage[actor]["responses"], name, args)
-        if ccfg["mode"] != "native":
-            return {"ok": False, "error": "Messaging is unavailable" if service else "Only bash is available"}
+        if solo:
+            return {"ok": False, "error": "Messaging is unavailable"}
         if bus.minimal or name == "send_message":
             receipt = (bus.minimal_call(actor, name, args) if bus.minimal else
                        bus.send_message(actor, args.get("to"), args.get("body"), args.get("subject")))

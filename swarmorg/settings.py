@@ -54,7 +54,7 @@ def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) 
                         raise ValueError("Only comms.minimal can be overridden")
                 cfg[key].update(value)
                 minimal_comms(cfg)
-            elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "portfolio_main",
+            elif key in ("default_suite", "pilot", "turn_ablation", "portfolio_main",
                          "portfolio_extra_models", "focused", "repeats", "oss_only"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
@@ -145,6 +145,12 @@ def response_bash_override(cfg):
     if type(value) not in (float, int) or not 0 < value < math.inf:
         raise ValueError("response_bash_seconds must be finite and positive")
     return {"response_bash_seconds": value}
+
+
+def set_solo(cfg):
+    """A singleton portfolio has no peers or shared resources."""
+    cfg["interaction_arm"] = "solo"
+    cfg["comms"].update(mode="solo", unread_badge=False, minimal=False)
 
 
 def minimal_comms(cfg):

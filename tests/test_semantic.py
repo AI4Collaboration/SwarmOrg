@@ -19,9 +19,9 @@ def four(patterns, *, length=3):
 class SemanticBindingTests(unittest.TestCase):
     def test_mask(self):
         raw = ("/workspace/f /var/tmp/exports/project/R083.cpp Research04 "
-               "independent2 terra SOL score=34.6 https://private.invalid")
+               "solo2 terra SOL opus sonnet astra score=34.6 https://private.invalid")
         masked = s.mask(raw)
-        for token in ("Research", "R08", "exports", "independent", "terra", "SOL", "34.6", "https"):
+        for token in ("Research", "R08", "exports", "solo", "terra", "SOL", "opus", "sonnet", "astra", "34.6", "https"):
             self.assertNotIn(token, masked)
         self.assertNotRegex(s.mask("Research03 0.12345", message=True), r"\d")
         self.assertRaises(ValueError, s.mask, "api_key=do-not-transmit")
@@ -46,6 +46,7 @@ class SemanticBindingTests(unittest.TestCase):
         self.assertRaises(ValueError, a.link, key, jobs, results[:1])
         self.assertRaises(ValueError, a.link, key, jobs, results[::-1])
         self.assertRaises(ValueError, a.link, key, jobs, [results[0], dict(results[1], model="A")])
+        self.assertRaises(ValueError, a.link, dict(key, roster_sha="changed", roster=[]), jobs, results)
         key["ledger"][0]["text_hash"] = s.digest("tampered")
         self.assertRaises(ValueError, a.link, key, jobs, results)
 
@@ -100,9 +101,11 @@ class SemanticFunctionTests(unittest.TestCase):
 
     def test_whole_swarms(self):
         rows, roster = [], []
-        for arm, phases in [("interactive", ["OOO", "OOO", "BVR", "BVR"]), ("independent", ["OOO"]*4)]:
-            rows.extend(dict(r, sha=arm) for r in four(phases))
-            roster.append(dict(pair="p", arm=arm, sha=arm, responses=36))
-        test = a.study(dict(roster=roster), rows)["paired"]
-        self.assertEqual((test["n"], test["positive"], test["p"]), (1, 1, 1))
+        for sha, phases in [("first", ["OOO", "OOO", "BVR", "BVR"]), ("next", ["OOO"]*4)]:
+            rows.extend(dict(r, sha=sha) for r in four(phases))
+            roster.append(dict(sha=sha, responses=36))
+        runs = a.study(dict(roster=roster), rows)["runs"]
+        self.assertGreater(runs[0]["main"]["delta"], 0)
+        self.assertEqual(runs[1]["main"]["delta"], 0)
+        self.assertEqual(a.study(dict(roster=roster[:1]), rows[:36])["runs"], runs[:1])
         self.assertRaises(ValueError, a.study, dict(roster=roster[:1]), rows)

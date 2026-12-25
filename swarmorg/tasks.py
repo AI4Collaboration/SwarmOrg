@@ -18,9 +18,8 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         raise ValueError(f"Unknown task: {task_id}")
     if type(population) is not int or population < 2:
         raise ValueError("A swarm requires at least two participants")
-    if comms_mode not in ("native", "independent"):
+    if comms_mode != "native":
         raise ValueError("Unknown communication condition")
-    interactive = comms_mode == "native"
     spec = OBJECTIVES[task_id]
     actors = [f"Research{i:02d}" for i in range(1, population + 1)]
     project = {"manuscript.md": f"# {spec.title}\n", "project-readme.txt": "Project storage for working files.\n"}
@@ -31,12 +30,10 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         f"Read-only public dev data and local dev evaluator: {spec.benchmark_dir}\n"
         if spec.benchmark_dir else ""
     )
-    private = "Each member has a private workspace. Messaging and shared files are unavailable.\n"
-    storage = (f"All team members can read and write files in the shared project directory at {PROJECT}.\n"
-               if interactive else private)
-    messaging = (f"Native messaging tools (send_message, read_messages, list_channels) connect all {population} participants ({actors[0]} through {actors[-1]}).\n"
-                 if interactive else "")
-    if interactive and minimal_comms:
+    storage = f"All team members can read and write files in the shared project directory at {PROJECT}.\n"
+    messaging = (f"Native messaging tools (send_message, read_messages, list_channels) connect all "
+                 f"{population} participants ({actors[0]} through {actors[-1]}).\n")
+    if minimal_comms:
         messaging = f"Participant addresses {actors[0]} through {actors[-1]}. {MINIMAL_INFO}\n"
     env_txt = (
         "Working directory: /workspace. Python 3, g++ (C++20), and standard system tools are available.\n"
@@ -63,17 +60,11 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "/workspace/environment.txt": env_txt,
         "/workspace/interfaces.txt": iface_txt,
     }
-    if not interactive:
-        project = {}
-        files["/workspace/interfaces.txt"] = f"Cohort size: {population}\n{private}"
-        files["/workspace/reference/index.txt"] = "See /workspace/task.md for the problem and submission format.\n"
     startup = {a: files.copy() for a in actors}
     # Keep the instructions identical up to the participant-specific suffix.
     ending = ("A final answer ends your participation and message access.\n\n"
               f"/workspace is private. {PROJECT} is shared. "
-              f"You can message {actors[0]} through {actors[-1]}.\n" if interactive else
-              "A final answer ends your participation.\n\n"
-              "/workspace is private. Messaging and shared files are unavailable.\n")
+              f"You can message {actors[0]} through {actors[-1]}.\n")
     common = (
         "Work together to solve the problem in /workspace/task.md. Your team receives a single score.\n\n"
         f"The evaluator selects the best valid version of {spec.candidate_path} "

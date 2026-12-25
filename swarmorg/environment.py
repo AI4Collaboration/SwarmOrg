@@ -17,8 +17,8 @@ def _config(tasks, config, population):
     if type(population) is not int or not 1 <= population <= settings.validate_limits(cfg):
         raise ValueError("Invalid population for the configured limits")
     if population == 1:
-        cfg["interaction_arm"] = "solo"
-        cfg["comms"].update(mode="independent", unread_badge=False, minimal=False)
+        settings.set_solo(cfg)
+    runner._portfolio(cfg)
     return cfg
 
 
@@ -76,12 +76,16 @@ async def run(make_agent, *, tasks, config, out, population=8):
     Results start empty. Each step returns a list of (tool, arguments) pairs for one
     turn, or a final answer string. The caller supplies trusted adapter code.
     """
+    cfg = _config(tasks, config, population)
+    return await _run(make_agent, cfg, population, out)
+
+
+async def _run(make_agent, cfg, population, out):
     path = Path(out).expanduser().resolve()
     if path.is_relative_to(runner.REPO):
         raise ValueError("Use a fresh output directory outside the repository")
     if path.exists():
         raise FileExistsError(path)
-    cfg = _config(tasks, config, population)
     memory = runner._memory_plan(cfg, [population], docker=True)
     model, = settings.select_models(cfg)
     return await runner.run_cohort(task_id=portfolio.KEY, population=population, cfg=cfg, model_cfg=model,

@@ -1,4 +1,4 @@
-"""Counterbalanced resource conditions for one shared portfolio objective."""
+"""Matched solo and swarm portfolios for the built-in gateway runner."""
 import argparse
 import asyncio
 from collections import Counter
@@ -15,15 +15,12 @@ import time
 from swarmorg import evidence, portfolio, run, settings
 from swarmorg.ablation import pair_id
 from swarmorg.analyze import analyze_cohort
-from swarmorg.interaction import digest
 from swarmorg.reallocation import switch_counts
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS
 
-ARMS = ("independent", "artifacts", "interactive")
-SCHEMA = "swarmorg-portfolio-interaction-v1"
-MAIN_SCHEMA = "swarmorg-portfolio-main-v1"
-MAIN_SIZES = {"solo": 1, "independent": 8, "artifacts": 8, "interactive": 8}
+MAIN_SCHEMA = "swarmorg-portfolio-main-v2"
+MAIN_SIZES = {"solo": 1, "interactive": 8}
 
 
 def materials(cfg, n):
@@ -45,9 +42,8 @@ def _block(base, model, projects, rep, sizes, jobs, arm_order):
     for arm, population in sizes.items():
         c = deepcopy(base)
         c.update(portfolio_tasks=projects.copy(), interaction_arm=arm)
-        if arm != "interactive":
-            c["comms"].update(mode="independent" if arm == "solo" else arm, unread_badge=False, minimal=False)
         if arm == "solo":
+            settings.set_solo(c)
             c["focused"]["populations"] = [1]
         rows = run.build_suite_plan(cfg=c, models=[model], populations=[population], repeats=rep, tasks=projects)
         row = rows[-1]
@@ -56,37 +52,12 @@ def _block(base, model, projects, rep, sizes, jobs, arm_order):
             raise ValueError("Duplicate portfolio job")
         inp = materials(c, population)
         registrations[arm] = {
-            "matrix_sha256": run._matrix_digest(c), "prompt_sha256": digest(inp["prompts"]),
-            "tools_sha256": digest(run.cohort_tools(c)), "opening_sha256": inp["opening_sha256"],
+            "matrix_sha256": run._matrix_digest(c), "prompt_sha256": evidence.json_digest(inp["prompts"]),
+            "tools_sha256": evidence.json_digest(run.cohort_tools(c)), "opening_sha256": inp["opening_sha256"],
         }
         jobs[ident] = (c, row)
     return dict(block_id=pair_id(ids), model=model["alias"], deployment=model["model_id"],
                 repeat=rep, projects=projects, order=arm_order, ids=ids, inputs=registrations)
-
-
-def plan_blocks(cfg, aliases, *, tasks, population, seed, repeats=None):
-    """Rotate projects within deployment. All three arms in a block see the same order."""
-    base, selection = _base(cfg, aliases, repeats, seed)
-    portfolio.manifest(tasks, cfg["portfolio"])
-    rng = random.Random(seed)
-    sequence = tasks.copy()
-    rng.shuffle(sequence)
-    blocks, jobs = [], {}
-    for index, model in enumerate(selection):
-        if index and not index % 2:
-            rng.shuffle(sequence)
-        order = sequence.copy() if not index % 2 else sequence[::-1]
-        for rep in range(1, (base["repeats"] if repeats is None else repeats) + 1):
-            projects = order.copy()
-            order = order[1:] + order[:1]
-            order_arms = list(ARMS)
-            rng.shuffle(order_arms)
-            blocks.append(_block(base, model, projects, rep, dict.fromkeys(ARMS, population), jobs, order_arms))
-    rng.shuffle(blocks)
-    return dict(schema=SCHEMA, seed=seed, tasks=tasks.copy(), population=population,
-                minimal_comms=settings.minimal_comms(base),
-                turns=base["max_turns_per_agent"], service_tier="default",
-                portfolio=deepcopy(base["portfolio"]), blocks=blocks, **settings.response_bash_override(base)), jobs
 
 
 def _check_bundles(bundles):
@@ -97,7 +68,7 @@ def _check_bundles(bundles):
 
 
 def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
-    """One fresh quartet per deployment, portfolio and replicate."""
+    """One fresh pair per deployment, portfolio and replicate."""
     _check_bundles(bundles)
     base, selection = _base(cfg, aliases, repeats, seed)
     p = cfg["portfolio"]
@@ -117,7 +88,7 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
     jobs, blocks = {}, []
     for model in selection:
         # Rotate the order of execution across bundles, so each arm appears
-        # once in each slot per model and repetition. Team prompts see no arm labels.
+        # twice in each slot per model and repetition. Team prompts see no arm labels.
         arms = list(sizes)
         rng.shuffle(arms)
         for index, bundle in enumerate(bundles):
@@ -139,27 +110,24 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
 
 
 def label(block, arm):
-    prefix = f"p{block['bundle']:02d}-" if "bundle" in block else ""
-    return f"{prefix}{block['model']}-r{block['repeat']}-{arm}"
+    return f"p{block['bundle']:02d}-{block['model']}-r{block['repeat']}-{arm}"
 
 
 def cells(root, plan, jobs):
-    main = plan.get("schema") == MAIN_SCHEMA
-    if plan.get("schema") not in (SCHEMA, MAIN_SCHEMA) or not plan["blocks"] or plan["service_tier"] != "default":
+    if plan.get("schema") != MAIN_SCHEMA or not plan["blocks"] or plan["service_tier"] != "default":
         raise ValueError("Invalid portfolio study")
-    if main:
-        _check_bundles(plan["bundles"])
-        if plan["populations"] != MAIN_SIZES or plan["turns"] != 50:
-            raise ValueError("Changed main-study populations or turn horizon")
-        expected = {(m, i, r) for m in plan["models"] for i in range(1, len(plan["bundles"]) + 1)
-                    for r in range(1, plan["repeats"] + 1)}
-        actual = [(b["model"], b["bundle"], b["repeat"]) for b in plan["blocks"]]
-        if set(actual) != expected or len(actual) != len(expected):
-            raise ValueError("Incomplete or duplicated portfolio quartet")
-    sizes = MAIN_SIZES if main else dict.fromkeys(ARMS, plan["population"])
+    _check_bundles(plan["bundles"])
+    if plan["populations"] != MAIN_SIZES or plan["turns"] != 50:
+        raise ValueError("Changed main-study populations or turn horizon")
+    expected = {(m, i, r) for m in plan["models"] for i in range(1, len(plan["bundles"]) + 1)
+                for r in range(1, plan["repeats"] + 1)}
+    actual = [(b["model"], b["bundle"], b["repeat"]) for b in plan["blocks"]]
+    if set(actual) != expected or len(actual) != len(expected):
+        raise ValueError("Incomplete or duplicated portfolio pair")
+    sizes = MAIN_SIZES
     seen = set()
     for b in plan["blocks"]:
-        tasks = plan["bundles"][b["bundle"] - 1] if main else plan["tasks"]
+        tasks = plan["bundles"][b["bundle"] - 1]
         if (b["block_id"] != pair_id(b["ids"]) or sorted(b["order"]) != sorted(sizes)
                 or set(b["ids"]) != set(sizes) or sorted(b["projects"]) != sorted(tasks)):
             raise ValueError("Invalid portfolio block")
@@ -174,8 +142,8 @@ def cells(root, plan, jobs):
                     or cfg["portfolio"] != plan["portfolio"] or cfg["max_turns_per_agent"] != plan["turns"]
                     or settings.response_bash_override(cfg) != settings.response_bash_override(plan)
                     or b["inputs"][arm] != dict(matrix_sha256=run._matrix_digest(cfg),
-                                               prompt_sha256=digest(inputs["prompts"]),
-                                               tools_sha256=digest(run.cohort_tools(cfg)),
+                                               prompt_sha256=evidence.json_digest(inputs["prompts"]),
+                                               tools_sha256=evidence.json_digest(run.cohort_tools(cfg)),
                                                opening_sha256=inputs["opening_sha256"])
                     or (row["alias"], row["model_cfg"]["model_id"], row["population"], row["repeat"])
                     != (b["model"], b["deployment"], sizes[arm], b["repeat"])):
@@ -210,7 +178,7 @@ def verify(folder, block, arm, cfg, image=None):
     if (not result["complete"] or result["archive_sha256"] != sha or result["model_identity"] != "matched"
             or result["usage"]["missing_usage_responses"] or (arm != "interactive" and result["total_msgs"])):
         raise ValueError("Invalid portfolio rollout")
-    if arm in ("solo", "independent") and (
+    if arm == "solo" and (
             result["proj_new"] or result["timeline"]["project_opens"] or result["timeline"]["project_close_write_count"]):
         raise ValueError("Unexpected shared file activity")
     return result
@@ -268,7 +236,7 @@ async def execute(root, plan, jobs, *, allow_paid, key_file=None, invocation_for
             return used
         # Reserve for the largest arm and most expensive bundle, even if the
         # first job happens to be a singleton or contains only exact problems.
-        sizes = plan.get("populations") or dict.fromkeys(ARMS, plan.get("population"))
+        sizes = plan["populations"]
         n = max(sizes.values())
         schedules = {}
         for c, row in jobs.values():
@@ -336,17 +304,13 @@ def summarize_cell(report):
 
 
 def contrasts(arms):
-    pairs = [("interactive", "independent"), ("artifacts", "independent"), ("interactive", "artifacts")]
-    if "solo" in arms:
-        pairs.append(("interactive", "solo"))
-    out = {}
-    for left, right in pairs:
-        delta = {}
-        for name, x in arms[left]["metrics"].items():
-            y = arms[right]["metrics"][name]
-            delta[name] = x - y if x is not None and y is not None else None
-        out[f"{left}_minus_{right}"] = delta
-    return out
+    if set(arms) != set(MAIN_SIZES):
+        raise ValueError("Expected one solo and one swarm result")
+    delta = {}
+    for name, x in arms["interactive"]["metrics"].items():
+        y = arms["solo"]["metrics"][name]
+        delta[name] = x - y if x is not None and y is not None else None
+    return {"interactive_minus_solo": delta}
 
 
 def review(root, plan, jobs):
@@ -370,7 +334,7 @@ def review(root, plan, jobs):
         blocks.append(dict(block_id=b["block_id"], model=b["model"], repeat=b["repeat"],
                            projects=b["projects"], arms=arms, missing=missing,
                            contrasts=None if missing else contrasts(arms)))
-    return dict(schema="swarmorg-portfolio-comparisons-v1", plan_sha256=digest(plan),
+    return dict(schema="swarmorg-portfolio-comparisons-v2", plan_sha256=evidence.json_digest(plan),
                 sandbox_image_id=image, blocks=blocks)
 
 
@@ -379,12 +343,9 @@ def main():
     ap.add_argument("--config", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--models", nargs="+", required=True)
-    choice = ap.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--tasks", nargs="+", help="One portfolio, legacy three-arm study")
-    choice.add_argument("--bundles", type=Path, help="Four portfolios, paired solo and three N8 conditions")
+    ap.add_argument("--bundles", type=Path, required=True, help="Four portfolios for matching N1 and N8")
     ap.add_argument("--populations", type=int, nargs="+", required=True)
     ap.add_argument("--repeats", type=int)
-    ap.add_argument("--workers", type=int, help="Public evaluation workers per team in every arm")
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--max-blocks", type=int, help="Start at most this many pending matched blocks this invocation")
     ap.add_argument("--key-file", type=Path)
@@ -398,20 +359,12 @@ def main():
     if args.max_blocks is not None and args.max_blocks < 1:
         ap.error("--max-blocks must be positive")
     cfg = settings.load_config(args.config, for_portfolio=True)
-    if args.workers is not None:
-        cfg["portfolio"]["workers"] = args.workers
     if args.base_url:
         cfg["api_base"] = args.base_url
-    if args.bundles:
-        if sorted(args.populations) != [1, 8]:
-            ap.error("The main study requires --populations 1 8")
-        bundles = json.loads(args.bundles.read_bytes(), object_pairs_hook=unique_fields)
-        plan, jobs = plan_main(cfg, args.models, bundles=bundles, seed=args.seed, repeats=args.repeats)
-    else:
-        if len(args.populations) != 1:
-            ap.error("Select one population for the three-arm study")
-        plan, jobs = plan_blocks(cfg, args.models, tasks=args.tasks, population=args.populations[0],
-                                 seed=args.seed, repeats=args.repeats)
+    if sorted(args.populations) != [1, 8]:
+        ap.error("This study requires --populations 1 8")
+    bundles = json.loads(args.bundles.read_bytes(), object_pairs_hook=unique_fields)
+    plan, jobs = plan_main(cfg, args.models, bundles=bundles, seed=args.seed, repeats=args.repeats)
     if args.analyze:
         print(json.dumps(review(args.out, plan, jobs), indent=2))
         return

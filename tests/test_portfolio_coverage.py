@@ -1,6 +1,7 @@
 """Offline checks for every catalog project, including future arrivals and diagnostic budgets."""
 from copy import deepcopy
 from fractions import Fraction
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -20,8 +21,8 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.tasks = list(TASKS)
 
     @staticmethod
-    def build(obj, mode="native"):
-        return portfolio.build_inputs(obj, 2, turns=50, timeout=30, seconds=7200, comms_mode=mode)
+    def build(obj):
+        return portfolio.build_inputs(obj, 2, turns=50, timeout=30, seconds=7200)
 
     async def test_each_project_at_start_and_after_delayed_release(self):
         settings_ = self.cfg["portfolio"]
@@ -38,8 +39,7 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(f"dev materials are under {directory}.", brief)
                     self.assertIn("shared evaluator is /opt/swarmorg/benchmarks/eval_worker.py", brief)
                     self.assertNotIn("local dev evaluator live in", brief)
-                for mode in ("independent", "artifacts"):
-                    self.assertEqual(brief, self.build(obj, mode)["startup"]["Research02"][key])
+                self.assertEqual(brief, inputs["startup"]["Research02"][key])
                 if spec["metric"] == "total_score":
                     self.assertIn("reference case count", brief)
                     self.assertNotIn("performance rating", brief)
@@ -122,7 +122,6 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("for the whole split", spec.task)
 
     def test_unlocked_t50_diagnostic_and_optional_history_event(self):
-        import json
         from swarmorg.portfolio_coverage import plan_coverage
         cfg = settings.load_config("examples/portfolio-t50-coverage.json")
         bundles = json.loads(Path("examples/portfolio-bundles.json").read_text())
@@ -180,7 +179,6 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 portfolio.manifest(self.tasks, dict(cfg["portfolio"], history_event=bad))
 
     def test_shared_open_matches_all_twelve_inputs_without_scripting_coordination(self):
-        import json
         from swarmorg import run
         from swarmorg.portfolio_coverage import plan_coverage
         cfg = settings.load_config("examples/portfolio-t50-handoff.json")
@@ -205,17 +203,19 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(common), len(ids)), (4, 12))
         obj = portfolio.manifest(self.tasks, cfg["portfolio"])
         with self.assertRaisesRegex(ValueError, "shared project"):
-            self.build(obj, "independent")
+            portfolio.build_inputs(obj, 1, turns=50, timeout=30, seconds=7200, comms_mode="solo")
         for invalid in ("", True, [], "handover"):
             with self.assertRaisesRegex(ValueError, "history_trigger"):
                 portfolio.manifest(self.tasks, dict(cfg["portfolio"], history_trigger=invalid))
 
     def test_limit_pause_resume_and_budget_without_model_calls(self):
-        plan, jobs = study.plan_blocks(self.cfg, ["terra", "sol"], tasks=self.tasks, population=16, seed=123)
+        bundles = json.loads(Path("examples/portfolio-bundles.json").read_bytes())
+        cfg = settings.load_config("examples/portfolio-main.json")
+        plan, jobs = study.plan_main(cfg, ["sol"], bundles=bundles, seed=123, repeats=1)
         self.assertEqual(plan["response_bash_seconds"], 45)
         with TemporaryDirectory() as td:
             root = Path(td)
-            self.assertEqual(len(list(study.cells(root, plan, jobs))), 18)
+            self.assertEqual(len(list(study.cells(root, plan, jobs))), 8)
             modified = deepcopy(plan)
             modified["response_bash_seconds"] = 30
             with self.assertRaises(ValueError):
@@ -226,9 +226,9 @@ class PortfolioCoverage(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     list(study.pending_blocks(todo, root, invalid))
             pending = study.pending_blocks(todo, root)
-            self.assertEqual(len(next(pending)), 3)
+            self.assertEqual(len(next(pending)), 2)
             (root / "PAUSE").touch()
             self.assertEqual(list(pending), [])
             self.assertEqual(list(study.pending_blocks(todo, root)), [])
             (root / "PAUSE").unlink()
-            self.assertEqual(len(list(study.pending_blocks(todo, root))), 6)
+            self.assertEqual(len(list(study.pending_blocks(todo, root))), 4)

@@ -44,16 +44,15 @@ BASH_TOOL = {
 
 def _interaction_arm(cfg):
     arm = cfg.get("interaction_arm")
-    mode = cfg["comms"]["mode"]
-    if arm is None:
-        if mode != "native":
-            raise ValueError("The focused matrix requires native messaging")
-    elif (arm not in ("interactive", "independent", "artifacts", "solo")
-          or cfg.get("pilot_stage") or cfg.get("ablation_mode")
-          or (arm in ("artifacts", "solo") and "portfolio_tasks" not in cfg)
-          or mode != {"interactive": "native", "solo": "independent"}.get(arm, arm)
-          or (arm != "interactive" and cfg["comms"]["unread_badge"])):
-        raise ValueError("Inconsistent interaction study condition")
+    if arm is not None and (arm not in ("interactive", "solo") or "portfolio_tasks" not in cfg
+                            or cfg.get("pilot_stage") or cfg.get("ablation_mode")):
+        raise ValueError("Invalid portfolio population label")
+    comms = cfg["comms"]
+    if arm == "solo":
+        if comms["mode"] != "solo" or comms["unread_badge"] or comms.get("minimal"):
+            raise ValueError("Solo portfolios have no peers")
+    elif comms["mode"] != "native":
+        raise ValueError("All swarms require native messaging")
     return arm
 
 
@@ -66,7 +65,7 @@ def _portfolio(cfg):
     if cfg.get("pilot_stage") or cfg.get("ablation_mode"):
         raise ValueError("A portfolio requires a separate study")
     joint = portfolio.manifest(cfg["portfolio_tasks"], cfg["portfolio"])
-    if cfg["comms"]["mode"] == "independent" and joint["settings"].get("history_trigger") == "shared_open":
+    if cfg.get("interaction_arm") == "solo" and joint["settings"].get("history_trigger") == "shared_open":
         raise ValueError("shared_open requires shared project storage")
     if any(p["release_seconds"] >= cfg["cohort_seconds"] for p in joint["projects"].values()):
         raise ValueError("All projects must open before the deadline")
@@ -119,6 +118,8 @@ def _matrix_digest(cfg):
         if cfg.get("external_agent"):
             study_settings["external_agent"] = True
             inputs.append(file_sha256(Path(__file__).with_name("environment.py")))
+            if "size_cell" in cfg:
+                study_settings["size_cell"] = cfg["size_cell"]
         else:
             study_settings["service_tier"] = "default"
         study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
@@ -127,7 +128,7 @@ def _matrix_digest(cfg):
         ))
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL,
                 comms_tools(minimal=settings.minimal_comms(cfg))]
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return evidence.json_digest(identity)
 
 
 def _cohort_id(matrix_digest, model_id, task, pop, repeat):
@@ -224,6 +225,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
         **({"external_agent": True} if cfg.get("external_agent") else
            {"service_tier": "default"} if inputs["task_id"] == portfolio.KEY else {}),
+        **({"size_cell": cfg["size_cell"]} if "size_cell" in cfg else {}),
         **({"portfolio_inline_brief": True} if cfg.get("portfolio_inline_brief") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
@@ -232,8 +234,8 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "catalog_id": catalog_id,
         "prompt_cache": cfg["prompt_cache"], "cache_hints": cache_fields,
         "api_base_sha256": hashlib.sha256(cfg["api_base"].rstrip("/").encode()).hexdigest(),
-        "prompt_sha256": hashlib.sha256(json.dumps(inputs["prompts"], sort_keys=True).encode()).hexdigest(),
-        "tools_sha256": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(),
+        "prompt_sha256": evidence.json_digest(inputs["prompts"]),
+        "tools_sha256": evidence.json_digest(tools),
         "command_timeout_seconds": cfg["command_timeout_seconds"],
         **settings.response_bash_override(cfg),
         "request_timeout_seconds": cfg["request_timeout_seconds"], "max_retries": cfg["max_retries"],
@@ -255,7 +257,7 @@ def cohort_tools(cfg):
     if joint:
         bash["description"] = (f"Run bash for up to {cfg['command_timeout_seconds']:g} seconds in a separate /workspace. "
                                f"{portfolio.SHELL_INFO}")
-        if cfg["comms"]["mode"] != "independent":
+        if cfg["comms"]["mode"] == "native":
             bash["description"] += f" Shared directory {portfolio.PROJECT} contains the Git remote shared.git."
     if settings.response_bash_override(cfg):
         bash["description"] += (

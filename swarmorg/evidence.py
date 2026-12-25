@@ -18,6 +18,10 @@ from swarmorg.progress import JOURNAL, PROTOCOL, checked_outcome
 from swarmorg.timeline import CLOCK, TIMELINE
 
 
+def json_digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
 def file_sha256(p: Path) -> str:
     with p.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()

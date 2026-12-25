@@ -1,7 +1,7 @@
-"""Offline work episodes and paired, chance-corrected predictive specialization.
+"""Offline work episodes and chance-corrected predictive specialization.
 
 Never run candidate code or use assistant prose, self-assigned roles or outcomes
-to classify work. Both arms are measured through the same local interface.
+to classify work. Measure each swarm from its local tool evidence.
 """
 import argparse
 from bisect import bisect_right
@@ -11,12 +11,12 @@ import gzip
 import json
 from math import log2
 from pathlib import Path
-import random
 import re
 from statistics import mean
 import tarfile
 
-from swarmorg import evidence, interaction
+from swarmorg import evidence
+from swarmorg.analyze import analyze_cohort
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import PROJECT
 
@@ -228,54 +228,40 @@ def score_variants(actions, total):
     }
 
 
-def paired_test(differences, *, seed=0):
-    """Two-sided paired randomization test. Never treat members as replicates."""
-    x = [d for d in differences if d is not None]
-    n = len(x)
-    result = {"n": n, "missing_pairs": len(differences) - n, "mean": None, "p": None}
-    if not x:
-        return result
-    observed = abs(sum(x))
-    if n <= 20:
-        values = [0.]
-        for d in x:
-            values = [v + sign * d for sign in (-1, 1) for v in values]
-        p = sum(abs(v) >= observed - 1e-12 for v in values) / len(values)
-    else:
-        rng = random.Random(seed)
-        count = sum(abs(sum(d if rng.getrandbits(1) else -d for d in x)) >= observed - 1e-12
-                    for _ in range(49999))
-        p = (1 + count) / 50000
-    result.update(mean=mean(x), p=p, positive=sum(v > 0 for v in x))
-    return result
-
-
-def analyze(root):
-    plan = json.loads((root / "plan.json").read_bytes(), object_pairs_hook=unique_fields)
-    if plan["measurement_sha256"] != evidence.file_sha256(Path(__file__)):
-        raise ValueError("Use the registered measurement version")
-    runs, pairs, contrasts = [], {}, defaultdict(list)
-    image, seen = None, set()
-    for pair, arm, folder in interaction.cells(root, plan):
-        path, reg, report = interaction.verify(folder, pair, arm, plan, image)
-        image = reg["sandbox"]["image_id"]
-        sha = report["archive_sha256"]
+def archives(root):
+    """Yield sealed cohorts independently. No other group is required to measure a team."""
+    paths = evidence.archive_targets(root)
+    if not paths:
+        raise ValueError("Expected sealed cohort archives")
+    seen = set()
+    for path in paths:
+        sha = evidence.verified_archive_digest(path, require_complete=True)
         if sha in seen:
             raise ValueError("Repeated archive")
         seen.add(sha)
+        with tarfile.open(path) as arc:
+            reg = json.load(arc.extractfile("registration.json"), object_pairs_hook=unique_fields)
+        report = analyze_cohort(path, audit_turns=True)
+        if (not report["complete"] or report["archive_sha256"] != sha
+                or report.get("model_identity") not in ("matched", "external")):
+            raise ValueError("Incomplete or inconsistent cohort evidence")
+        meta = dict(sha=sha, responses=report["usage"]["responses"], N=reg["population"],
+                    task=reg["task"], model=reg["model_alias"], repeat=reg["repeat"],
+                    model_identity=report["model_identity"])
+        if cell := reg.get("size_cell"):
+            meta.update(model=cell["model"], seed=cell["seed"], bundle=cell["bundle"], cell=cell["id"])
+        yield path, reg, meta
+
+
+def analyze(root):
+    runs = []
+    for path, reg, meta in archives(root):
         actions, total = extract(path, reg)
-        if total != report["usage"]["responses"]:
+        if total != meta["responses"]:
             raise ValueError("Incomplete response clock")
         work, stats = score_variants(actions, total)
-        key = pair["pair_id"]
-        pairs.setdefault(key, {})[arm] = stats
-        runs.append({"pair": key, "arm": arm, "sha256": sha, "responses": total,
-                     "episodes": [asdict(x) for x in work], "metrics": stats})
-    for arms in pairs.values():
-        for name in arms["interactive"]:
-            a, b = (arms[arm][name]["delta"] for arm in interaction.ARMS)
-            contrasts[name].append(a - b if None not in (a, b) else None)
-    return {"runs": runs, "tests": {name: paired_test(x, seed=plan["seed"]) for name, x in contrasts.items()}}
+        runs.append(dict(**meta, episodes=[asdict(x) for x in work], metrics=stats))
+    return {"runs": runs, "measurement_sha256": evidence.file_sha256(Path(__file__))}
 
 
 def main():
@@ -286,7 +272,7 @@ def main():
     result = analyze(args.root)
     with args.json_out.open("x") as f:
         json.dump(result, f)
-    print(json.dumps(result["tests"], indent=2))
+    print(f"Measured {len(result['runs'])} cohorts")
 
 
 if __name__ == "__main__":

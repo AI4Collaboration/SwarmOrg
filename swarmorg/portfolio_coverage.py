@@ -8,7 +8,6 @@ from pathlib import Path
 import time
 
 from swarmorg import evidence, portfolio_study as study, run, settings
-from swarmorg.interaction import digest
 from swarmorg.scoring import unique_fields
 from swarmorg.tasks import TASKS
 
@@ -38,7 +37,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
         raise ValueError("Expected boolean inline_brief")
     base, models = settings.select_portfolio_models(cfg, aliases)
     base["portfolio_inline_brief"] = inline_brief
-    n = base["interaction"]["population"]
+    n = base["portfolio_main"]["interactive"]
     sched = cfg["scheduler"]
     if (type(parallel) is not int or not 1 <= parallel <= min(len(aliases), sched["cohort_concurrency"])
             or n * parallel > sched["max_concurrent_agents"] or n > sched["max_agents_per_model"]):
@@ -57,8 +56,8 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
         if ident in jobs:
             raise ValueError("Duplicate coverage cohort")
         inp = study.materials(c, n)
-        hashes = dict(matrix_sha256=run._matrix_digest(c), tools_sha256=digest(run.cohort_tools(c)),
-                      prompt_sha256=digest(inp["prompts"]), opening_sha256=inp["opening_sha256"])
+        hashes = dict(matrix_sha256=run._matrix_digest(c), tools_sha256=evidence.json_digest(run.cohort_tools(c)),
+                      prompt_sha256=evidence.json_digest(inp["prompts"]), opening_sha256=inp["opening_sha256"])
         jobs[ident] = c, row
         blocks.append(dict(name=f"{i+1:02d}-{model['alias']}", model=model["alias"], deployment=model["model_id"],
                            repeat=1, projects=projects.copy(), workers=w, ids={ARM: ident}, inputs={ARM: hashes}))

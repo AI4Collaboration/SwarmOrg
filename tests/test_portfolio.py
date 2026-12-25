@@ -779,15 +779,13 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("submitted" in changes[CAP], actor == B)
             self.assertNotIn("since_last_reply", self.q.tool_updates(actor, {})["portfolio"])
 
-    async def test_badge_respects_permissions_and_opt_out(self):
-        for arm in ("interactive", "independent", "artifacts"):
-            cfg = config()
-            cfg["interaction_arm"] = arm
-            cfg["comms"].update(mode="native" if arm == "interactive" else arm, unread_badge=False)
-            self.setup_service(cfg)
-            self.bus.send_message(A, B, "private note")
-            self.assertNotIn("notifications", self.q.tool_updates(B, {}))
-            self.assertEqual(self.bus.unread_counts(B)["direct"], 1)
+    async def test_badge_respects_opt_out(self):
+        cfg = config()
+        cfg["comms"]["unread_badge"] = False
+        self.setup_service(cfg)
+        self.bus.send_message(A, B, "private note")
+        self.assertNotIn("notifications", self.q.tool_updates(B, {}))
+        self.assertEqual(self.bus.unread_counts(B)["direct"], 1)
 
     async def test_cross_member_reuse_follows_nonleaders_once_without_leaking_private_errors(self):
         cfg = config()
