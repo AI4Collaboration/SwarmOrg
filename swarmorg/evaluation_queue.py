@@ -39,30 +39,25 @@ def _optional_id(value):
 
 
 def queue_tools(objective, *, messaging=True):
-    job = {"type": "string", "description": "A specific job ID. Omit or leave empty for general updates."}
+    job = {"type": "string", "description": "Omit or leave empty for general updates."}
     project = {"type": "string", "enum": list(objective["projects"])}
-    replace = {"type": "string", "description": "Leave empty by default. To replace the current version on "
-               "an exact tie, give its job ID when first submitting a new version."}
+    replace = {"type": "string", "description": "Optional current job ID to replace on an exact tie. New versions only."}
     events = "a message or result arrives" if messaging else "a result arrives"
     if objective["settings"].get("async_shell"):
         events += ", your shell command finishes"
     return [
         {"name": "submit_evaluation",
-         "description": ("Submit a snapshot for asynchronous public evaluation outside the shell budget. "
+         "description": ("Queue a public evaluation of your file outside the shell budget. "
                          + submission_limits(objective["settings"])),
          "parameters": {"type": "object", "properties": {"task": project, "replace_if_tied_with": replace},
                         "required": ["task"]}},
         {"name": "project_status",
-         "description": "See team progress. Specify a task for its brief or a job_id for its result. "
-                        "since_last_reply summarizes new team activity per project. duplicate_versions counts "
-                        "identical files submitted by different members. matched_best counts score ties. "
-                        "Exact targets and scoring are in /workspace/task.md.",
+         "description": "Show team progress, a task brief or a job result. Scoring details in /workspace/task.md.",
          "parameters": {"type": "object", "properties": {"job_id": job, "task": project}}},
         {"name": "wait",
-         "description": f"Pause until a project opens, {events}, or the specified seconds elapse. "
-                        "With job_id, wait for that job instead of general updates. A general wait returns "
-                        "no_pending_events if everyone still active is waiting, no jobs are pending "
-                        "and all projects are open.",
+         "description": f"Pause until a project opens, {events}, or time runs out. "
+                        "An idle team waiting without pending events resumes immediately. "
+                        "With job_id, wait only for that result or timeout.",
          "parameters": {"type": "object", "properties": {"job_id": job, "seconds": {"type": "number", "exclusiveMinimum": 0}},
                         "required": ["seconds"]}},
     ]

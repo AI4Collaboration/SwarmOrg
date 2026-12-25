@@ -12,6 +12,10 @@
     "targets": {}
   },
   "portfolio_main": {"solo": 1, "independent": 8, "artifacts": 8, "interactive": 8},
+  "portfolio_extra_models": {
+    "sonnet": { "model_id": "anthropic/claude-sonnet-5.5" },
+    "astra": { "model_id": "openai/gpt-6.3-astra" }
+  },
   "interaction": { "population": 8 },
   "turn_ablation": {
     "arms": [50, 60],

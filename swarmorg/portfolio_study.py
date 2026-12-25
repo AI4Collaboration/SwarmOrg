@@ -37,15 +37,7 @@ def _base(cfg, aliases, repeats, seed):
         raise ValueError("Expected an archived, unlocked portfolio study with a non-negative seed")
     if repeats is not None and (type(repeats) is not int or not 1 <= repeats <= cfg["repeats"]):
         raise ValueError("Invalid repetition count")
-    base = deepcopy(cfg)
-    extra = base["turn_ablation"]["extra_models"]
-    if base["models"].keys() & extra.keys():
-        raise ValueError("Overlapping model aliases")
-    base["models"].update(extra)
-    selection = settings.select_models(base, aliases)
-    if len(selection) != len(aliases):
-        raise ValueError("Select distinct deployments")
-    return base, selection
+    return settings.select_portfolio_models(cfg, aliases)
 
 
 def _block(base, model, projects, rep, sizes, jobs, arm_order):
@@ -405,7 +397,7 @@ def main():
     args = ap.parse_args()
     if args.max_blocks is not None and args.max_blocks < 1:
         ap.error("--max-blocks must be positive")
-    cfg = settings.load_config(args.config)
+    cfg = settings.load_config(args.config, for_portfolio=True)
     if args.workers is not None:
         cfg["portfolio"]["workers"] = args.workers
     if args.base_url:

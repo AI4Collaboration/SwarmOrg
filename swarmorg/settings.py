@@ -1,4 +1,5 @@
 """Load the study catalog and resolve transport settings without submitting requests."""
+from copy import deepcopy
 import json
 import math
 import os
@@ -25,8 +26,12 @@ def _expand(obj: Any) -> Any:
     return {k: _expand(v) for k, v in obj.items()} if isinstance(obj, dict) else obj
 
 
-def load_config(path: str | Path | None = None) -> dict[str, Any]:
+def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) -> dict[str, Any]:
     cfg = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
+    if for_portfolio:
+        # A partial overrides file must not silently enable topic tools.
+        # Explicit legacy comparisons can still set comms.minimal to false.
+        cfg["comms"]["minimal"] = True
     if path is not None:
         overrides = json.loads(Path(path).expanduser().read_bytes(), object_pairs_hook=unique_fields)
         if not isinstance(overrides, dict) or overrides.keys() - cfg.keys() - {"response_bash_seconds"}:
@@ -49,7 +54,8 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
                         raise ValueError("Only comms.minimal can be overridden")
                 cfg[key].update(value)
                 minimal_comms(cfg)
-            elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "portfolio_main", "focused", "repeats", "oss_only"):
+            elif key in ("default_suite", "pilot", "turn_ablation", "interaction", "portfolio_main",
+                         "portfolio_extra_models", "focused", "repeats", "oss_only"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")
             elif isinstance(cfg.get(key), dict):
@@ -109,6 +115,20 @@ def select_models(cfg: dict, aliases: list[str] | None = None) -> list[dict]:
         {**catalog[name], "alias": name, "catalog_id": catalog[name]["model_id"], "model_id": deployments[name]}
         for name in chosen
     ]
+
+
+def select_portfolio_models(cfg, aliases):
+    """Extend a copy for explicit portfolio selections only. Keep the default roster fixed."""
+    base = deepcopy(cfg)
+    for extra in (base["turn_ablation"]["extra_models"], base["portfolio_extra_models"]):
+        if base["models"].keys() & extra.keys():
+            raise ValueError("Overlapping model aliases")
+        base["models"].update(extra)
+    requested = list(cfg["models"]) if aliases is None else aliases
+    selection = select_models(base, requested)
+    if len(selection) != len(requested):
+        raise ValueError("Select distinct deployments")
+    return base, selection
 
 
 def requires_opt_in(cfg, models):

@@ -243,6 +243,7 @@ class PortfolioTests(unittest.TestCase):
             with patch("sys.argv", cmd), redirect_stdout(io.StringIO()) as buffer:
                 self.assertEqual(run.main(), 0)
             report = json.loads(buffer.getvalue())
+            self.assertTrue(report["minimal_comms"])
             self.assertEqual(report["total_cohorts"], 1)
             self.assertEqual(report["max_agent_turns"], 16 * 50)
             self.assertEqual(set(report["objectives"]["portfolio"]["projects"]), {CAP, GIRTH})

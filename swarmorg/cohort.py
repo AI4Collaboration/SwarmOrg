@@ -198,6 +198,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                            on_stream_output=on_stream_output,
                            stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
                            **prompt_cache.new_conversation(cache_fields))
+        # Host-side routing only. Never infer a member's identity from prompt text.
+        req.actor = actor
         if registration.get("service_tier") == "default":
             req["service_tier"] = "default"
         if effort:

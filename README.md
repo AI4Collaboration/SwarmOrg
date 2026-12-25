@@ -1,5 +1,29 @@
 # SwarmOrg
 
+## Bring your own agent
+
+Use [the environment](swarmorg/environment.py) directly with your own model, memory and decision loop. Each member gets the same objective, project briefs and tools. Only the member ID differs. The two messaging operations are `send(to, body)` and `read()`.
+
+From the repository root, preview a member's input without Docker, a gateway or credentials.
+
+```python
+import json
+from pathlib import Path
+from swarmorg import environment
+
+bundles = json.loads(Path("examples/portfolio-bundles.json").read_text())
+options = dict(tasks=bundles[0], population=8, config="examples/portfolio-short.json")
+opening = environment.preview(**options)
+print(opening["prompt"], opening["tools"])
+```
+
+For a live environment, supply a trusted Python factory `make_agent(member, prompt, tools)`. It creates a fresh async `step(results)` function for each member. The tool map gives each name's description and JSON parameters. The first call receives `[]`. Each later call receives only that member's previous tool results in order.
+
+- Return a list of `(name, arguments)` pairs for one turn, such as `[("project_status", {})]`.
+- Return a nonempty final answer string to finish that member's participation.
+
+With the [sandbox image](#instructions-for-the-executing-agent) installed, the caller can use `summary = await environment.run(make_agent, out="../fresh-output", **options)`. The environment enforces sandbox, turn, shell and evaluation limits. The adapter runs on the host and owns inference, credentials, token accounting and spending limits. Send generated commands through `bash` for sandbox execution. Archives label the adapter `external-agent` and leave provider usage unknown. A [scripted test](tests/test_environment.py) exercises the interface without inference.
+
 ## Current research design
 
 The [main portfolio experiment](#main-portfolio-study-with-a-solo-baseline) compares one solo agent with three conditions of eight members across all 12 tasks. Every team has one objective and chooses its own division of labor. Start with the offline preview. The [reallocation audit](#following-a-change-of-project) traces who worked on what, when a member changed course, and what peers could have influenced that decision.
@@ -266,14 +290,27 @@ For a valid delivered job, `project_status(job_id=...)` reports that version's `
 
 ### Minimal messaging
 
-The [main portfolio](examples/portfolio-main.json), short and T50 coverage configurations use `"comms": {"minimal": true}`. The interactive condition has two communication tools. Each member starts with the same permissions and the same team objective.
+All portfolio examples and the `--portfolio`, `portfolio_study` and `portfolio_coverage` command lines default to `"comms": {"minimal": true}`. This also applies to partial overrides that omit the flag. The interactive condition has two communication tools. Each member starts with the same permissions and the same team objective.
 
 - `send(to, body)` addresses one peer, comma-separated peer IDs, or `all` alone. Recipients see the sender, this message's recipients and the body. The sender's own address is ignored. Success requires delivery to at least one other active inbox. Unknown IDs or a mix of named IDs and `all` fail before posting. Only the sender sees any `direct_exited` addresses. Other active recipients still receive their copy. The first 8,000 characters must contain nonblank, valid UTF-8 text. Longer messages return `body_truncated` to the sender.
 - `read()` returns unread messages in order and marks the returned messages read. A page holds up to 30 messages within the character budget, always including the first match. `remaining_unread` counts the rest. A badge shows only the reader's unread count. A message wakes general waits only for recipients with unread mail.
 
 The interface has no topics, invitations, group addresses, membership lists or automatic subscriptions. Repeating a recipient set has no effect on later delivery. Shared storage, Git and public evaluation feedback keep their existing visibility. The operator archive retains global order, recipients and read receipts. Transcript `_message_ids` link minimal tool results to the archive without exposing global counters to participants.
 
-The base catalog keeps `comms.minimal` false for the original messaging interface. Set it to false in a copy of a portfolio configuration to compare interfaces. Solo, independent and artifacts conditions always omit messaging. The switch is recorded in the plan and registration and changes the interactive tools and input fingerprints. Use a fresh run directory.
+The single-task catalog keeps `comms.minimal` false for the original messaging interface. Set it explicitly to false in a copy of a portfolio configuration to compare interfaces. Python callers loading partial settings can use `settings.load_config(path, for_portfolio=True)`. Solo, independent and artifacts conditions always omit messaging. The switch is recorded in the plan and registration and changes the interactive tools and input fingerprints. Use a fresh run directory.
+
+### Four-model portfolio preview
+
+Portfolio commands accept `opus` (`anthropic/claude-opus-5.5`), `sonnet` (`anthropic/claude-sonnet-5.5`), `astra` (`openai/gpt-6.3-astra`) and `sol` (`openai/gpt-6.1-sol`). Extra aliases require explicit selection. The original single-task `--pilot` roster and sizes stay fixed.
+
+This read-only preview rotates one deployment per bundle. Four teams cover 12 projects in total. Each deployment sees a different triple, so this design checks the environment and cannot rank the models. To preview the same inputs for each deployment, run the preview separately with each alias.
+
+```bash
+python3.12 -m swarmorg.portfolio_coverage --config examples/portfolio-short.json \
+  --bundles examples/portfolio-bundles.json --models opus sonnet astra sol
+```
+
+Check the deployment IDs against the intended gateway before collection. The preview reads local settings only. Use [the T50 coverage configuration](examples/portfolio-t50-coverage.json) for the longer horizon with the same tools and scoring.
 
 ### Optional asynchronous shell
 

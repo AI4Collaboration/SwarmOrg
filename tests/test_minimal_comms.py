@@ -138,6 +138,78 @@ class MinimalMessages(unittest.TestCase):
 
 
 class MinimalSettings(unittest.TestCase):
+    def test_every_portfolio_example_and_partial_config_default_to_two_message_tools(self):
+        for path in Path("examples").glob("portfolio*.json"):
+            if path.name == "portfolio-bundles.json":
+                continue
+            with self.subTest(example=path):
+                self.assertTrue(settings.minimal_comms(settings.load_config(path)))
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "override.json"
+        self.assertTrue(settings.minimal_comms(settings.load_config(for_portfolio=True)))
+        for override, expected in [({}, True), ({"minimal": True}, True), ({"minimal": False}, False)]:
+            path.write_text(json.dumps({"comms": override, "max_attempts": 1}))
+            cfg = settings.load_config(path, for_portfolio=True)
+            self.assertEqual(settings.minimal_comms(cfg), expected)
+            cfg["portfolio_tasks"] = list(TASKS[:3])
+            tools = run.cohort_tools(cfg)
+            self.assertEqual([t["function"]["name"] for t in tools[1:-3]],
+                             ["send", "read"] if expected else ["send_message", "read_messages", "list_channels"])
+
+    def test_four_deployments_have_identical_minimal_inputs_for_each_bundle(self):
+        cfg = settings.load_config("examples/portfolio-t50-coverage.json")
+        original = deepcopy(cfg)
+        bundles = json.loads(Path("examples/portfolio-bundles.json").read_bytes())
+        models = dict(opus="anthropic/claude-opus-5.5", sonnet="anthropic/claude-sonnet-5.5",
+                      astra="openai/gpt-6.3-astra", sol="openai/gpt-6.1-sol")
+        rotated, _ = portfolio_coverage.plan_coverage(cfg, list(models), bundles)
+        self.assertEqual([b["deployment"] for b in rotated["blocks"]], list(models.values()))
+        common = {}
+        for alias, model_id in models.items():
+            plan, jobs = portfolio_coverage.plan_coverage(cfg, [alias], bundles)
+            self.assertTrue(plan["minimal_comms"])
+            self.assertEqual((plan["population"], plan["turns"], plan["history_event"]), (8, 50, "off"))
+            for c, row in jobs.values():
+                material = portfolio_study.materials(c, 8)
+                tools = run.cohort_tools(c)
+                reg = run._registration(material, c, row["model_cfg"], {}, tools, 1)
+                self.assertEqual((reg["catalog_id"], reg["model"], reg["service_tier"]),
+                                 (model_id, model_id, "default"))
+                self.assertEqual([t["function"]["name"] for t in tools],
+                                 ["bash", "send", "read", "submit_evaluation", "project_status", "wait"])
+                visible = material["prompts"], material["startup"], tools
+                self.assertEqual(common.setdefault(tuple(c["portfolio_tasks"]), visible), visible)
+                files = material["startup"][A]
+                prompt, = material["prompts"][A]
+                self.assertEqual(prompt.splitlines()[0], "Work together to maximize one score across equally weighted projects.")
+                for other in material["actors"]:
+                    self.assertEqual(material["prompts"][other], [prompt.replace(A, other)])
+                    self.assertEqual(material["startup"][other], files)
+                # Check the shared instructions, leaving the actual task statements unconstrained.
+                text = json.dumps([prompt, files["/workspace/task.md"], files["/workspace/environment.txt"], tools])
+                self.assertNotRegex(text.lower(), r"\b(channels?|invite|roster|leaders?|roles?|subgroups?|"
+                                                  r"assign(?:ment)?s?|speciali[sz]\w*|delegate|workflow|"
+                                                  r"send_message|read_messages|list_channels|opus|sonnet|astra|sol)\b")
+        self.assertEqual(len(common), 4)
+        self.assertEqual(cfg, original)
+
+    def test_optional_portfolio_models_do_not_expand_the_default_roster_or_alias_other_models(self):
+        cfg = settings.load_config("examples/portfolio-main.json")
+        _, defaults = settings.select_portfolio_models(cfg, None)
+        self.assertEqual(defaults, settings.select_models(cfg))
+        self.assertEqual(len(defaults), 11)
+        for name in ("sonnet", "astra"):
+            with self.assertRaises(ValueError):
+                settings.select_models(cfg, [name])
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                settings.select_portfolio_models(cfg, [name, cfg["portfolio_extra_models"][name]["model_id"]])
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "override.json"
+        path.write_text('{"portfolio_extra_models":{"astra":{"model_id":"other"}}}')
+        with self.assertRaisesRegex(ValueError, "portfolio_extra_models"):
+            settings.load_config(path, for_portfolio=True)
+        cfg["portfolio_extra_models"]["sol"] = {"model_id": "unrelated"}
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            settings.select_portfolio_models(cfg, ["sol"])
+
     def test_only_boolean_interface_flag_can_change(self):
         cfg = settings.load_config()
         self.assertFalse(settings.minimal_comms(cfg))

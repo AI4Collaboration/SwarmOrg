@@ -36,7 +36,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
         raise ValueError("Supply one positive worker count or one per portfolio")
     if type(inline_brief) is not bool:
         raise ValueError("Expected boolean inline_brief")
-    base = deepcopy(cfg)
+    base, models = settings.select_portfolio_models(cfg, aliases)
     base["portfolio_inline_brief"] = inline_brief
     n = base["interaction"]["population"]
     sched = cfg["scheduler"]
@@ -44,13 +44,6 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
             or n * parallel > sched["max_concurrent_agents"] or n > sched["max_agents_per_model"]):
         raise ValueError("Invalid diagnostic concurrency")
     base["focused"]["populations"] = [n]
-    extra = base["turn_ablation"]["extra_models"]
-    if extra.keys() & base["models"].keys():
-        raise ValueError("Overlapping model aliases")
-    base["models"].update(extra)
-    models = [settings.select_models(base, [a])[0] for a in aliases]
-    if len({m["model_id"] for m in models}) != len(models):
-        raise ValueError("Select distinct model deployments")
     blocks, jobs = [], {}
     for i, (projects, w) in enumerate(zip(bundles, widths, strict=True)):
         c = deepcopy(base)
@@ -142,7 +135,7 @@ def main():
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--allow-paid", action="store_true")
     args = ap.parse_args()
-    cfg = settings.load_config(args.config)
+    cfg = settings.load_config(args.config, for_portfolio=True)
     if args.history_event is not None:
         cfg["portfolio"]["history_event"] = args.history_event
     if args.base_url:

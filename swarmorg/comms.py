@@ -9,8 +9,7 @@ from typing import Any
 
 CHANNEL_RE = re.compile(r"^#[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 MAX_BODY_CHARS = 8000
-MINIMAL_INFO = ("send(to, body) accepts comma-separated peer IDs or 'all' alone. "
-                "read() returns unread messages from other participants.")
+MINIMAL_INFO = "send(to, body) accepts comma-separated peer IDs or 'all' alone. read() returns unread messages."
 
 
 def _visible_post(entry):
@@ -314,12 +313,11 @@ def comms_tools(*, minimal=False) -> list[dict[str, Any]]:
     if minimal:
         return [
             {"name": "send",
-             "description": (f"Send up to {MAX_BODY_CHARS} characters to one or more comma-separated peer IDs "
-                             "or 'all' alone. Recipients see the addresses on this message. "
-                             "Success means delivery to at least one other inbox."),
+             "description": (f"Send up to {MAX_BODY_CHARS} characters to comma-separated peer IDs or 'all' alone. "
+                             "Recipients see the addresses. IDs are in /workspace/environment.txt."),
              "parameters": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}},
                             "required": ["to", "body"], "additionalProperties": False}},
-            {"name": "read", "description": "Read unread messages, oldest first. Call again if remaining_unread is positive.",
+            {"name": "read", "description": "Return unread messages oldest first and mark that page read.",
              "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
         ]
     return [

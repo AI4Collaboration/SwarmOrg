@@ -1,0 +1,89 @@
+"""One portfolio, with a caller-provided agent for each participant."""
+from copy import deepcopy
+import json
+from pathlib import Path
+
+from swarmorg import portfolio, run as runner, settings
+
+
+def _config(tasks, config, population):
+    cfg = settings.load_config(config, for_portfolio=True)
+    if not settings.minimal_comms(cfg):
+        raise ValueError("The external agent interface uses minimal messaging")
+    # This label identifies the adapter only. The caller owns model selection,
+    # inference, context, credentials and any provider-side spending limits.
+    cfg.update(portfolio_tasks=list(tasks), interaction_arm="interactive", external_agent=True,
+               models={"external-agent": {"model_id": "external-agent"}}, api_base="", prompt_cache="off")
+    if type(population) is not int or not 1 <= population <= settings.validate_limits(cfg):
+        raise ValueError("Invalid population for the configured limits")
+    if population == 1:
+        cfg["interaction_arm"] = "solo"
+        cfg["comms"].update(mode="independent", unread_badge=False, minimal=False)
+    return cfg
+
+
+def _tools(tools):
+    # An adapter may mutate a schema when converting it to its own format.
+    return {fn["name"]: {"description": fn["description"], "parameters": deepcopy(fn["parameters"])}
+            for fn in (tool["function"] for tool in tools)}
+
+
+def preview(*, tasks, config, population=8):
+    """Return the first member's exact opening without Docker, a client or output files."""
+    cfg = _config(tasks, config, population)
+    inputs = runner.portfolio_inputs(cfg, runner._portfolio(cfg), population)
+    member = inputs["actors"][0]
+    return dict(member=member, prompt=inputs["prompts"][member][0], tools=_tools(runner.cohort_tools(cfg)))
+
+
+class _Adapter:
+    """Keep the runner's transcript format out of the public agent interface."""
+    def __init__(self, make_agent):
+        self.make_agent = make_agent
+        self.steps = {}
+
+    async def chat_completion(self, request):
+        member = request.actor
+        messages = request["messages"]
+        if member not in self.steps:
+            self.steps[member] = self.make_agent(member, messages[0]["content"], _tools(request["tools"]))
+        replies = []
+        for msg in reversed(messages):
+            if msg["role"] != "tool":
+                break
+            replies.append(json.loads(msg["content"]))
+        action = await self.steps[member](replies[::-1])
+        if isinstance(action, str) and action.strip():
+            message = {"role": "assistant", "content": action}
+            finish = "stop"
+        elif isinstance(action, list) and action:
+            calls = []
+            for i, (name, args) in enumerate(action):
+                if not isinstance(name, str) or not name or not isinstance(args, dict):
+                    raise ValueError("Expected (tool name, argument dict)")
+                calls.append({"id": f"call-{len(messages)}-{i}", "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(args, allow_nan=False)}})
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
+            finish = "tool_calls"
+        else:
+            raise ValueError("Return a nonempty list of tool calls or a final answer string")
+        return {"model": "external-agent", "choices": [{"message": message, "finish_reason": finish}]}
+
+
+async def run(make_agent, *, tasks, config, out, population=8):
+    """Call make_agent(member, prompt, tools) once per member to obtain async step(results).
+
+    Results start empty. Each step returns a list of (tool, arguments) pairs for one
+    turn, or a final answer string. The caller supplies trusted adapter code.
+    """
+    path = Path(out).expanduser().resolve()
+    if path.is_relative_to(runner.REPO):
+        raise ValueError("Use a fresh output directory outside the repository")
+    if path.exists():
+        raise FileExistsError(path)
+    cfg = _config(tasks, config, population)
+    memory = runner._memory_plan(cfg, [population], docker=True)
+    model, = settings.select_models(cfg)
+    return await runner.run_cohort(task_id=portfolio.KEY, population=population, cfg=cfg, model_cfg=model,
+                                   client=_Adapter(make_agent), api_key="", out_dir=path,
+                                   sandbox_budget=memory["budget_mb"])

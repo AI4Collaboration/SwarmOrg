@@ -117,7 +117,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if summ.get("complete"):
             try:
                 check_model_report(model_report(reg, summ))
-                identity["model_identity"] = "matched"
+                identity["model_identity"] = "external" if reg.get("external_agent") else "matched"
             except ModelIdentityError as exc:
                 # Keep unverified evidence inspectable without counting it as complete.
                 identity = {"model_identity": "unverified", "model_identity_error": str(exc)}

@@ -1,4 +1,5 @@
 {
+  "comms": {"minimal": true},
   "response_bash_seconds": 45,
   "max_attempts": 1,
   "portfolio": {

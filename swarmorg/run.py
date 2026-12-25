@@ -116,7 +116,10 @@ def _matrix_digest(cfg):
         if objective["settings"].get("async_shell"):
             inputs.append(file_sha256(Path(__file__).with_name("async_shell.py")))
             study_settings["bash_tool"] = cohort_tools(cfg)[0]
-        if cfg.get("interaction_arm"):
+        if cfg.get("external_agent"):
+            study_settings["external_agent"] = True
+            inputs.append(file_sha256(Path(__file__).with_name("environment.py")))
+        else:
             study_settings["service_tier"] = "default"
         study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
         inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
@@ -219,7 +222,8 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         "pilot_stage": cfg.get("pilot_stage"),
         **({"ablation_mode": cfg["ablation_mode"]} if cfg.get("ablation_mode") else {}),
         **({"interaction_arm": cfg["interaction_arm"]} if cfg.get("interaction_arm") else {}),
-        **({"service_tier": "default"} if inputs["task_id"] == portfolio.KEY and cfg.get("interaction_arm") else {}),
+        **({"external_agent": True} if cfg.get("external_agent") else
+           {"service_tier": "default"} if inputs["task_id"] == portfolio.KEY else {}),
         **({"portfolio_inline_brief": True} if cfg.get("portfolio_inline_brief") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
@@ -249,16 +253,14 @@ def cohort_tools(cfg):
     joint = _portfolio(cfg)
     bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
     if joint:
-        bash["description"] = (f"Run bash for up to {cfg['command_timeout_seconds']:g} seconds. "
-                               f"Each participant has a separate /workspace. {portfolio.SHELL_INFO}")
+        bash["description"] = (f"Run bash for up to {cfg['command_timeout_seconds']:g} seconds in a separate /workspace. "
+                               f"{portfolio.SHELL_INFO}")
         if cfg["comms"]["mode"] != "independent":
-            bash["description"] += (f" Shared directory {portfolio.PROJECT}. "
-                                    f"Shared Git remote {portfolio.REPOSITORY}.")
+            bash["description"] += f" Shared directory {portfolio.PROJECT} contains the Git remote shared.git."
     if settings.response_bash_override(cfg):
         bash["description"] += (
-            f" Your bash calls in one response run in order and share {cfg['response_bash_seconds']:g} seconds"
-            " of wall time. When that budget runs out, remaining bash calls in that response are skipped."
-            " Other tools use none of this budget.")
+            f" Bash calls per response run in order and share {cfg['response_bash_seconds']:g} seconds."
+            " Excess bash calls are skipped.")
     if joint and joint["settings"].get("async_shell"):
         bash["description"] += " " + portfolio.ASYNC_SHELL_INFO
     minimal = settings.minimal_comms(cfg)
@@ -820,7 +822,7 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        cfg = load_config(args.config)
+        cfg = load_config(args.config, for_portfolio=args.portfolio)
         if args.model_map:
             cfg["model_map"] = json.loads(args.model_map.expanduser().read_bytes(), object_pairs_hook=unique_fields)
     except (OSError, ValueError) as exc:
@@ -870,7 +872,10 @@ def main() -> int:
     if out.is_relative_to(REPO):
         ap.error("--out must be outside the repository")
     try:
-        models = select_models(cfg, args.models)
+        if args.portfolio:
+            cfg, models = settings.select_portfolio_models(cfg, args.models)
+        else:
+            models = select_models(cfg, args.models)
         for m in models:
             for key in ("rpm_limit", "tpm_limit", "max_inflight"):
                 if (value := getattr(args, key)) is not None:

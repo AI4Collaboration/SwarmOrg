@@ -1,4 +1,5 @@
 {
+  "comms": {"minimal": true},
   "portfolio": {
     "release_seconds": { "ale-ahc002": 120 },
     "targets": { "open-heilbronn-triangle": "0.011" },

@@ -54,7 +54,7 @@ class StudyDesign(unittest.TestCase):
                 self.assertEqual("shared.git" in bash, arm != "independent")
                 tools = [t["function"]["name"] for t in run.cohort_tools(c)]
                 self.assertEqual(tools[-3:], ["submit_evaluation", "project_status", "wait"])
-                self.assertEqual("send_message" in tools, arm == "interactive")
+                self.assertEqual(tools[1:-3], ["send", "read"] if arm == "interactive" else [])
                 by_arm[arm] = {k: v for k, v in files.items() if k.endswith(".md")}
             self.assertEqual(by_arm["artifacts"], by_arm["independent"])
             self.assertEqual(by_arm["artifacts"], by_arm["interactive"])

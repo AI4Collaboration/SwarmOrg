@@ -15,9 +15,8 @@ KEY = "portfolio"
 SCHEMA = "swarmorg-portfolio-v2"
 LEGACY_SCHEMA = "swarmorg-portfolio-v1"
 REPOSITORY = f"{PROJECT}/shared.git"
-SHELL_INFO = ("Python 3, g++ (C++20) and standard shell tools are available offline. "
-              "No package installation or live user. Each command starts a fresh shell. "
-              "Its child processes are cleaned up when the command exits.")
+SHELL_INFO = ("Offline Python 3, g++ (C++20) and shell tools. Package installation and live user input are unavailable. "
+              "Each command runs in a fresh shell. Child processes end with it.")
 SHELL_YIELD_SECONDS = 3
 ASYNC_SHELL_INFO = (
     f"When bash is the last call in a response, a command taking over {SHELL_YIELD_SECONDS}s can "
@@ -92,10 +91,8 @@ def separate_check(project):
 
 
 def submission_limits(cfg):
-    return (f"Up to {cfg['max_pending_per_member']} pending jobs per member. "
-            "Identical versions of a project share a job. "
-            f"Results arrive {cfg['delivery_delay_seconds']:g} seconds after computation. "
-            "New versions require enough time for this delay before the deadline.")
+    return (f"Up to {cfg['max_pending_per_member']} pending jobs per member. Identical versions share a job. "
+            f"Results arrive {cfg['delivery_delay_seconds']:g} seconds after computation, subject to the deadline.")
 
 
 def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="native", inline_brief=False,
@@ -166,24 +163,24 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
     files["/workspace/task.md"] = "\n".join(brief) + "\n"
     resources = (
         f"All members can read and write {PROJECT}.\n"
-        f"Shared offline Git remote {remote}. Clone with git clone --no-local {remote} work.\n"
+        f"Shared Git remote {remote} supports git clone --no-local.\n"
         if shared else "Working files are private to each participant.\n"
     )
     contacts = "Messaging is unavailable.\n"
     if comms_mode == "native":
         interface = MINIMAL_INFO if minimal_comms else "Messaging supports peers, all and #channels."
         contacts = f"Participant addresses {actors[0]} through {actors[-1]}. {interface}\n"
-    queue = (f"The public evaluation queue has {cfg['workers']} worker(s). "
-             if not cfg.get("separate_local_checks") else
-             f"Program evaluations use {cfg['workers']} worker(s). Exact math checks run separately, one at a time. ")
+    workers = f"{cfg['workers']} worker" + ("s" if cfg["workers"] != 1 else "")
+    queue = (f"Public evaluations use {workers}. " if not cfg.get("separate_local_checks") else
+             f"Program evaluations use {workers}. Exact checks run separately, one at a time. ")
     if cfg.get("dev_case_workers", 1) > 1:
-        queue += "Independent public cases can run two at a time per worker. All cases still count. "
+        queue += "Public cases run up to two at a time per worker. "
     history = (
         "Opening a shared file can show a matching submission and recent jobs, with a later status update. "
         "project_status(job_id=...) returns a specific result.\n" if handoff else ""
     )
-    shell_budget = (f"Bash commands in one response share {response_bash_seconds:g} seconds of wall time. "
-                    "Further bash commands in that response are skipped once it runs out.\n"
+    shell_budget = (f"Bash calls per response share {response_bash_seconds:g} seconds of wall time. "
+                    "Excess calls are skipped.\n"
                     if response_bash_seconds is not None else "")
     if cfg.get("async_shell"):
         shell_budget += ASYNC_SHELL_INFO + "\n"
@@ -192,20 +189,17 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         f"{SHELL_INFO}\n"
         f"{shell_budget}"
         f"{queue}{submission_limits(cfg)}\n"
-        "Public evaluations run outside shell limits. Local tests use shell time. "
-        "Your results, including reused jobs, appear in the next tool reply after delivery.\n"
-        "project_status() lists recent jobs. The board shows points and pending jobs per project, "
-        "split into queued, running and awaiting_delivery. scoring_open means new submissions can still score "
-        "if delivered in time. "
-        "public_team_delta measures team points gained at delivery.\n"
-        "oldest_queued_seconds is the current longest wait for a worker. max_queue_wait_seconds "
-        "is the longest wait that ended since your previous tool reply, in whole seconds.\n"
-        "since_last_reply includes your own activity. submitted counts new versions. "
-        "duplicate_versions counts each version once when another member submits the same bytes. "
-        "matched_best counts exact quality ties with the current best.\n"
+        "Public evaluations use no shell time. New versions must allow for the delivery delay. "
+        "Your results appear in the next tool reply after delivery.\n"
+        "project_status() lists recent jobs. The board shows points and pending jobs by project. "
+        "scoring_open indicates whether new submissions can score. public_team_delta is the gain at delivery.\n"
+        "oldest_queued_seconds measures the longest current wait. max_queue_wait_seconds measures "
+        "the longest wait ending since your last tool reply.\n"
+        "since_last_reply includes your activity. submitted counts new versions. duplicate_versions counts "
+        "distinct versions submitted by multiple members with identical bytes. matched_best counts ties with the best score.\n"
         f"{history}"
-        "One response uses one turn. Its tools run in order, including on the final turn. Waiting pauses inference. "
-        "Acceptance does not change the deadline or turn budget. A final answer ends your participation.\n"
+        "One response uses one turn. Tools run in order through the final turn. Waiting pauses inference. "
+        "A final answer ends your participation.\n"
     )
     goal = ("Maximize" if solo else "Work together to maximize") + " one score across equally weighted projects."
     timing = (f"You have up to {turns} turns and {seconds:g} seconds from the start. "
