@@ -51,8 +51,10 @@ def queue_tools(objective, *, messaging=True):
          "parameters": {"type": "object", "properties": {"task": project, "replace_if_tied_with": replace},
                         "required": ["task"]}},
         {"name": "project_status",
-         "description": "See team progress. Specify a task for its brief or a job_id for its result "
-                        "and public score change at delivery. Exact targets and scoring are in /workspace/task.md.",
+         "description": "See team progress. Specify a task for its brief or a job_id for its result. "
+                        "since_last_reply summarizes new team activity per project. duplicate_versions counts "
+                        "identical files submitted by different members. matched_best counts score ties. "
+                        "Exact targets and scoring are in /workspace/task.md.",
          "parameters": {"type": "object", "properties": {"job_id": job, "task": project}}},
         {"name": "wait",
          "description": f"Pause until a project opens, {events}, or the specified seconds elapse. "
@@ -179,7 +181,12 @@ class EvaluationQueue:
         self.jobs, self.versions = {}, {}
         self.owners = {}
         self.pending = Counter()
-        self.pending_projects = Counter()
+        self._inflight = {}  # job ID -> enqueue time in the progress journal
+        self._changes = {a: {} for a in bus.actors}
+        self._duplicates = set()
+        self._followers = {}
+        comms = registration.get("comms", {})
+        self._badges = comms.get("mode") == "native" and comms.get("unread_badge", False)
         self._delivered = {a: [] for a in bus.actors}
         self.history = RecentHistory(self.cfg.get("history_event", "off"), self.cfg.get("history_trigger"))
         self.delivered_ms = {}
@@ -224,9 +231,20 @@ class EvaluationQueue:
     def state(self):
         elapsed = time.monotonic() - self.started
         state = self.board.status()
+        stages = {task: Counter() for task in self.board.projects}
+        for jid, queued_ms in self._inflight.items():
+            job = self.jobs[jid]
+            task = job["task"]
+            stages[task][job["state"]] += 1
+            if job["state"] == "queued":
+                # Insertion order gives the oldest still waiting for a slot.
+                age = (int(elapsed * 1000) - queued_ms) // 1000
+                state["projects"][task].setdefault("oldest_queued_seconds", age)
         for task, project in self.board.projects.items():
             best = self.board.best.get(task)
-            state["projects"][task]["pending_jobs"] = self.pending_projects[task]
+            state["projects"][task]["pending_jobs"] = stages[task].total()
+            if stages[task]:
+                state["projects"][task]["pending_by_state"] = dict(stages[task])
             state["projects"][task]["public_points"] = (
                 float(project_points(project, best)) if best is not None else 0
             )
@@ -240,9 +258,28 @@ class EvaluationQueue:
         return {**state, "pending_jobs": self.pending.total(),
                 "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
 
+    def _record(self, task, *, wait_seconds=0, **counts):
+        # A job can enter and leave the queue between two decisions. Keep
+        # only per-reader project aggregates, never a second event log.
+        for changes in self._changes.values():
+            row = changes.setdefault(task, Counter())
+            row.update(counts)
+            if wait_seconds:
+                row["max_queue_wait_seconds"] = max(row["max_queue_wait_seconds"], wait_seconds)
+
     def tool_updates(self, actor, result, *, opens=(), reply_ns=None):
-        """Show the submitter newly delivered results missing from this reply and the board."""
+        """Deliver compact changes since this member's previous tool reply."""
         updates = {"portfolio": self.state()}
+        # The native bash adapter already supplies this badge. A status,
+        # message or submission receipt must not silently drop it.
+        if self._badges and "notifications" not in result and (badge := self.bus.unread_badge(actor)):
+            updates["notifications"] = badge
+        if changes := self._changes[actor]:
+            self._changes[actor] = {}
+            for row in changes.values():
+                if "public_team_delta" in row:
+                    row["public_team_delta"] = float(row["public_team_delta"])
+            updates["portfolio"]["since_last_reply"] = changes
         pending = self._delivered[actor]
         turn = self.turns.get(actor, 0)
         match = None
@@ -250,7 +287,9 @@ class EvaluationQueue:
                 and result.get("exit_code") == 0 and not result.get("timed_out") and not result.get("output_flood")):
             match = shared_match(actor, (e for e in opens if e["turn"] == turn),
                                  self.jobs, self.owners, self.delivered_ms)
-        self.history.update(actor, turn, self.jobs, pending, result, updates,
+        # A duplicate follows the public result but is not an original submission.
+        own = [jid for jid in pending if self.owners[jid] == actor]
+        self.history.update(actor, turn, self.jobs, own, result, updates,
                             match=match, job_view=self._job_view, reply_ns=reply_ns)
         if not pending:
             return updates
@@ -261,8 +300,8 @@ class EvaluationQueue:
                 shown.add(view["job_id"])
         fields = ("job_id", "task", "valid", "quality", "public_points",
                   "selected_on_delivery", "public_team_delta", "error")
-        extra = [{k: self.jobs[jid][k] for k in fields if k in self.jobs[jid]}
-                 for jid in pending if jid not in shown]
+        missing = (self._job_view(actor, jid) for jid in pending if jid not in shown)
+        extra = [{k: job[k] for k in fields if k in job} for job in missing]
         pending.clear()
         if extra:
             updates["your_results"] = extra
@@ -288,12 +327,13 @@ class EvaluationQueue:
     def finish(self):
         # A task can be cancelled before its coroutine even reaches its finally block.
         for job in self.jobs.values():
-            if job["state"] in ("queued", "running"):
+            if job["state"] in ("queued", "running", "awaiting_delivery"):
                 self.board.settle(job["job_id"])
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=job["job_id"])
         self.pending.clear()
-        self.pending_projects.clear()
+        self._inflight.clear()
+        self._followers.clear()
 
     def _availability_error(self, task):
         if not isinstance(task, str) or task not in self.board.projects:
@@ -328,6 +368,14 @@ class EvaluationQueue:
             if target is not None and self.jobs[existing].get("replace_if_tied_with") != target:
                 return {"ok": False, "job_id": existing, "error": "This version has already been submitted. "
                         "Only new versions can specify a tie replacement"}
+            if self.owners[existing] != actor:
+                # Count each byte-identical version once across members.
+                # Neither retries nor independent ties constitute a duplicate.
+                if existing not in self._duplicates:
+                    self._duplicates.add(existing)
+                    self._record(task, duplicate_versions=1)
+                if existing in self._inflight:
+                    self._followers.setdefault(existing, set()).add(actor)
             return {"ok": True, "reused": True, **self._job_view(actor, existing)}
         if target is not None and target != self.board.leaders.get(task):
             return {"ok": False, "error": "Expected this project's current job ID in replace_if_tied_with, "
@@ -341,10 +389,10 @@ class EvaluationQueue:
         self.board.enqueue(jid)
         job = self.jobs[jid] = {"job_id": jid, "task": task, "state": "queued", "candidate_sha256": digest,
                                 "score_eligible": self.board.eligible(jid), **revision}
-        self.progress.event("queued", job_id=jid, actor=actor, turn=turn, project=task,
-                            candidate_sha256=digest, text=text, **revision)
+        self._inflight[jid] = self.progress.event("queued", job_id=jid, actor=actor, turn=turn, project=task,
+                                                  candidate_sha256=digest, text=text, **revision)
         self.pending[actor] += 1
-        self.pending_projects[task] += 1
+        self._record(task, submitted=1)
         self.group.create_task(self._evaluate(job, actor, text))
         return {"ok": True, **job}
 
@@ -356,10 +404,13 @@ class EvaluationQueue:
                 slots = self.local_checks
             async with slots:
                 job["state"] = "running"
-                self.progress.event("started", job_id=jid)
+                started_ms = self.progress.event("started", job_id=jid)
+                if wait_seconds := (started_ms - self._inflight[jid]) // 1000:
+                    self._record(task, wait_seconds=wait_seconds)
                 result = await evaluate_public(task, text, self.info, case_workers=self.cfg.get("dev_case_workers", 1))
                 self.progress.event("computed", job_id=jid)
             # Occupy a worker only for computation, not the controlled delivery delay.
+            job["state"] = "awaiting_delivery"
             await asyncio.sleep(self.cfg["delivery_delay_seconds"])
             value = measure(self.board.projects[task], result) if result["valid"] else None
             if time.monotonic() - self.started >= self.horizon:
@@ -367,6 +418,7 @@ class EvaluationQueue:
             when = self.progress.event("delivered", job_id=jid, verdict=result)
             self.delivered_ms[jid] = when
             job.update(state="delivered", valid=result["valid"])
+            changes = {"delivered": 1}
             if value is not None:
                 project = self.board.projects[task]
                 points = project_points(project, value)
@@ -378,12 +430,20 @@ class EvaluationQueue:
                 # when the two qualities round to the same float.
                 previous = project_points(project, before) if before is not None else 0
                 delta = (points - previous) / len(self.board.projects) if selected else 0
+                if delta:
+                    changes["public_team_delta"] = delta
+                if before == value:
+                    changes["matched_best"] = 1
                 job.update(quality=float(value), quality_exact=str(value), public_points=float(points),
                            selected_on_delivery=selected, public_team_delta=float(delta))
             else:
+                changes["invalid"] = 1
                 self.board.settle(jid)
                 job["error"] = str(result.get("error", "Invalid submission"))[:500]
+            self._record(task, **changes)
             self._delivered[actor].append(jid)
+            for follower in self._followers.get(jid, ()):
+                self._delivered[follower].append(jid)
             for signal in self.wake.values():
                 signal.set()
         finally:
@@ -391,7 +451,8 @@ class EvaluationQueue:
             # even when all participants have already exited.
             self.last_activity = time.monotonic()
             self.pending[actor] -= 1
-            self.pending_projects[task] -= 1
+            del self._inflight[jid]
+            self._followers.pop(jid, None)
             if job["state"] != "delivered":
                 self.board.settle(jid)
                 job["state"] = "cancelled"

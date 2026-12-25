@@ -596,6 +596,132 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("your_results", self.q.tool_updates(B, {}))
         self.assertEqual(self.replay()["portfolio"], self.q.summary())
 
+    async def test_queued_running_and_awaiting_delivery_disclose_no_early_verdict(self):
+        self.setup_service(config())
+        start, compute, delay, deliver = (asyncio.Event() for _ in range(4))
+
+        async def evaluate(*args, **kwargs):
+            start.set()
+            await compute.wait()
+            return await evaluate_public(*args, **kwargs)
+
+        async def hold_result(seconds):
+            delay.set()
+            await deliver.wait()
+
+        with (patch("swarmorg.evaluation_queue.evaluate_public", side_effect=evaluate),
+              patch("swarmorg.evaluation_queue.asyncio", wraps=asyncio) as clock):
+            clock.sleep = hold_result
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                await self.submit(B, CAP, CAP2)
+                await asyncio.wait_for(start.wait(), 1)
+                project = self.q.state()["projects"][CAP]
+                self.assertEqual(project["pending_by_state"], {"running": 1, "queued": 1})
+                compute.set()
+                await asyncio.wait_for(delay.wait(), 1)
+                status = await self.q.dispatch(B, 1, "project_status", {"job_id": "j1"})
+                self.assertEqual(status["job"]["state"], "awaiting_delivery")
+                for key in ("quality", "valid", "error", "public_points", "candidate_sha256"):
+                    self.assertNotIn(key, status["job"])
+                view = self.q.tool_updates(B, status)["portfolio"]
+                self.assertEqual(view["since_last_reply"][CAP], {"submitted": 2})
+                p = view["projects"][CAP]
+                self.assertEqual(p["pending_jobs"], sum(p["pending_by_state"].values()))
+                self.assertGreaterEqual(p["pending_by_state"]["awaiting_delivery"], 1)
+                self.assertIsNone(p["job_id"])
+                deliver.set()
+        self.assertNotIn("pending_by_state", self.q.state()["projects"][CAP])
+        self.assertEqual(self.q.tool_updates(B, {})["portfolio"]["since_last_reply"][CAP]["delivered"], 2)
+
+    async def test_changes_survive_between_replies_and_ties_are_not_duplicate_files(self):
+        self.setup_service(config())
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+        first = self.q.tool_updates(A, {})["portfolio"]
+        self.assertNotIn("since_last_reply", self.q.tool_updates(A, {})["portfolio"])
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(B, CAP, CAP1 + "\n")
+            await self.submit(B, GIRTH, EDGE)
+        later = self.q.tool_updates(A, {})["portfolio"]
+        self.assertEqual(first["projects"][CAP], later["projects"][CAP])
+        self.assertEqual(later["since_last_reply"][CAP], dict(submitted=1, delivered=1, matched_best=1))
+        self.assertGreater(later["since_last_reply"][GIRTH]["public_team_delta"], 0)
+        other = self.q.tool_updates(B, {})["portfolio"]
+        self.assertEqual(other["projects"], later["projects"])
+        self.assertEqual(other["since_last_reply"][CAP]["submitted"], 2)
+        self.assertEqual(other["since_last_reply"][CAP]["public_team_delta"], first["public_team_score"])
+        self.assertNotIn("since_last_reply", self.q.tool_updates(B, {})["portfolio"])
+        self.assertNotIn("since_last_reply", self.q.summary())
+        self.assertEqual(self.replay()["portfolio"], self.q.summary())
+
+    async def test_queue_age_and_missed_wait_are_per_project_and_reader(self):
+        self.setup_service(config())
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+            # Advance the journal and the live clock before the workers start.
+            self.log.start -= 7.1
+            self.q.started = self.log.start
+            await self.submit(B, CAP, CAP2)
+            await self.submit(B, GIRTH, EDGE)
+            now = self.q.tool_updates(A, {})["portfolio"]
+            self.assertEqual(now["projects"][CAP]["oldest_queued_seconds"], 7)
+            self.assertEqual(now["projects"][GIRTH]["oldest_queued_seconds"], 0)
+            self.assertEqual(now["since_last_reply"][CAP], {"submitted": 2})
+        for actor in (A, B):
+            later = self.q.tool_updates(actor, {})["portfolio"]
+            self.assertNotIn("oldest_queued_seconds", later["projects"][CAP])
+            changes = later["since_last_reply"]
+            self.assertEqual(changes[CAP]["max_queue_wait_seconds"], 7)
+            self.assertNotIn("max_queue_wait_seconds", changes[GIRTH])
+            self.assertEqual("submitted" in changes[CAP], actor == B)
+            self.assertNotIn("since_last_reply", self.q.tool_updates(actor, {})["portfolio"])
+
+    async def test_badge_respects_permissions_and_opt_out(self):
+        for arm in ("interactive", "independent", "artifacts"):
+            cfg = config()
+            cfg["interaction_arm"] = arm
+            cfg["comms"].update(mode="native" if arm == "interactive" else arm, unread_badge=False)
+            self.setup_service(cfg)
+            self.bus.send_message(A, B, "private note")
+            self.assertNotIn("notifications", self.q.tool_updates(B, {}))
+            self.assertEqual(self.bus.unread_counts(B)["direct"], 1)
+
+    async def test_cross_member_reuse_follows_nonleaders_once_without_leaking_private_errors(self):
+        cfg = config()
+        cfg["portfolio"]["history_event"] = "unexplained"
+        self.setup_service(cfg)
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP2)
+        self.q.tool_updates(B, {})
+        async with asyncio.TaskGroup() as self.q.group:
+            await self.submit(A, CAP, CAP1)
+            retry = await self.submit(A, CAP, CAP1)
+            self.assertTrue(retry["reused"])
+            self.assertNotIn("duplicate_versions", self.q.tool_updates(A, retry)["portfolio"]["since_last_reply"][CAP])
+            await self.submit(A, GIRTH, "{}")
+            for task, text in ((CAP, CAP1), (GIRTH, "{}")):
+                for _ in range(2):
+                    self.assertTrue((await self.submit(B, task, text))["reused"])
+            self.assertEqual(self.q.state()["pending_jobs"], 2)
+            self.assertEqual(self.q.pending[B], 0)
+        result = self.q.tool_updates(B, {})
+        changes = result["portfolio"]["since_last_reply"]
+        self.assertEqual(changes[CAP], dict(submitted=1, delivered=1, duplicate_versions=1))
+        self.assertEqual(changes[GIRTH], dict(submitted=1, delivered=1, duplicate_versions=1, invalid=1))
+        jobs = {j["job_id"]: j for j in result["your_results"]}
+        self.assertEqual(len(result["your_results"]), 2)
+        self.assertFalse(jobs["j2"]["selected_on_delivery"])
+        self.assertFalse(jobs["j3"]["valid"])
+        self.assertNotIn("error", str(result))
+        self.assertNotIn("candidate_sha256", str(result))
+        self.assertEqual(set(self.q.history.seen), {(A, "j1")})
+        self.assertTrue(any("error" in j for j in self.q.tool_updates(A, {})["your_results"]))
+        again = self.q.tool_updates(B, await self.submit(B, CAP, CAP1))
+        self.assertNotIn("your_results", again)
+        self.assertNotIn("since_last_reply", again["portfolio"])
+        self.assertEqual(len(self.replay()["candidates"]), 3)
+
     async def test_no_duplicate_of_explicit_status_or_wait_reply(self):
         self.setup_service(config())
         async with asyncio.TaskGroup() as self.q.group:
@@ -758,6 +884,8 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                 self.sandbox.snapshot.return_value = {"ok": True, "candidate": str(idx)}
                 async with asyncio.TaskGroup() as self.q.group:
                     await self.q.submit(A, 1, MIN, replace_if_tied_with="j3" if idx == 3 else None)
+                if idx == 1:
+                    self.assertNotIn("matched_best", self.q.tool_updates(B, {})["portfolio"]["since_last_reply"][MIN])
         first, worse, better, tie = (await self.q.dispatch(B, 1, "project_status", {}))["recent_jobs"]
         self.assertEqual(first["public_points"], 50)
         self.assertEqual(first["public_team_delta"], 25)
@@ -767,6 +895,9 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(better["public_team_delta"], 0)
         self.assertTrue(tie["selected_on_delivery"])
         self.assertEqual(tie["public_team_delta"], 0)
+        changes = self.q.tool_updates(B, {})["portfolio"]["since_last_reply"][MIN]
+        self.assertEqual(changes, dict(submitted=2, delivered=2, matched_best=1,
+                                       public_team_delta=better["public_team_delta"]))
         self.assertEqual(self.q.state()["projects"][MIN]["job_id"], "j4")
         lookup = await self.q.dispatch(B, 1, "project_status", {"job_id": "j1", "task": "  "})
         self.assertEqual(lookup["job"], first)
@@ -1075,6 +1206,34 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.replies[A][1]["next_turn_is_last"], True)
         self.assertEqual(result["portfolio"]["projects"][CAP]["job_id"], "j1")
         self.assertEqual(self.n[A], 3)
+
+    async def test_unread_badge_on_non_shell_replies_until_explicit_read(self):
+        sent, read = asyncio.Event(), asyncio.Event()
+        self.sb.snapshot.return_value = {"ok": True, "candidate": CAP1}
+
+        async def steps(actor, turn):
+            if actor == A:
+                if turn == 1:
+                    return [("send_message", {"to": B, "body": "private note"})]
+                sent.set()
+                await asyncio.wait_for(read.wait(), 2)
+                return []
+            await asyncio.wait_for(sent.wait(), 2)
+            if turn == 6:
+                read.set()
+                return []
+            return [[("send_message", {"to": "all", "body": "posted"})],
+                    [("project_status", {})], [("submit_evaluation", {"task": CAP})],
+                    [("wait", {"seconds": 5})], [("read_messages", {})]][turn - 1]
+
+        result = await self.fixture(steps)
+        self.assertTrue(result["complete"])
+        for reply in self.replies[B][:-1]:
+            self.assertIn("1 unread direct", reply["notifications"])
+            self.assertNotIn("private note", str(reply))
+        self.assertEqual(self.replies[B][3]["wake_reason"], "message")
+        self.assertEqual(self.replies[B][-1]["messages"][0]["body"], "private note")
+        self.assertNotIn("notifications", self.replies[B][-1])
 
     async def test_history_exposure_round_trips_with_no_score_change(self):
         self.cfg["portfolio"]["history_event"] = "unexplained"
