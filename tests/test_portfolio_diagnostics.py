@@ -100,7 +100,7 @@ class CoverageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a["prompts"], b["prompts"])
         self.assertNotEqual(a["opening_sha256"], b["opening_sha256"])
         low, high = [run._memory_plan(c, [8])["per_cohort_mb"][8] for c in (one, two)]
-        self.assertEqual(high - low, portfolio.WORKER_MB)
+        self.assertEqual(high - low, portfolio.WORKER_RESERVE_MB)
         for w in ([], [0], [True], [1, 2], [1.5], [-1]):
             with self.assertRaises(ValueError):
                 self.plan(w)

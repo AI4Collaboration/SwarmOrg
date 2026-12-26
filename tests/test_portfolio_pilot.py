@@ -90,7 +90,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cell["graders"], sizes[n])
             self.assertEqual(cfg["portfolio"]["workers"], sizes[n])
             self.assertEqual(cfg["portfolio"]["dev_case_workers"], 2)
-            self.assertEqual(q.cost[name], max(2048, 192*n) + 4096*sizes[n])
+            self.assertEqual(q.cost[name], max(2048, 192*n) + 2560*sizes[n])
         for b in range(1, 5):
             block = [c for c in design["cells"] if c["bundle"] == b]
             self.assertEqual(len({c["shared_objective_sha256"] for c in block}), 1)

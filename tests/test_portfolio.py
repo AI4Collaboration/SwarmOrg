@@ -327,7 +327,7 @@ class PortfolioTests(unittest.TestCase):
                 run._portfolio(cfg)
         with patch.object(run, "sandbox_budget_mb", return_value=32000):
             compute = lambda cfg: run._memory_plan(cfg, [16])["per_cohort_mb"][16]
-            self.assertEqual(compute(config(CODE, CAP)) - compute(config()), portfolio.WORKER_MB)
+            self.assertEqual(compute(config(CODE, CAP)) - compute(config()), portfolio.WORKER_RESERVE_MB)
 
     def test_single_normalized_score_both_directions_exact_ties_and_no_plateau(self):
         cfg = config(CAP, MIN)

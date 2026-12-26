@@ -50,7 +50,8 @@ def check_program(image, public, task, code, digest, public_quality):
                    worker=evidence.file_sha256(Path(__file__).with_name("eval_worker.py")))
     cmd = ["docker", "run", "--name", name, "--rm", "--init", "-i", "--network=none", "--read-only",
            "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           f"--memory={portfolio.WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
+           f"--memory={portfolio.WORKER_MB}m", f"--memory-swap={portfolio.WORKER_MB}m",
+           "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
            image, "python3", "-I", "-B", "-c", Path(public_scenarios.__file__).read_text()]
     start = time.monotonic()
     try:

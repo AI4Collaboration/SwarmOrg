@@ -33,7 +33,7 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-pilot --parallel 8
 ```
 
-Check `capacity.fits`. Each program grader reserves 4 GiB. N128 needs 56 GiB for graders plus its sandbox. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
+Check `capacity.fits`. Each program grader reserves 2.5 GiB. N128 needs 35 GiB for graders plus its sandbox. Swap and zram do not count. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
 
 The [design](examples/size-pilot.json) maps minimum team sizes to grader counts. Use the same `--design PATH` for preview, probe, launch and audit. Changing the map requires a fresh output directory. See [capacity and timing](docs/environment.md#capacity-and-timing) for calibration and diagnostics.
 

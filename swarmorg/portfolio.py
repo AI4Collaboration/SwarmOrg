@@ -24,7 +24,9 @@ ASYNC_SHELL_INFO = (
     "return shell_running and keep running. Your next bash or submission waits for it. Other tools remain available. "
     "The first tool reply after completion includes your shell_result. A general wait also wakes on "
     "completion. The original time limits still apply.")
-WORKER_MB = 4096
+WORKER_MB = 4096  # Docker limit per program grader, without swap
+# Scheduler reservation. Two 1 GiB cases plus 512 MiB for the worker and its files.
+WORKER_RESERVE_MB = 2560
 NORMALIZATION = "swarmorg-split-reference-v1"
 
 

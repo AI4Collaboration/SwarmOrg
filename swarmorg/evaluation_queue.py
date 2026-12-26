@@ -75,7 +75,7 @@ async def evaluate_public(task, text, sandbox, *, case_workers=1):
     worker = sha256(Path(__file__).with_name("eval_worker.py").read_bytes()).hexdigest()
     cmd = ["docker", "run", "--name", name, "--rm", "--init", "-i", "--network=none", "--read-only",
            "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           f"--memory={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
+           f"--memory={WORKER_MB}m", f"--memory-swap={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
            sandbox["image_id"], "python3", "-I", "-B", "/opt/swarmorg/benchmarks/eval_worker.py",
            "--batch", "--split", "dev", "--case-workers", str(case_workers),
            "--public-manifest", sandbox["public_sha256"], "--worker-sha256", worker]

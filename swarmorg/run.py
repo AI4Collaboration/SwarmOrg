@@ -456,12 +456,12 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
 def cohort_memory_mb(cfg, n, budget_mb):
     need = compute_container_memory_mb(cfg, n, budget_mb=budget_mb)
     if (joint := _portfolio(cfg)) and any(OBJECTIVES[t].verification == "docker_eval" for t in joint["projects"]):
-        need += portfolio.WORKER_MB * joint["settings"]["workers"]
+        need += portfolio.WORKER_RESERVE_MB * joint["settings"]["workers"]
     return need
 
 
 def _memory_plan(cfg, populations, *, docker=False):
-    """Reserve the same limits that Docker will enforce, including both memory floors."""
+    """Reserve each sandbox limit and the expected peak of its graders, including both memory floors."""
     sizes = sorted(set(populations))
     budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
     per_cohort = {n: cohort_memory_mb(cfg, n, budget_mb) for n in sizes}

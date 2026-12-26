@@ -53,7 +53,7 @@ class BenchmarkEvaluator:
             "--network=none", "--read-only",
             "--user", "65534:65534",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--memory=4g", "--pids-limit=128",
+            "--memory=4g", "--memory-swap=4g", "--pids-limit=128",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
         ]
         if split == "private":
