@@ -1,0 +1,118 @@
+{
+  "schema": "swarmorg-n64-n128-result-v1",
+  "cell": "p01-sol-n64",
+  "host": "sktc-02",
+  "model": "sol",
+  "model_id": "openai/gpt-6.1-sol",
+  "served_models": {
+    "openai/gpt-6.1-sol": 2961
+  },
+  "matrix_sha256": "3468b660ed7e8b604ee6174b40b63151df473a6a23007389c0d26608f73c27ad",
+  "stop_reason": "all_finished",
+  "bundle": 1,
+  "projects": [
+    "adrs-txn-scheduling",
+    "ale-ahc004",
+    "open-cap-set"
+  ],
+  "population": 64,
+  "graders": 8,
+  "reasoning_effort": "medium",
+  "complete": true,
+  "stop_counts": {
+    "final_answer": 61,
+    "turn_limit": 3
+  },
+  "elapsed_seconds": 1070.14,
+  "wall_seconds": 1072,
+  "runner_exit": 0,
+  "usage": {
+    "responses": 2961,
+    "tools": 2900,
+    "missing_usage_responses": 0,
+    "bash_calls": 873,
+    "bash_timeouts": 11,
+    "bash_output_floods": 0,
+    "bash_ms_sum": 3758112.9,
+    "bash_timed_calls": 873,
+    "prompt_tokens": 78015919,
+    "prompt_reports": 2961,
+    "completion_tokens": 642253,
+    "completion_reports": 2961,
+    "tokens": 78658172,
+    "cached_tokens": 48340121,
+    "cache_read_reports": 2961,
+    "cache_hit_responses": 1882,
+    "cache_write_tokens": 0,
+    "cache_write_reports": 0,
+    "cost_usd": 0.0,
+    "cost_reports": 0,
+    "timed_responses": 2961,
+    "ttft_samples": 2961,
+    "ttft_ms_sum": 29452182.509,
+    "http_ms_sum": 29683217.497,
+    "turn_ms_sum": 30182547.039,
+    "hinted_responses": 2961
+  },
+  "team_score": 64.36285557787477,
+  "public_score": 63.172774123063256,
+  "messages": 894,
+  "projects_public": {
+    "adrs-txn-scheduling": {
+      "best": 1541.9422144162909,
+      "job_id": "j232",
+      "accepted": true
+    },
+    "ale-ahc004": {
+      "best": 1715826758.0,
+      "job_id": "j229",
+      "accepted": true
+    },
+    "open-cap-set": {
+      "best": 512.0,
+      "job_id": "j120",
+      "accepted": true
+    }
+  },
+  "counts": {
+    "evaluated": 223,
+    "invalid": 13
+  },
+  "turn_budget": {
+    "max_turns_per_agent": 50,
+    "cohort_seconds": 7200,
+    "cohort_idle_seconds": 600,
+    "max_identical_tool_turns": 10,
+    "min_turns": 31,
+    "median_turns": 48.5,
+    "max_turns": 50,
+    "reached_cap": 18,
+    "early_final_answers": 46,
+    "stopped_by_cap": 3,
+    "communication": {
+      "peer_readers": 64,
+      "median_turns_after_first_read": 45.0,
+      "read_send_read": 64,
+      "read_send_read_with_followup": 64,
+      "read_send_new_read_with_followup": 64,
+      "capped_on_fresh_read": 0
+    }
+  },
+  "projects_with_results": 3,
+  "improvements": 31,
+  "archive": "portfolio-n64-150a3ffcadb3.tar.gz",
+  "archive_sha256": "e4c08fe5c8d55897c4013f8da6fdabdca1198ef58d9fb8729c7fe96dc848d9e1",
+  "host_pressure": {
+    "before": {
+      "memory": 5526884681,
+      "cpu": 182028558888,
+      "swap_used_mib": 6
+    },
+    "after": {
+      "memory": 5526884684,
+      "cpu": 182029050975,
+      "swap_used_mib": 6
+    }
+  },
+  "finished": "2026-12-26T12:35:56+0100"
+}
