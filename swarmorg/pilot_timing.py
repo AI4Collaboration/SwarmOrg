@@ -1,0 +1,162 @@
+"""Operator-only clocks for size comparisons. Never included in prompts or tool replies."""
+from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from math import isfinite
+from time import monotonic_ns
+
+from swarmorg.feedback import summary
+from swarmorg.portfolio import separate_check
+
+
+_current = ContextVar("swarmorg_step", default=None)
+_WAITS = ("model_slot_ms", "shared_slot_ms", "rpm_ms")
+
+
+def record_api(request_ms, *, status, throttle_ms=0):
+    """Optional adapter hook. Report one actual HTTP attempt and its own backoff, in ms."""
+    step = _current.get()
+    if step is None:
+        return
+    if (any(type(x) not in (int, float) or not isfinite(x) or x < 0 for x in (request_ms, throttle_ms))
+            or status is not None and (type(status) is not int or not 100 <= status <= 599)):
+        raise ValueError("Expected nonnegative finite timings and an HTTP status or None")
+    step["attempts"].append(dict(request_ms=request_ms, status=status, throttle_ms=throttle_ms))
+
+
+@contextmanager
+def waiting(key):
+    """Charge only the actual time spent at one admission gate, including cancellation."""
+    row = _current.get()
+    start = monotonic_ns()
+    try:
+        yield
+    finally:
+        if row is not None:
+            row[key] += (monotonic_ns() - start) / 1e6
+
+
+def _grades(rows):
+    delivered = [r for r in rows if "delivered" in r]
+    return dict(jobs=len(rows), cancelled=len(rows) - len(delivered),
+                queue_ms=summary(j["started"] - j["queued"] for j in rows if "started" in j),
+                cancelled_in_queue_ms=summary(j["cancelled"] - j["queued"] for j in rows if "started" not in j),
+                compute_ms=summary(j["computed"] - j["started"] for j in rows if "computed" in j),
+                delivery_delay_ms=summary(j["delivered"] - j["computed"] for j in delivered),
+                total_ms=summary(j["delivered"] - j["queued"] for j in delivered),
+                delivered=len(delivered), actionable=sum(j["actionable"] for j in delivered))
+
+
+class PilotTiming:
+    def __init__(self, objective):
+        self.exact = {t for t, p in objective["projects"].items() if separate_check(p)}
+        self.steps = []
+        self.jobs = {}
+        self.inbox = defaultdict(list)
+        self.wait_ms = self.targeted_ms = self.blocked_ms = 0
+        self.submits = self.rejected = 0
+
+    @contextmanager
+    def step(self, actor, turn):
+        row = dict.fromkeys(_WAITS, 0.0)
+        row.update(actor=actor, turn=turn, attempts=[], completed=False)
+        token = _current.set(row)
+        start = monotonic_ns()
+        try:
+            yield row
+            row["completed"] = True
+        finally:
+            elapsed = (monotonic_ns() - start) / 1e6
+            _current.reset(token)
+            row["admission_ms"] = sum(row[k] for k in _WAITS)
+            row["step_ms"] = elapsed
+            row["adapter_ms"] = elapsed - row["admission_ms"]
+            self.steps.append(row)
+
+    def grade(self, event):
+        """Use the same timestamps as the source journal, without retaining candidate text."""
+        phase = event["phase"]
+        if "job_id" not in event:
+            return
+        jid = event["job_id"]
+        if phase == "queued":
+            self.jobs[jid] = dict(task=event["project"], actor=event["actor"])
+        job = self.jobs[jid]
+        job[phase] = event["elapsed_ms"]
+        if phase == "delivered":
+            self.inbox[job["actor"]].append(job)
+
+    def tool(self, actor, turn, name, args, result, start_ns, end_ns):
+        # All delivered own jobs are included on the very next tool reply.
+        for job in self.inbox.pop(actor, ()):
+            job["shown_turn"] = turn
+        if name == "submit_evaluation":
+            self.submits += 1
+            self.rejected += result.get("error") == "Pending job limit reached"
+        if name == "wait":
+            a, b = start_ns / 1e6, end_ns / 1e6
+            self.wait_ms += b - a
+            jid = args.get("job_id") if isinstance(args, dict) else None
+            if isinstance(jid, str) and jid in self.jobs:
+                job = self.jobs[jid]
+                self.targeted_ms += b - a
+                self.blocked_ms += max(0, min(b, job.get("started", b)) - max(a, job["queued"]))
+
+    def report(self, turns):
+        steps = self.steps
+        attempts = [a for r in steps for a in r["attempts"]]
+        covered = sum(bool(r["attempts"]) for r in steps)
+        total = sum(r["step_ms"] for r in steps)
+        api = {k: summary(r[k] for r in steps) for k in (*_WAITS, "admission_ms", "step_ms", "adapter_ms")}
+        api.update(steps=len(steps), unfinished=sum(not r["completed"] for r in steps),
+                   admission_fraction=sum(r["admission_ms"] for r in steps) / total if total else None,
+                   reported_steps=covered, reported_attempts=len(attempts),
+                   request_ms=summary(a["request_ms"] for a in attempts),
+                   http_429=sum(a["status"] == 429 for a in attempts) if attempts else None,
+                   throttle_ms=sum(a["throttle_ms"] for a in attempts) if attempts else None)
+        projects = defaultdict(list)
+        lanes = {"program": [], "exact": []}
+        for job in self.jobs.values():
+            job["actionable"] = ("shown_turn" in job and turns[job["actor"]] > job["shown_turn"])
+            projects[job["task"]].append(job)
+            lanes["exact" if job["task"] in self.exact else "program"].append(job)
+        grades = {k: _grades(v) for k, v in lanes.items()}
+        project_stats = {k: _grades(v) for k, v in projects.items()}
+        flags = []
+        if (api["admission_ms"]["p90"] or 0) > 1000 or (api["admission_fraction"] or 0) > .05:
+            flags.append("api_admission")
+        if api["http_429"] or api["throttle_ms"]:
+            flags.append("provider_throttling")
+        if not steps or covered < len(steps) or any(a["status"] is None for a in attempts):
+            flags.append("provider_coverage_unknown")
+        if not grades["program"]["jobs"]:
+            flags.append("no_program_jobs")
+        if any((g["queue_ms"]["p90"] or 0) > 10000 for g in (*grades.values(), *project_stats.values())):
+            flags.append("grader_queue")
+        if self.rejected:
+            flags.append("pending_limit")
+        if api["unfinished"] or any(g["cancelled"] for g in grades.values()):
+            flags.append("unfinished")
+        return dict(api=api, grading=grades, by_project=project_stats,
+                    submissions=self.submits, pending_rejections=self.rejected,
+                    wait_tool_ms=self.wait_ms, job_wait_ms=self.targeted_ms,
+                    job_wait_in_queue_ms=self.blocked_ms, review=flags)
+
+
+def overview(cell, registration, result):
+    """Summarize timing separately from completion. Keep a row even for missing evidence."""
+    row = {k: cell[k] for k in ("model", "bundle", "population", "graders")}
+    report = result.get("timing")
+    if not report:
+        return dict(row, review=["timing_missing"])
+    api = report["api"]
+    code = report["grading"]["program"]
+    return dict(row, limits=registration.get("pilot_limits"), review=report["review"],
+                steps=api["steps"], reported_steps=api["reported_steps"], http_429=api["http_429"],
+                throttle_ms=api["throttle_ms"], admission_fraction=api["admission_fraction"],
+                admission_p90_ms=api["admission_ms"]["p90"], adapter_p90_ms=api["adapter_ms"]["p90"],
+                request_p90_ms=api["request_ms"]["p90"], program_jobs=code["jobs"],
+                program_queue_p90_ms=code["queue_ms"]["p90"], compute_p90_ms=code["compute_ms"]["p90"],
+                delivery_p90_ms=code["delivery_delay_ms"]["p90"], actionable=code["actionable"],
+                exact_queue_p90_ms=report["grading"]["exact"]["queue_ms"]["p90"],
+                pending_rejections=report["pending_rejections"], job_wait_in_queue_ms=report["job_wait_in_queue_ms"])

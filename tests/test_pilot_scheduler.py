@@ -8,7 +8,7 @@ from swarmorg import pilot_scheduler as scheduler
 
 
 def queue(parallel=2, memory_gib=None):
-    cells = [dict(model=m, population=n, bundle=1, id=f"{m}-{n}") for m in "abc" for n in [8, 128]]
+    cells = [dict(model=m, population=n, bundle=1, graders=2, id=f"{m}-{n}") for m in "abc" for n in [8, 128]]
     sizes = dict(budget_mb=48*1024, per_cohort_mb={8: 10*1024, 128: 16*1024})
     with patch.object(scheduler.run, "_memory_plan", return_value=sizes):
         return scheduler.TeamQueue(cells, {c["id"]: {} for c in cells},

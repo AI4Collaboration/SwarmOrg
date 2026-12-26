@@ -3,5 +3,6 @@
   "bundles": "portfolio-bundles.json",
   "models": ["opus", "sonnet", "astra", "sol"],
   "populations": [1, 8, 16, 32, 64, 128],
+  "graders": {"1": 2, "8": 4, "16": 5, "32": 6, "64": 8, "128": 14},
   "pilot_seed": 7281
 }

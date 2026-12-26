@@ -1,6 +1,7 @@
 """Participant turns, local tool dispatch and final evidence for a single swarm."""
 import asyncio
 from collections import Counter
+from contextlib import nullcontext
 import gzip
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from swarmorg.evaluation_queue import EvaluationQueue
 from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
+from swarmorg.pilot_timing import PilotTiming
 from swarmorg.progress import ProgressLog, checked_outcome
 from swarmorg.scoring import unique_fields
 from swarmorg.settings import minimal_comms
@@ -71,7 +73,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     last_activity = time.monotonic()
     idle_triggered = False
     joint = inputs["task_id"] == "portfolio"
-    progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint else None)
+    clock = PilotTiming(inputs["objective"]) if registration.get("size_cell") else None
+    progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint else None,
+                           timing=clock)
     if joint:
         sandbox.start_releases(t0)
     service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
@@ -182,6 +186,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         last_activity = time.monotonic()
         opens = timeline.command_opens.pop(end["seq"], ())
         updates = service.tool_updates(actor, result, opens=opens, reply_ns=end["elapsed_ns"]) if service else {}
+        if clock:
+            clock.tool(actor, turn, fn["name"], args, result, start["elapsed_ns"], end["elapsed_ns"])
         if service and turn == max_turns - 1:
             updates["next_turn_is_last"] = True
         visible = {**result, **updates, "turn": turn_label}
@@ -211,7 +217,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         counts = usage[actor]
         try:
             while counts["responses"] < max_turns:
-                data = await client.chat_completion(req)
+                with clock.step(actor, counts["responses"] + 1) if clock else nullcontext() as sample:
+                    data = await client.chat_completion(req)
                 choice = data["choices"][0]
                 msg = choice["message"]
                 msgs.append(msg)
@@ -226,7 +233,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 timing = data.get("_timing")
                 if not delta["tokens"]:
                     counts["missing_usage_responses"] += 1
-                progress.response(actor, counts["responses"], delta["tokens"], metrics=response_metrics(delta, timing))
+                metrics = response_metrics(delta, timing)
+                if sample is not None:
+                    metrics["pilot"] = sample
+                progress.response(actor, counts["responses"], delta["tokens"], metrics=metrics)
                 delta.update(timing_counts(timing))
                 for key, value in delta.items():
                     counts[key] += value
@@ -400,6 +410,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         "served_models": dict(served_models),
         "messages": bus.total_messages, "final": final_meta,
         **({"portfolio": service.summary()} if service else {}),
+        **({"timing": clock.report({a: v["responses"] for a, v in usage.items()})} if clock else {}),
     })
     write_json(out_dir / "summary.json", summary)
     if reason == "cancelled":

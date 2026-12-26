@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 from swarmorg import episodes, evidence, portfolio_pilot as pilot, portfolio_study, reallocation, run
 from swarmorg.tasks import TASKS
+from swarmorg.pilot_timing import record_api
+from swarmorg.pilot_scheduler import TeamQueue
 
 
 DESIGN = Path("examples/size-pilot.json")
@@ -75,6 +77,62 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
                 if n > 1:
                     common_text = text.replace(f"one of {n} participants", "one of N participants")
                     self.assertEqual(common.setdefault(c["bundle"], common_text), common_text)
+
+    def test_registered_capacity_preserves_the_objective_and_counts_all_workers(self):
+        design, configs = pilot._build(DESIGN)
+        sizes = {1: 2, 8: 4, 16: 5, 32: 6, 64: 8, 128: 14}
+        self.assertEqual(design["graders"], {str(n): w for n, w in sizes.items()})
+        with patch.object(run, "sandbox_budget_mb", return_value=96 * 1024):
+            q = TeamQueue(design["cells"], configs, parallel=8, memory_gib=None)
+        for cell in design["cells"]:
+            n, name = cell["population"], cell["id"]
+            cfg = configs[name]
+            self.assertEqual(cell["graders"], sizes[n])
+            self.assertEqual(cfg["portfolio"]["workers"], sizes[n])
+            self.assertEqual(cfg["portfolio"]["dev_case_workers"], 2)
+            self.assertEqual(q.cost[name], max(2048, 192*n) + 4096*sizes[n])
+        for b in range(1, 5):
+            block = [c for c in design["cells"] if c["bundle"] == b]
+            self.assertEqual(len({c["shared_objective_sha256"] for c in block}), 1)
+            self.assertEqual(len({c["objective_sha256"] for c in block}), len(sizes))
+        with patch.object(run, "sandbox_budget_mb", return_value=26 * 1024), self.assertRaisesRegex(ValueError, "N=128"):
+            TeamQueue(design["cells"], configs, parallel=1, memory_gib=None)
+
+    def test_fixed_and_threshold_schedules_and_confirmation(self):
+        path = self.design(populations=[1, 4, 8, 128], graders={"1": 2, "6": 4})
+        baseline = pilot.plan(path)
+        self.assertEqual({(c["population"],c["graders"]) for c in baseline["cells"]},
+                         {(1,2), (4,2), (8,4), (128,4)})
+        confirm = pilot.plan(path, selected=[1,128], seeds=[1,2,3])
+        self.assertEqual({(c["population"], c["graders"]) for c in confirm["cells"]}, {(1,2),(128,4)})
+        _, scaled_cfg = pilot._build(path)
+        fixed, fixed_cfg = pilot._build(self.design(populations=[1,4,8,128], graders={"1": 2}))
+        for name, cfg in scaled_cfg.items():
+            n = cfg["size_cell"]["population"]
+            a, b = (portfolio_study.materials(c, n) for c in (cfg, fixed_cfg[name]))
+            self.assertEqual(a["startup"], b["startup"])
+            self.assertEqual(a["prompts"], b["prompts"])
+            self.assertEqual(run.cohort_tools(cfg), run.cohort_tools(fixed_cfg[name]))
+        for a,b in zip(baseline["cells"],fixed["cells"],strict=True):
+            self.assertEqual((a["id"],a["tasks"],a["shared_objective_sha256"]),
+                             (b["id"],b["tasks"],b["shared_objective_sha256"]))
+            self.assertEqual(a["matrix_sha256"] == b["matrix_sha256"], a["population"] <= 4)
+        self.out.mkdir()
+        (self.out / "plan.json").write_text(json.dumps(fixed))
+        with self.assertRaisesRegex(ValueError, "Plan differs"):
+            pilot.check(baseline, self.out)
+
+    def test_bad_grading_capacity_and_unmatched_inputs_fail_before_launch(self):
+        for value in (None, 2, {}, {"8":3}, {"1":True}, {"1":0}, {"1":1.5}, {"1":2,"01":4}, {"1":2,"a":2}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pilot.plan(self.design(graders=value))
+        original = pilot.plan(DESIGN)
+        for key, value in (("graders", True), ("graders", 100), ("shared_objective_sha256", "bad")):
+            data = deepcopy(original)
+            data["cells"][0][key] = value
+            with self.assertRaisesRegex(ValueError, "Unmatched"):
+                pilot.check(data, self.out)
+        self.assertFalse(self.out.exists())
 
     def test_only_full_interaction_even_at_128(self):
         path = self.design(models=["custom"], populations=[1, 8, 128])
@@ -150,6 +208,8 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("custom", prompt)
 
             async def step(results):
+                self.assertNotIn("admission_ms", json.dumps(results))
+                record_api(23, status=200)
                 return "Done." if results else [("project_status", {})]
             return step
 
@@ -157,11 +217,21 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         options = dict(design=path, manifest=data, out=self.out)
         result = await pilot.run_cell(bind, cell_id=first["id"], **options)
         self.assertTrue(result["complete"], result["errors"])
+        api = result["timing"]["api"]
+        self.assertEqual(api["reported_steps"], 2*first["population"])
+        self.assertEqual(api["request_ms"]["p90"], 23)
+        self.assertEqual(api["http_429"], 0)
+        with (self.out / first["id"] / "progress.jsonl").open() as f:
+            records = [r["metrics"]["pilot"] for r in map(json.loads, f) if "response_tokens" in r]
+        self.assertEqual(len(records), api["steps"])
+        self.assertTrue(all(r["attempts"][0]["status"] == 200 for r in records))
         bind.assert_called_once_with("custom", self.spec["pilot_seed"], 1)
         (self.out / second["id"]).mkdir()
         report = pilot.check(data, self.out)
         self.assertFalse(report["ready"])
         self.assertEqual(report["complete"], [first["id"]])
+        self.assertEqual(report["timing"][first["id"]]["request_p90_ms"], 23)
+        self.assertEqual(report["review"][first["id"]], ["no_program_jobs"])
         self.assertEqual(report["incomplete"], [second["id"]])
         self.assertEqual(len(report["pending"]), len(data["cells"]) - 2)
         for c in (first, second):

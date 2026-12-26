@@ -12,12 +12,12 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, portfolio, run
+from swarmorg import environment, evidence, pilot_timing, portfolio, run
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
 DEFAULT = Path(__file__).with_name("inputs") / "size-pilot.json"
-_TAG = ("id", "phase", "model", "seed", "bundle", "population", "arm", "tasks")
+_TAG = ("id", "phase", "model", "seed", "bundle", "population", "arm", "tasks", "graders")
 
 
 def _read(path):
@@ -35,10 +35,25 @@ def _seed(value):
     return type(value) is int and 0 <= value < 2**32
 
 
+def _graders(schedule, n):
+    """Select the last threshold reached by this team, independent of model and bundle."""
+    if (not isinstance(schedule, dict) or "1" not in schedule
+            or any(not isinstance(k, str) or not re.fullmatch(r"[1-9][0-9]*", k)
+                   or type(v) is not int or v < 1 for k, v in schedule.items())):
+        raise ValueError("Expected positive grader counts by minimum team size starting at 1")
+    return schedule[max((k for k in schedule if int(k) <= n), key=int)]
+
+
+def _shared_objective(objective):
+    # Only physical capacity may differ. Bind every scoring and task setting.
+    settings = {k: v for k, v in objective["settings"].items() if k != "workers"}
+    return evidence.json_digest(dict(objective, settings=settings))
+
+
 def _design(path, selected, seeds):
     spec = _read(path)
     if not isinstance(spec, dict) or set(spec) != {
-        "config", "bundles", "models", "populations", "pilot_seed"
+        "config", "bundles", "models", "populations", "pilot_seed", "graders"
     }:
         raise ValueError("Expected the size-pilot design fields")
     models = _distinct(spec["models"], lambda v: isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9][\w.-]*", v),
@@ -60,7 +75,7 @@ def _design(path, selected, seeds):
     config = path.parent / spec["config"]
     bundles = _read(path.parent / spec["bundles"])
     portfolio.check_bundles(bundles)
-    return phase, config, bundles, models, sizes, seeds
+    return phase, config, bundles, models, sizes, seeds, spec['graders']
 
 
 def _inputs(cfg, n):
@@ -69,12 +84,14 @@ def _inputs(cfg, n):
             or cfg["command_timeout_seconds"] != 30 or cfg.get("response_bash_seconds") != 45
             or p["freeze_on_acceptance"] or p["targets"] or p["release_seconds"] or p.get("async_shell")
             or p.get("history_event", "off") != "off" or p.get("history_trigger", "own_result") != "own_result"
-            or p["workers"] != 2 or p.get("dev_case_workers") != 2 or not p.get("separate_local_checks")
+            or p.get("dev_case_workers") != 2 or not p.get("separate_local_checks")
             or p["delivery_delay_seconds"] != 5 or p["max_pending_per_member"] != 2):
         raise ValueError("Use the unlocked minimal T50 portfolio environment")
     inputs = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
     return dict(opening_sha256=inputs["opening_sha256"], prompt_sha256=evidence.json_digest(inputs["prompts"]),
-                tools_sha256=evidence.json_digest(run.cohort_tools(cfg)), objective_sha256=evidence.json_digest(inputs["objective"]))
+                tools_sha256=evidence.json_digest(run.cohort_tools(cfg)),
+                objective_sha256=evidence.json_digest(inputs["objective"]),
+                shared_objective_sha256=_shared_objective(inputs["objective"]))
 
 
 def _check_matrix(manifest):
@@ -82,7 +99,7 @@ def _check_matrix(manifest):
     portfolio.check_bundles(manifest["bundles"])
     expected = set(product(manifest["seeds"], manifest["models"], range(1, len(manifest["bundles"]) + 1),
                            manifest["populations"]))
-    seen, objectives, openings = set(), {}, {}
+    seen, objectives, shared, openings = set(), {}, {}, {}
     if not expected:
         raise ValueError("Empty size matrix")
     for cell in manifest["cells"]:
@@ -99,7 +116,10 @@ def _check_matrix(manifest):
                 or cell["tasks"] != tasks[offset:] + tasks[:offset]):
             raise ValueError("Changed cell label or project order")
         opening = tuple(cell[k] for k in ("opening_sha256", "prompt_sha256", "tools_sha256"))
-        if (objectives.setdefault(b, cell["objective_sha256"]) != cell["objective_sha256"]
+        workers = _graders(manifest["graders"], n)
+        if (type(cell["graders"]) is not int or cell["graders"] != workers
+                or shared.setdefault(b, cell["shared_objective_sha256"]) != cell["shared_objective_sha256"]
+                or objectives.setdefault((b, workers), cell["objective_sha256"]) != cell["objective_sha256"]
                 or openings.setdefault((s, b, n, arm), opening) != opening):
             raise ValueError("Unmatched objectives or agent inputs")
     if expected:
@@ -107,8 +127,8 @@ def _check_matrix(manifest):
 
 
 def _build(design, selected=None, seeds=None):
-    phase, config, bundles, models, sizes, seeds = _design(Path(design), selected, seeds)
-    # Within a block only N varies. Solo has no peer resources.
+    phase, config, bundles, models, sizes, seeds, graders = _design(Path(design), selected, seeds)
+    # Capacity is a registered function of N. Solo has no peer resources.
     # Rotate the launch order across model/bundle pairs, never the tasks across N.
     cells, configs, cache = [], {}, {}
     for repeat, seed in enumerate(seeds):
@@ -122,16 +142,17 @@ def _build(design, selected=None, seeds=None):
                     key = (repeat, bundle, n)
                     if key not in cache:
                         cfg = environment._config(tasks, config, n)
+                        cfg["portfolio"]["workers"] = _graders(graders, n)
                         cache[key] = cfg, _inputs(cfg, n)
                     cfg, inputs = cache[key]
                     arm = cfg["interaction_arm"]
                     name = f"{phase}-s{seed}-p{bundle:02d}-{model}-n{n}-{arm}"
                     tag = dict(id=name, phase=phase, model=model, seed=seed, bundle=bundle,
-                               population=n, arm=arm, tasks=tasks.copy())
+                               population=n, arm=arm, tasks=tasks.copy(), graders=cfg["portfolio"]["workers"])
                     c = dict(cfg, size_cell=tag)
                     configs[name] = c
                     cells.append(dict(**tag, **inputs, matrix_sha256=run._matrix_digest(c)))
-    plan = dict(schema="swarmorg-size-v1", phase=phase, populations=sizes, models=models,
+    plan = dict(schema="swarmorg-size-v2", phase=phase, populations=sizes, models=models, graders=graders,
                 seeds=seeds, bundles=bundles, turns=50, seconds=7200,
                 peak_members=max(sizes),
                 max_member_responses=50 * sum(c["population"] for c in cells), cells=cells)
@@ -191,7 +212,7 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out):
     return await environment._run(make_agent, cfg, cell["population"], folder)
 
 
-def _status(root, manifest, cell, images):
+def _status(root, manifest, cell, images, timings=None):
     folder = root / cell["id"]
     if not folder.exists() and not folder.is_symlink():
         return "pending"
@@ -212,12 +233,16 @@ def _status(root, manifest, cell, images):
             or reg["comms"].get("unread_badge") != (cell["population"] > 1)
             or reg["comms"].get("minimal") != (cell["population"] > 1)
             or list(reg["objective"]["projects"]) != cell["tasks"]
+            or reg["objective"]["settings"]["workers"] != cell["graders"]
+            or _shared_objective(reg["objective"]) != cell["shared_objective_sha256"]
             or evidence.json_digest(reg["objective"]) != cell["objective_sha256"]
             or any(reg.get(k) != cell[k] for k in ("matrix_sha256", "tools_sha256", "prompt_sha256", "opening_sha256"))):
         raise ValueError(f"Wrong inputs for {cell['id']}")
     images.add((reg["sandbox"]["image_id"], reg["sandbox"]["public_sha256"]))
     if len(images) > 1:
         raise ValueError("Mixed sandbox images or public benchmarks")
+    if timings is not None:
+        timings[cell["id"]] = pilot_timing.overview(cell, reg, summary)
     if not summary["complete"]:
         return "incomplete"
     evidence.require_complete_source(folder, summary)
@@ -228,9 +253,11 @@ def _audit(root, manifest, images):
     _check_matrix(manifest)
     _check_root(root, manifest)
     groups = dict(complete=[], pending=[], incomplete=[])
+    timings = {}
     for cell in manifest["cells"]:
-        groups[_status(root, manifest, cell, images)].append(cell["id"])
-    return dict(ready=not groups["pending"] and not groups["incomplete"], **groups)
+        groups[_status(root, manifest, cell, images, timings)].append(cell["id"])
+    review = {k: row["review"] for k, row in timings.items() if row["review"]}
+    return dict(ready=not groups["pending"] and not groups["incomplete"], **groups, review=review, timing=timings)
 
 
 def check(manifest, out):
@@ -259,7 +286,9 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
 
         async def collect(cell):
-            cfg = configs[cell["id"]]
+            caps = dict(limits.settings(cell["model"]), parallel=parallel, pool_mib=queue.pool,
+                        reserved_mib=queue.cost[cell["id"]])
+            cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
             if folder.exists() or folder.is_symlink():
                 raise FileExistsError(folder)

@@ -178,7 +178,7 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         contacts = f"Participant addresses {actors[0]} through {actors[-1]}. {interface}\n"
     workers = f"{cfg['workers']} worker" + ("s" if cfg["workers"] != 1 else "")
     queue = (f"Public evaluations use {workers}. " if not cfg.get("separate_local_checks") else
-             f"Program evaluations use {workers}. Exact checks run separately, one at a time. ")
+             "Program evaluations share a queue. Exact checks run separately, one at a time. ")
     if cfg.get("dev_case_workers", 1) > 1:
         queue += "Public cases run up to two at a time per worker. "
     history = (

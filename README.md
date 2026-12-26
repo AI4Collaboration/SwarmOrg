@@ -10,6 +10,7 @@ One team works on three projects for one equally weighted score. Members decide 
 |---|---|
 | Models | `opus`, `sonnet`, `astra`, `sol` |
 | Members | 1 solo and teams of 8, 16, 32, 64 and 128 |
+| Program graders per team | 2, 4, 5, 6, 8 and 14 respectively, with a separate exact-check queue |
 | Seed | 7281, with size order rotated across the 16 model–bundle blocks |
 | [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, scoring stays open |
 
@@ -32,7 +33,9 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-pilot --parallel 8
 ```
 
-Check the final `capacity` field. `peak_teams` and `equal_duration_waves` simulate the 96 runs assuming equal durations and no API delays. For a shared host, add the same `--memory-gib` ceiling to both the probe and the launch.
+Check `capacity.fits`. Each program grader reserves 4 GiB. N128 needs 56 GiB for graders plus its sandbox. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
+
+The [design](examples/size-pilot.json) maps minimum team sizes to grader counts. Use the same `--design PATH` for preview, probe, launch and audit. Changing the map requires a fresh output directory. See [capacity and timing](docs/environment.md#capacity-and-timing) for calibration and diagnostics.
 
 ## Connect your agent
 
@@ -48,6 +51,7 @@ def make_agent(member, prompt, tools, *, model, seed, bundle):
 
 - `tools` maps names to descriptions and JSON parameter schemas. Keep state local to each factory call. Member IDs repeat across teams.
 - `async step(results)` receives `[]` initially, then only that member’s previous tool results in call order.
+- For provider measurements, call `swarmorg.pilot_timing.record_api(request_ms, status=code, throttle_ms=backoff_ms)` once per HTTP attempt inside the step. Unreported provider throttling stays unknown.
 - Return a list such as `[("project_status", {})]` for one turn, or a nonempty final answer string to finish. SwarmOrg executes the tools.
 
 ## Run in parallel and resume
@@ -65,6 +69,6 @@ python3.12 -m swarmorg.portfolio_pilot --check results
 - `--max-inflight` caps concurrent steps across the process (default 128). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
 - Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 199,200 responses.
 
-Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 96 runs are verified.
+Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 96 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.
 
 [Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional experiments](docs/experiments.md)

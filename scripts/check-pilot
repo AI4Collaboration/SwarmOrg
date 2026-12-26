@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from hashlib import sha256
 import json
+from pathlib import Path
 import shlex
 import time
 
@@ -13,10 +14,10 @@ from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options
 from swarmorg.sandbox import SwarmOrgSandbox
 
 
-async def probe(cell, cfg, queue):
+async def probe(cell, cfg, budget_mb):
     n, b = cell["population"], cell["bundle"]
     data = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
-    sb = SwarmOrgSandbox(data, cfg, budget_mb=queue.sandbox_budget)
+    sb = SwarmOrgSandbox(data, cfg, budget_mb=budget_mb)
     try:
         meta = await run.finish_io(asyncio.to_thread(sb.start))
         sb.start_releases(time.monotonic())
@@ -43,7 +44,8 @@ async def probe(cell, cfg, queue):
             raise RuntimeError("Member count mismatch")
         return dict(population=n, bundle=b, verified_workspaces=len(results), image=meta["image_id"],
                     public_sha256=meta["public_sha256"], startup_seconds=meta["startup_seconds"],
-                    reserved_mib=queue.cost[cell["id"]], budget_mib=queue.sandbox_budget)
+                    graders=cell["graders"], reserved_mib=run.cohort_memory_mb(cfg, n, budget_mb),
+                    budget_mib=budget_mb)
     finally:
         await asyncio.to_thread(sb.close)
 
@@ -51,14 +53,26 @@ async def probe(cell, cfg, queue):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     host_options(parser)
+    parser.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
     args = parser.parse_args()
-    plan, configs = portfolio_pilot._build(portfolio_pilot.DEFAULT)
+    plan, configs = portfolio_pilot._build(args.design)
     options = dict(parallel=args.parallel, memory_gib=args.memory_gib)
-    forecast = TeamQueue(plan["cells"], configs, **options).forecast()
     unique = {}
     for cell in plan["cells"]:
         unique.setdefault((cell["population"], cell["bundle"]), cell)
-    queue = TeamQueue(unique.values(), configs, **options)
+    budget = run.sandbox_budget_mb(next(iter(configs.values())), docker=True)
+    pool = min(budget, args.memory_gib * 1024) if args.memory_gib else budget
+    required = max(run.cohort_memory_mb(configs[c["id"]], c["population"], budget) for c in unique.values())
+    fits = required <= pool
+    forecast = dict(fits=fits, required_mib=required, pool_mib=pool)
+    if fits:
+        forecast.update(TeamQueue(plan["cells"], configs, **options).forecast())
+    else:
+        # Fixed workspace checks use no graders. Never pass an underfunded launch.
+        forecast.update(error="Insufficient memory for at least one team with its graders")
+        if any(run.compute_container_memory_mb(configs[c["id"]], c["population"], budget_mb=budget) > pool
+               for c in unique.values()):
+            parser.error("Insufficient memory even for a single workspace probe")
     checks = []
     active = peak = 0
 
@@ -67,11 +81,15 @@ async def main():
         active += 1
         peak = max(peak, active)
         try:
-            checks.append(await probe(cell, configs[cell["id"]], queue))
+            checks.append(await probe(cell, configs[cell["id"]], budget))
         finally:
             active -= 1
 
-    await dispatch(queue, check, lambda model: 0)
+    if fits:
+        await dispatch(TeamQueue(unique.values(), configs, **options), check, lambda model: 0)
+    else:
+        for cell in unique.values():
+            await check(cell)
     if len({(c["image"], c["public_sha256"]) for c in checks}) != 1:
         raise RuntimeError("Mixed sandbox images or public data")
     if len(checks) != len(plan["populations"]) * len(plan["bundles"]):
@@ -79,6 +97,8 @@ async def main():
     print(json.dumps(dict(cells=len(plan["cells"]), settings=len(checks),
                           workspaces=sum(c["verified_workspaces"] for c in checks),
                           checks=checks, peak_probes=peak, capacity=forecast), indent=2))
+    if not fits:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

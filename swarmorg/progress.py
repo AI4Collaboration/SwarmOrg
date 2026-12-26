@@ -26,8 +26,9 @@ def checked_outcome(summary: dict) -> dict:
 class ProgressLog:
     """Single event-loop writer for automatic snapshots or explicit portfolio jobs."""
 
-    def __init__(self, stream: BinaryIO, task: str, start: float, *, objective=None):
+    def __init__(self, stream: BinaryIO, task: str, start: float, *, objective=None, timing=None):
         self.stream = stream
+        self.timing = timing
         self.start = start
         self.last = {}
         self._write({"schema": PROTOCOL, "task": task, "objective": objective or OBJECTIVES[task].metadata()})
@@ -36,6 +37,8 @@ class ProgressLog:
         row = {"phase": phase, **fields}
         self._write(row)
         self.stream.flush()
+        if self.timing:
+            self.timing.grade(row)
         return row["elapsed_ms"]
 
     def _write(self, event: dict):

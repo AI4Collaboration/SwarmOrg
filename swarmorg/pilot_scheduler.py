@@ -2,11 +2,13 @@
 import argparse
 import asyncio
 from collections import Counter, deque
+from contextlib import AsyncExitStack
 from functools import partial
 import re
 
 from swarmorg import run
 from swarmorg.client import RequestWindow
+from swarmorg.pilot_timing import waiting
 
 
 def positive(value):
@@ -36,6 +38,11 @@ class StepLimits:
             if name not in self.local:
                 self.local[name] = RequestWindow(max_inflight=max_inflight)
 
+    def settings(self, model):
+        local = self.local[model]
+        return dict(max_inflight=self.shared.ceiling, rpm=self.shared.rpm_limit,
+                    model_max_inflight=local.ceiling, model_rpm=local.rpm_limit)
+
     def delay(self, model):
         return max(self.shared.delay(0), self.local[model].delay(0))
 
@@ -45,12 +52,17 @@ class StepLimits:
 
             async def limited(results):
                 local = self.local[model]
-                async with local:
+                async with AsyncExitStack() as model_slot:
+                    with waiting("model_slot_ms"):
+                        await model_slot.enter_async_context(local)
                     while True:
                         if delay := self.delay(model):
-                            await asyncio.sleep(delay)
+                            with waiting("rpm_ms"):
+                                await asyncio.sleep(delay)
                             continue
-                        async with self.shared:
+                        async with AsyncExitStack() as shared_slot:
+                            with waiting("shared_slot_ms"):
+                                await shared_slot.enter_async_context(self.shared)
                             # Another waiter may have used the last RPM slot.
                             # Check and charge both windows without yielding.
                             if self.delay(model):
@@ -78,9 +90,13 @@ class TeamQueue:
         for cell in cells:
             key = cell["model"] if parallel > 1 else None
             self.queues.setdefault(key, deque()).append(cell)
+        # Within one bundle, evaluation workers can scale with N. Size the actual
+        # registration for each capacity before admitting any team.
         budgets = []
-        for bundle in sorted({c["bundle"] for c in cells}):
-            block = [c for c in cells if c["bundle"] == bundle]
+        groups = {}
+        for c in cells:
+            groups.setdefault((c["bundle"], c["graders"]), []).append(c)
+        for block in sorted(groups.values(), key=lambda rows: -max(c["population"] for c in rows)):
             memory = run._memory_plan(configs[block[0]["id"]], [c["population"] for c in block], docker=True)
             budgets.append(memory["budget_mb"])
             for c in block:

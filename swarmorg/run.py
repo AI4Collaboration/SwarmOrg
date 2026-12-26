@@ -116,6 +116,8 @@ def _matrix_digest(cfg):
             study_settings["external_agent"] = True
             inputs.append(file_sha256(Path(__file__).with_name("environment.py")))
             if "size_cell" in cfg:
+                inputs.extend(file_sha256(Path(__file__).with_name(name))
+                              for name in ("pilot_scheduler.py", "pilot_timing.py"))
                 study_settings["size_cell"] = cfg["size_cell"]
         else:
             study_settings["service_tier"] = "default"
@@ -219,6 +221,7 @@ def _registration(inputs, cfg, model_cfg, sb_info, tools, repeat):
         **({"external_agent": True} if cfg.get("external_agent") else
            {"service_tier": "default"} if inputs["task_id"] == portfolio.KEY else {}),
         **({"size_cell": cfg["size_cell"]} if "size_cell" in cfg else {}),
+        **({"pilot_limits": cfg["pilot_limits"]} if "pilot_limits" in cfg else {}),
         **({"portfolio_inline_brief": True} if cfg.get("portfolio_inline_brief") else {}),
         "objective": inputs["objective"],
         "matrix_sha256": _matrix_digest(cfg), "suite": cfg["default_suite"],
@@ -450,17 +453,21 @@ async def execute_matrix(*, rows: list[dict[str, Any]], cfg: dict[str, Any], api
         os.close(fd)
 
 
+def cohort_memory_mb(cfg, n, budget_mb):
+    need = compute_container_memory_mb(cfg, n, budget_mb=budget_mb)
+    if (joint := _portfolio(cfg)) and any(OBJECTIVES[t].verification == "docker_eval" for t in joint["projects"]):
+        need += portfolio.WORKER_MB * joint["settings"]["workers"]
+    return need
+
+
 def _memory_plan(cfg, populations, *, docker=False):
     """Reserve the same limits that Docker will enforce, including both memory floors."""
     sizes = sorted(set(populations))
     budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
-    per_cohort = {n: compute_container_memory_mb(cfg, n, budget_mb=budget_mb) for n in sizes}
-    if (joint := _portfolio(cfg)) and any(OBJECTIVES[t].verification == "docker_eval" for t in joint["projects"]):
-        extra = portfolio.WORKER_MB * joint["settings"]["workers"]
-        per_cohort = {n: mb + extra for n, mb in per_cohort.items()}
+    per_cohort = {n: cohort_memory_mb(cfg, n, budget_mb) for n in sizes}
     for n, need in per_cohort.items():
         if docker and need > budget_mb:
-            raise ValueError(f"N={n} needs {need} MiB per container, but the sandbox budget is {budget_mb} MiB. "
+            raise ValueError(f"N={n} needs {need} MiB per team, but the sandbox budget is {budget_mb} MiB. "
                              "Use a larger host or select smaller --populations.")
     return {"budget_mb": budget_mb, "per_cohort_mb": per_cohort}
 
