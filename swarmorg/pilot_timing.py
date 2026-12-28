@@ -76,6 +76,19 @@ def current_usage() -> dict | None:
 
 
 @contextmanager
+def step_scope():
+    """Ensure `record_api` and `current_usage` work even outside `StepClock` (`environment.run`)."""
+    if _current.get() is not None:
+        yield
+        return
+    token = _current.set({"attempts": []})
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+@contextmanager
 def waiting(key):
     """Charge only the actual time spent at one admission gate, including cancellation."""
     row = _current.get()

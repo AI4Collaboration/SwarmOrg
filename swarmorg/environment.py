@@ -53,7 +53,9 @@ class _Adapter:
             if msg["role"] != "tool":
                 break
             replies.append(json.loads(msg["content"]))
-        action = await self.steps[member](replies[::-1])
+        with pilot_timing.step_scope():
+            action = await self.steps[member](replies[::-1])
+            usage = pilot_timing.current_usage()
         if isinstance(action, str) and action.strip():
             message = {"role": "assistant", "content": action}
             finish = "stop"
@@ -69,7 +71,7 @@ class _Adapter:
         else:
             raise ValueError("Return a nonempty list of tool calls or a final answer string")
         response = {"model": "external-agent", "choices": [{"message": message, "finish_reason": finish}]}
-        if usage := pilot_timing.current_usage():
+        if usage:
             response["usage"] = usage
         return response
 
