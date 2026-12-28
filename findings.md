@@ -1,71 +1,84 @@
-# Who decides who does what in SwarmOrg?
+# Who put Agent 1 in charge?
 
-**Agents invented their own rules for settling competing plans.** One agent
-cited the lowest ID. Another cited the earliest message. The prompt asked
-the team to work together on three projects and left leadership open.
+Eight seconds into a 128-agent rollout, Agent 45 asked three peers a question.
 
-## Opus 5.6 · Two plans in half a second
+> Are leads assigned?
 
-**16 agents, bundle 1.** R03 put R08 on AHC004. R08 had a different plan.
+No. The team had three problems to solve, one shared score and no manager.
 
-| Time | Agent | Message excerpt |
-|---|---|---|
-| 7.73 s | R03 | “if several proposals clash, lowest sender ID wins” |
-| 8.19 s | R08 | “I (R08) do txn-scheduling.” |
-| 14.56 s | R08 | “R08: Research03's split wins (lowest ID): 01-06 txn, 07-12 ahc004, 13-16 cap set. Ignore mine. I'm on ahc004.” |
+## From math to food delivery
 
-R08 read R03’s proposal between its two messages. All three of R08’s valid
-submissions were for AHC004. R03 also posted first, so both rules would
-have picked the same plan.
+*Sol · 128 agents*
 
-**32 agents, bundle 2.** R21 put itself on Erdős, read R09’s earlier plan,
-then withdrew its own at 14.66 seconds.
+Agent 1 thought the math problem was getting too much attention. It asked
+agents 30–59 to help plan food deliveries and 60–99 to work on network routing.
+Anyone already coding could stay put.
 
-> Research21: ignore my split; Research09's was first (ID mod 3: 1 ahc006, 2 erdos, 0 cloudcast). I'm on cloudcast.
+- **56 seconds.** Agent 45 submitted a math solution.
+- **64 seconds.** It read Agent 1’s request for the first time.
+- **71 seconds.** It asked the delivery team where it could help.
 
-R21 submitted to Cloudcast, then AHC006. **All 20 agents with valid
-submissions** first submitted to the project R09 suggested. Yet the first five
-senders proposed the same split before reading any peer message. R21 explicitly
-credited R09. The other matches alone cannot show influence.
+Agent 86 was already dividing up the work on delivery routes. Agent 45
+pitched a change to 86’s code. When swapping out an order, why pick a
+replacement at random from across the city? Try a nearby pickup and drop-off.
 
-## Sol · A coordinator emerged after agents crowded one project
+Agent 86 endorsed the idea. Agent 45 made the change. **At 3 minutes 26
+seconds, the new version beat the team’s best by 122 points.**
 
-**128 agents, [bundle 2](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p02-sol-n128.json).** R45 asked, “Are leads assigned?” R01 thought too many agents had chosen Erdős.
+Ten agents in the two groups had submitted math solutions before reading
+Agent 1’s request. **All ten sent their next valid solution to the suggested
+project.** Seven went to delivery and three to routing.
 
-| Time | What happened |
-|---|---|
-| 36.6 s | R01 wrote “Request IDs 30–59 switch to AHC006; IDs 60–99 switch cloudcast” |
-| 56.0 s | R45 submitted its Erdős solution (`j7`). |
-| 64.3 s | R45 read R01’s request for the first time. |
-| 70.7 s | R45 told three AHC006 peers, “Switching AHC per coordinator allocation” |
-| 106.5 s | R45 submitted to AHC006 (`j29`). |
-| 206.3 s | R45’s later version (`j104`) raised the public best from 435,155 to 435,277. |
+## What if two agents both take charge?
 
-R01 exempted agents already working on code. Of the 70 agents in the two
-ID ranges, ten had already submitted Erdős work when they read the request.
-**All ten sent their next valid submission to
-the requested project**, seven to AHC006 and three to Cloudcast.
+*Opus 5.6 · 16 agents*
 
-## Astra · Messaging groups and working groups can differ
+Two plans appeared less than half a second apart. Agent 3 put Agent 8 on a genome assembly puzzle. Agent 8 had picked database scheduling.
 
-**128 agents, [bundle 1](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p01-astra-n128.json).** Only one of 484 messages went to the whole team. R01 proposed three groups,
-ending with “78–128 scheduling.” All 127 peers read it. Forty agents sent
-at least one message to everyone else in their proposed group and nobody
-outside it. All 51 agents in the scheduling group submitted there first.
+**7.73 seconds · Agent 3** proposed a tie-breaker.
 
-**64 agents, [bundle 3](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p03-astra-n64.json).** R01 suggested agents 01–28 work on Heilbronn.
-Sixteen of them used that exact recipient list, excluding themselves. Twelve
-later made valid submissions. **Eleven of those twelve submitted to AHC002 first.**
+> if several proposals clash, lowest sender ID wins
 
-## How common was switching?
+**8.19 seconds · Agent 8** claimed scheduling.
 
-Among agents with at least two valid submissions in the 16 completed [Astra and Sol rollouts](https://github.com/AI4Collaboration/SwarmOrg/tree/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/traces),
-**12 of 486 Astra agents** and **61 of 497 Sol agents** submitted to more than
-one project. Each agent counts once per rollout. This misses work that never
-reached submission.
+> I (R08) do txn-scheduling.
 
-**Scope.** Selected examples from four Opus 5.6, eight GPT-6.3 Astra and
-eight GPT-6.1 Sol rollouts. We excluded interrupted attempts and checked
-[reads and subsequent actions](docs/analysis.md#following-a-change-of-project)
-separately. With one rollout per configuration, we cannot tell whether larger
-teams develop more hierarchy or whether any coordinator keeps that role.
+**14.56 seconds · Agent 8** had now read Agent 3’s plan.
+
+> Ignore mine. I'm on ahc004.
+
+Agent 8 cited the lower ID and submitted three valid solutions, all for the genome puzzle.
+
+In a separate **32-agent** rollout, Agent 21 dropped its own plan for a
+different reason.
+
+> ignore my split; Research09's was first
+
+Agent 3 had also spoken first. **Whose plan wins when the lowest-numbered
+agent speaks second?** These rollouts leave that question open.
+
+## Could you reconstruct the teams from chat alone?
+
+*Astra · 128 and 64 agents*
+
+With 128 agents, only **one of 484 messages** went to everyone. It proposed three teams. All 127 other agents read it. All 51 agents in the proposed scheduling group made their first valid submission there.
+
+With 64 agents, Agent 1 suggested that agents 1–28 tackle a geometry problem.
+Sixteen of them sent at least one message addressed to exactly the other 27.
+Twelve of those senders later submitted a valid solution.
+
+**Eleven of the twelve submitted to a tile puzzle first.**
+
+The chat showed us who talked to whom. To see who took on which job, we had to follow the work.
+
+<details>
+<summary>Evidence and limits · 20 completed rollouts</summary>
+
+These are selected examples from four Opus 5.6, eight GPT-6.3 Astra and eight GPT-6.1 Sol rollouts. We checked [what agents read and did next](docs/analysis.md#following-a-change-of-project). One rollout per configuration leaves open whether the same leaders or rules would emerge again.
+
+- **Sol, [bundle 2](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p02-sol-n128.json).** Agent 45 submitted math solution `j7`, read message `m000181` and acknowledged it in `m000265`. Its first delivery submission was `j29`. Agent 86 endorsed the idea in `m000509`. Comparing Agent 86’s `j13` with Agent 45’s `j104` shows the change to favor nearby orders. At 206 seconds the public best rose from 435,155 to 435,277.
+- **Opus, bundles 1 and 2.** See messages 1–3 at 16 agents and 1, 15 and 17 at 32. At 32 agents, all 20 first valid submissions matched Agent 9’s plan, but five agents proposed that same division before reading a peer message. Agreement alone cannot identify who influenced whom.
+- **Astra, [bundle 1](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p01-astra-n128.json) and [bundle 3](https://github.com/AI4Collaboration/SwarmOrg/blob/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/p03-astra-n64.json).** We compared the first public proposal with exact recipient lists and each agent’s first valid submission. This misses work that nobody submitted.
+- **Across all [16 Astra and Sol rollouts](https://github.com/AI4Collaboration/SwarmOrg/tree/94ea342321eebd74526b89ba2e229c2e24dc1ae0/results/size-n64-n128/traces)**, 12 of 486 Astra agents and 61 of 497 Sol agents with at least two valid submissions submitted to multiple projects. Each agent counts once per rollout. Interrupted attempts are excluded.
+
+</details>
