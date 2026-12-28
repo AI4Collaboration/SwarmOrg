@@ -21,6 +21,7 @@ from swarmorg.evaluation_queue import EvaluationQueue, evaluate_public
 from swarmorg.progress import ProgressLog, score_progress, at_tokens
 from swarmorg.sandbox import SwarmOrgSandbox
 from swarmorg.tasks import PROJECT, TASKS
+from tests._docker import docker_test
 
 CAP = "open-cap-set"
 GIRTH = "open-extremal-girth5"
@@ -44,6 +45,7 @@ def inputs(cfg):
     return portfolio.build_inputs(run._portfolio(cfg), 2, turns=50, timeout=30, seconds=7200)
 
 
+@docker_test
 class PortfolioDockerTests(unittest.IsolatedAsyncioTestCase):
     async def test_async_shared_read_is_attributed_to_completion_not_launch(self):
         self.enterContext(patch("swarmorg.async_shell.SHELL_YIELD_SECONDS", .1))

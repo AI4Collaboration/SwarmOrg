@@ -9,6 +9,7 @@ import unittest
 
 from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.progress import ProgressLog, at_tokens, score_progress
+from tests._docker import docker_test
 
 
 def _broadcast(routes):
@@ -75,6 +76,7 @@ def replay(task, evaluator):
     return score_progress(stream, evaluator=evaluator)
 
 
+@docker_test
 class ADRSProgressDockerIntegrationTests(unittest.TestCase):
     def test_three_records_and_their_held_out_checkpoints(self):
         private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"

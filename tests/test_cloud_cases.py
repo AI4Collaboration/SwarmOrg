@@ -201,6 +201,10 @@ class CloudCaseTests(unittest.TestCase):
             extra_configs(self.directory, "dev", 0)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class CloudProgressDockerIntegrationTests(unittest.TestCase):
     def test_progress_beyond_steiner_portfolio_on_calibration_splits(self):
         self.assertEqual(hashlib.sha256(STRONG.encode()).hexdigest(),

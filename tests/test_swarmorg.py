@@ -17,6 +17,7 @@ from swarmorg.comms import MessageBus
 from swarmorg.run import _analyze_archives, archive_cohort, build_suite_plan, load_config, run_cohort, select_models
 from swarmorg.sandbox import SwarmOrgSandbox, compute_container_memory_mb
 from swarmorg.tasks import PROJECT, TASKS, build_cohort_inputs
+from tests._docker import docker_test
 from tests.test_objectives import constructions
 
 
@@ -136,6 +137,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
             srv.shutdown(); srv.server_close()
 
 
+@docker_test
 class SwarmOrgDockerIntegrationTests(unittest.TestCase):
     def test_n128_isolation_coauthoring_and_fault_containment(self):
         cfg = load_config()
@@ -316,7 +318,9 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
         cfg.update(api_base="https://gateway.invalid/v1", max_turns_per_agent=2, cohort_seconds=120)
         cfg["models"] = {"fixture": {"model_id": "fixture"}}
         model = select_models(cfg)[0]
-        with tempfile.TemporaryDirectory() as td, BenchmarkEvaluator(private_root) as evaluator:
+        with tempfile.TemporaryDirectory() as td, BenchmarkEvaluator(
+            private_root, cache_path=Path(td) / "eval-cache.json"
+        ) as evaluator:
             for task_id, cmd in (("adrs-cant-be-late", adrs_cmd), ("ale-ahc002", ale_cmd)):
                 with self.subTest(task=task_id):
                     async def respond(req, command=cmd):

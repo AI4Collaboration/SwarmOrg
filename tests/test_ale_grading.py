@@ -247,6 +247,10 @@ def _reference_score(pid, path):
     return (2 * 100_000_000 + divisor) // (2 * divisor)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class AleDockerTests(unittest.TestCase):
     def test_sleeping_program_exceeds_wall_limit_without_burning_cpu(self):
         private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"

@@ -171,6 +171,10 @@ class BenchmarkIntegrityTests(unittest.TestCase):
                 verify_assets(self.priv, private=True)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class SealedDockerIntegrationTests(unittest.TestCase):
     def test_disposable_seal_scores_only_new_scenarios(self):
         """Smoke-test a disposable edition, never the study owner's sealed split."""

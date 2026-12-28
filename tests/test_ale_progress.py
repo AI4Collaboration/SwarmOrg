@@ -7,6 +7,7 @@ import unittest
 
 from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.progress import ProgressLog, at_tokens, score_progress
+from tests._docker import docker_test
 
 
 PROGRAMS = {
@@ -115,6 +116,7 @@ def ale_progress(task, evaluator):
     return score_progress(stream, evaluator=evaluator)
 
 
+@docker_test
 class AleProgressTests(unittest.TestCase):
     def test_legal_improvements_reach_dev_and_held_out_scores(self):
         private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"

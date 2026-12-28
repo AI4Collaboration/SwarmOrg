@@ -12,6 +12,7 @@ from swarmorg import episodes, evidence, portfolio_pilot as pilot, portfolio_stu
 from swarmorg.tasks import TASKS
 from swarmorg.pilot_timing import record_api
 from swarmorg.pilot_scheduler import TeamQueue
+from tests._docker import docker_test
 
 
 DESIGN = Path("examples/size-pilot.json")
@@ -213,6 +214,42 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         bind.assert_not_called()
         self.assertFalse(self.out.exists())
 
+    async def test_run_cell_seals_identity_limits_and_usage_without_docker(self):
+        import gzip
+        from unittest.mock import AsyncMock
+        path = self.design(models=["custom"], populations=[2, 3])
+        data = pilot.plan(path)
+        first, second, *_ = data["cells"]
+
+        def make_agent(member, prompt, tools):
+            async def step(results):
+                record_api(18, status=200, prompt_tokens=80, completion_tokens=20, cached_tokens=40, cost_usd=0.001)
+                return "Done." if results else [("project_status", {})]
+            return step
+
+        with patch.object(run, "SwarmOrgSandbox") as sb_cls, \
+             patch.object(run, "sandbox_budget_mb", return_value=16384):
+            sb = sb_cls.return_value
+            sb.start.return_value = {"image_id": "fixture", "public_sha256": "public"}
+            sb.kill_actor = AsyncMock()
+            def export_final(out_dir):
+                (out_dir / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+                (out_dir / "project.tar.gz").write_bytes(gzip.compress(bytes(64)))
+                return {"project_open_count": 0, "project_close_write_count": 0}
+            sb.export_final.side_effect = export_final
+            result = await pilot.run_cell(Mock(return_value=make_agent), design=path, manifest=data,
+                                          cell_id=first["id"], out=self.out, pilot_limits={"max_inflight": 64})
+        self.assertTrue(result["complete"], result["errors"])
+        report = pilot.check(data, self.out)
+        self.assertEqual(report["complete"], [first["id"]])
+        self.assertEqual(report["timing"][first["id"]]["limits"], {"max_inflight": 64})
+        sealed = self.root / "sealed-unit"
+        evidence.archive_cohort(self.out / first["id"], sealed, remove_source=False, require_complete=True)
+        archive, = evidence.archive_targets(sealed)
+        self.assertEqual(reallocation.analyze(archive)["model_identity"], "external")
+        self.assertEqual(episodes.analyze(sealed)["runs"][0]["cell"], first["id"])
+
+    @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
         path = self.design(models=["custom"], populations=[2, 3])
         data = pilot.plan(path)

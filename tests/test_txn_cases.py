@@ -13,6 +13,7 @@ from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.eval_worker import _adrs_cases
 from swarmorg.progress import ProgressLog, score_progress
 from swarmorg.txn_cases import extra_workloads, workload_names
+from tests._docker import docker_test
 
 
 def scheduler(steps: int) -> str:
@@ -121,6 +122,7 @@ class TransactionCaseTests(unittest.TestCase):
                          "848b80644deb910098ef540e0ed8b2ad00d83bfb5345b2dc09594224aa4f423b")
 
 
+@docker_test
 class TransactionProgressDockerIntegrationTests(unittest.TestCase):
     def test_extra_search_improves_multiple_new_batches_after_the_strong_baseline(self):
         stream = BytesIO()

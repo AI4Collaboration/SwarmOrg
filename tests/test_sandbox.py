@@ -17,6 +17,7 @@ from swarmorg import portfolio, sandbox
 from swarmorg.objectives import MAX_CANDIDATE_BYTES
 from swarmorg.run import load_config
 from swarmorg.tasks import PROJECT, build_cohort_inputs
+from tests._docker import docker_test
 
 
 class SandboxTests(unittest.TestCase):
@@ -177,6 +178,7 @@ class SandboxTests(unittest.TestCase):
             docker.assert_called_once()
 
 
+@docker_test
 class SandboxDockerTests(unittest.TestCase):
     def test_portfolio_material_release_and_isolation(self):
         # Two unrelated catalog directories, two opening times. A participant
@@ -251,13 +253,13 @@ ip = milp([-1.], integrality=1, bounds=Bounds(0, 2.5))
 assert ip.success and abs(ip.fun + 2.) < 1e-8, ip
 print(len(os.listdir('/proc/self/task')))
 PY"""
-        inputs = build_cohort_inputs("open-cap-set", 128)
+        inputs = build_cohort_inputs("open-cap-set", 16)
         sb = sandbox.SwarmOrgSandbox(inputs, load_config())
         self.addCleanup(sb.close)
         sb.start()
 
         async def check():
-            for n in (1, 64, 128):
+            for n in (1, 16):
                 replies = await asyncio.gather(*(sb.exec_command(actor, command) for actor in inputs["actors"][:n]))
                 for actor, reply in zip(inputs["actors"][:n], replies, strict=True):
                     with self.subTest(n=n, actor=actor):

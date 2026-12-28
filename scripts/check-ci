@@ -1,9 +1,109 @@
 #!/usr/bin/env python3
-"""Run SwarmOrg unit and Docker N=128 integration tests."""
+"""Run fast zero-Docker SwarmOrg CI checks by default; pass --docker for container suites."""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import os
+from pathlib import Path
+import re
 import subprocess
 import sys
-from pathlib import Path
+import time
 
 REPO = Path(__file__).resolve().parents[1]
-command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(REPO / "tests"), "-v"]
-raise SystemExit(subprocess.run(command, cwd=REPO).returncode)
+_SUMMARY_RE = re.compile(r"Ran (\d+) tests? in [0-9.]+s\s*\n\s*(?:OK|FAILED)\s*(?:\(([^)]*)\))?")
+_HEAVY = {
+    "tests.test_txn_cases": 45,
+    "tests.test_ale_progress": 22,
+    "tests.test_ale_grading": 22,
+    "tests.test_adrs_progress": 14,
+    "tests.test_cloud_cases": 10,
+    "tests.test_adrs_grading": 9,
+    "tests.test_swarmorg": 9,
+    "tests.test_sandbox": 6,
+    "tests.test_runner": 6,
+    "tests.test_portfolio": 5,
+    "tests.test_handoff": 3,
+}
+
+
+def _run_shard(args: tuple[list[str], bool, bool]) -> tuple[int, int, int, str]:
+    modules, docker, verbose = args
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if docker:
+        env["SWARMORG_DOCKER_TESTS"] = "1"
+    else:
+        env.pop("SWARMORG_DOCKER_TESTS", None)
+        env["DOCKER_HOST"] = "unix:///nonexistent/swarmorg-lightweight-ci.sock"
+    cmd = [sys.executable, "-B", "-m", "unittest", *(["-v"] if verbose else []), *modules]
+    res = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
+    combined = (res.stdout + ("\n" if res.stdout and res.stderr else "") + res.stderr).strip()
+    ran = skipped = 0
+    if m := _SUMMARY_RE.search(combined):
+        ran = int(m.group(1))
+        for item in (m.group(2) or "").split(","):
+            if item.strip().startswith("skipped="):
+                skipped = int(item.strip().split("=", 1)[1])
+    return res.returncode, ran, skipped, combined
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--docker", action="store_true",
+                    help="Include live Docker sandbox and benchmark container integration tests")
+    ap.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 4, 8),
+                    help="Parallel test worker processes (default: min(cpus, 8))")
+    ap.add_argument("-v", "--verbose", action="store_true", help="Verbose per-test output")
+    args = ap.parse_args()
+    if args.jobs < 1:
+        ap.error("--jobs must be positive")
+
+    modules = sorted(f"tests.{p.stem}" for p in (REPO / "tests").glob("test_*.py"))
+    if not modules:
+        ap.error("No test modules found under tests/")
+
+    t0 = time.perf_counter()
+    workers = min(args.jobs, len(modules))
+    def _weight(mod: str) -> int:
+        if args.docker:
+            return _HEAVY.get(mod, 1)
+        return {"tests.test_runner": 25, "tests.test_handoff": 18,
+                "tests.test_client": 8, "tests.test_portfolio": 6,
+                "tests.test_ablation": 5}.get(mod, 1)
+
+    if workers == 1:
+        shards = [modules]
+    else:
+        bins: list[tuple[int, list[str]]] = [(0, []) for _ in range(workers)]
+        for mod in sorted(modules, key=lambda m: (-_weight(m), m)):
+            idx = min(range(workers), key=lambda i: bins[i][0])
+            bins[idx] = (bins[idx][0] + _weight(mod), [*bins[idx][1], mod])
+        shards = [b[1] for b in bins if b[1]]
+
+    if len(shards) == 1:
+        results = [_run_shard((shards[0], args.docker, args.verbose))]
+    else:
+        with ProcessPoolExecutor(max_workers=len(shards)) as pool:
+            results = list(pool.map(_run_shard, [(s, args.docker, args.verbose) for s in shards]))
+
+    elapsed = time.perf_counter() - t0
+    total_ran = sum(r[1] for r in results)
+    total_skipped = sum(r[2] for r in results)
+    failed = [r for r in results if r[0] != 0]
+
+    if args.verbose or failed:
+        for rc, _, _, out in results:
+            if args.verbose or rc != 0:
+                print(out, flush=True)
+    if failed:
+        print(f"\nFAILED ({len(failed)}/{len(shards)} shards failed in {elapsed:.2f}s)", file=sys.stderr)
+        return 1
+
+    mode = "unit + Docker" if args.docker else "lightweight unit"
+    print(f"OK ({mode}): ran {total_ran} tests ({total_skipped} skipped) across {len(shards)} workers in {elapsed:.2f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

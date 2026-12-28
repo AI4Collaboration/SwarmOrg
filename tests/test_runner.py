@@ -1610,7 +1610,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             httpx.Response(200, json=answer()),
             httpx.Response(200, json=truncated),
         ])
-        with patch("swarmorg.client.asyncio.sleep", new=AsyncMock()):
+        with patch.object(RunBudget, "_wait", new_callable=AsyncMock):
             res1 = await client.chat_completion({})
             res2 = await client.chat_completion({})
         self.assertEqual(res1["choices"][0]["message"]["content"], "Done.")

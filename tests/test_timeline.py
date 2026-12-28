@@ -14,6 +14,7 @@ from swarmorg.evidence import require_complete_source
 from swarmorg.run import load_config, run_cohort, select_models
 from swarmorg.timeline import CLOCK, TIMELINE, Timeline, audit_timeline
 from swarmorg.turns import TurnAudit
+from tests._docker import docker_test
 
 
 class TimelineValidationTests(unittest.TestCase):
@@ -100,6 +101,7 @@ class TimelineValidationTests(unittest.TestCase):
                 audit_timeline(io.BytesIO(json.dumps({**row, **altered}).encode()))
 
 
+@docker_test
 class TimelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_open_order_is_not_completion_order_or_command_text(self):
         cfg = load_config()

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from swarmorg import environment, portfolio_study, run, settings
 from swarmorg.analyze import analyze_cohort
+from tests._docker import docker_test
 
 SHORT = "examples/portfolio-short.json"
 
@@ -46,6 +47,53 @@ class AgentInterface(unittest.IsolatedAsyncioTestCase):
                     await environment.run(None, **opts, population=size, out=self.root / "unused")
             self.assertFalse((self.root / "unused").exists())
 
+    async def test_adapter_routing_and_queue_messages_without_docker(self):
+        import gzip
+        from unittest.mock import AsyncMock
+        config = self.root / "unit.json"
+        config.write_text('{"portfolio":{"delivery_delay_seconds":0},"max_turns_per_agent":3}')
+        cap = "open-cap-set"
+        opts = dict(tasks=[cap, "open-extremal-girth5"], config=config, population=2)
+        posted = asyncio.Event()
+        turns = {}
+
+        def make_agent(member, prompt, tools):
+            turns[member] = []
+
+            async def step(replies):
+                turns[member].append(replies)
+                n = len(turns[member])
+                if n == 1:
+                    if member == "Research01":
+                        return [("send", {"to": "Research02", "body": "unit-dm"}),
+                                ("submit_evaluation", {"task": cap})]
+                    await asyncio.wait_for(posted.wait(), 5)
+                    return [("read", {})]
+                if member == "Research01" and n == 2:
+                    posted.set()
+                    return [("wait", {"seconds": 5, "job_id": replies[1]["job_id"]})]
+                return "Done."
+            return step
+
+        with patch.object(run, "SwarmOrgSandbox") as sb_cls, \
+             patch.object(run, "sandbox_budget_mb", return_value=16384):
+            sb = sb_cls.return_value
+            sb.start.return_value = {"image_id": "fixture", "public_sha256": "public"}
+            sb.snapshot = AsyncMock(return_value={"ok": True, "candidate": '{"vectors":["00000000"]}'})
+            sb.kill_actor = AsyncMock()
+            def export_final(out_dir):
+                (out_dir / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+                (out_dir / "project.tar.gz").write_bytes(gzip.compress(bytes(64)))
+                return {"project_open_count": 0, "project_close_write_count": 0}
+            sb.export_final.side_effect = export_final
+            out = self.root / "unit-run"
+            summary = await environment.run(make_agent, **opts, out=out)
+        self.assertTrue(summary["complete"], summary["errors"])
+        self.assertTrue(turns["Research01"][-1][0]["job"]["valid"])
+        self.assertEqual(turns["Research02"][-1][0]["messages"],
+                         [dict(sender="Research01", recipients=["Research02"], body="unit-dm")])
+
+    @docker_test
     async def test_scripted_members_same_sandbox_queue_messages_and_deadlines(self):
         config = self.root / "test.json"
         config.write_text('{"portfolio":{"delivery_delay_seconds":0},"max_turns_per_agent":3}')

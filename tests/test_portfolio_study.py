@@ -42,6 +42,10 @@ class StudyDesign(unittest.TestCase):
             study.preflight(tmp, dict(plan, schema="swarmorg-portfolio-main-v1"), jobs)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class StudyDocker(unittest.IsolatedAsyncioTestCase):
     async def test_public_queue_and_single_swarm_archive(self):
         cfg = settings.load_config(for_portfolio=True)

@@ -266,6 +266,10 @@ class Allocation(unittest.TestCase):
         self.assertAlmostEqual(early_res["realized_submission_continuity"]["excess"], 2/3)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class SoloDocker(unittest.IsolatedAsyncioTestCase):
     async def test_archive_and_resume_with_mock_provider(self):
         cfg = config()

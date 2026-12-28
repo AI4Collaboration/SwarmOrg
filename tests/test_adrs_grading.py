@@ -106,6 +106,10 @@ class ADRSGradingTests(unittest.TestCase):
         self.assertEqual(worker._transaction_makespan(reference, [2, 0, 1]), 19)
 
 
+from tests._docker import docker_test
+
+
+@docker_test
 class ADRSDockerIntegrationTests(unittest.TestCase):
     def test_real_dev_and_private_baselines_and_invalid_submissions(self):
         private = Path(__file__).resolve().parents[2] / "swarmorg-benchmarks-private"
