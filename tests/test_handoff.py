@@ -28,7 +28,7 @@ class HandoffTests(unittest.TestCase):
         self.dispatch = self.enterContext(patch.object(pilot.environment, "_run",
                                                        side_effect=AssertionError("No agent execution")))
         self.memory = self.enterContext(patch.object(run, "_memory_plan"))
-        self.memory.return_value = dict(budget_mb=32768, per_cohort_mb={n: 10240 for n in (1, 8, 16, 32, 64, 128)})
+        self.memory.return_value = dict(budget_mb=32768, per_cohort_mb={n: 10240 for n in (1, 8, 16, 32, 64, 128, 256)})
         self.image = self.enterContext(patch.object(run.SwarmOrgSandbox, "resolve_image", return_value="fixture"))
         self.enterContext(patch.object(settings, "make_client", side_effect=AssertionError("No gateway")))
 
@@ -45,7 +45,7 @@ class HandoffTests(unittest.TestCase):
         self.assertIn(f"**{len(schedule['cells'])} runs**", README)
         self.assertIn(f"{schedule['max_member_responses']:,}", README)
         self.assertIn(str(schedule["seeds"][0]), README)
-        self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 16, "interactive": 80})
+        self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 16, "interactive": 64})
         for model in schedule["models"]:
             self.assertIn(model, README)
         self.assertFalse(list(self.root.iterdir()))
@@ -117,7 +117,7 @@ class HandoffTests(unittest.TestCase):
         self.cli(*args)
         self.assertTrue(json.loads(self.cli("--check", str(self.out)))["ready"])
         self.adapter.assert_not_called()
-        self.assertEqual(self.dispatch.await_count, 96)
+        self.assertEqual(self.dispatch.await_count, 80)
 
     def test_parallel_schedule_caps_teams_and_steps_and_preserves_every_cell(self):
         schedule = pilot.plan()
@@ -165,18 +165,25 @@ class HandoffTests(unittest.TestCase):
         self.cli(*args, "--parallel", "8", "--memory-gib", "30", "--max-inflight", "7",
                  "--model-limit", "opus=2", "--model-limit", "sol=4,10000")
         self.assertEqual((peak, peak_steps), (3, 7))
-        self.assertEqual(len(seen), 96)
+        self.assertEqual(len(seen), 80)
         self.assertEqual(len({c["model"] for c in seen[:3]}), 3)
         for name in schedule["models"]:
             self.assertEqual([c["id"] for c in seen if c["model"] == name],
                              [c["id"] for c in schedule["cells"] if c["model"] == name])
         self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
         self.cli(*args, "--parallel", "2", "--max-inflight", "3")
-        self.assertEqual(self.dispatch.await_count, 96)
+        self.assertEqual(self.dispatch.await_count, 80)
         self.adapter.assert_called_once()
 
-    def test_max_population_allows_staged_collection_then_full_n128_resume(self):
-        schedule = pilot.plan()
+    def test_max_population_allows_staged_collection_and_custom_designs_scale_past_128(self):
+        spec = json.loads((ROOT / "examples/size-pilot.json").read_bytes())
+        for key in ("config", "bundles"):
+            spec[key] = str((ROOT / "examples" / spec[key]).resolve())
+        spec["populations"] = [1, 8, 64, 256]
+        spec["graders"]["256"] = 20
+        design_path = self.root / "large.json"
+        design_path.write_text(json.dumps(spec))
+        schedule = pilot.plan(design_path)
         seen = []
         self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
 
@@ -192,27 +199,27 @@ class HandoffTests(unittest.TestCase):
 
         self.dispatch.side_effect = stub
         self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
-        args = ["--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
-        # Stage 1: constrained host collects only N <= 64 (80 runs), without reserving N=128 memory.
+        args = ["--design", str(design_path), "--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
+        # Stage 1: constrained host collects only N <= 64 (48 runs), without reserving N=256 memory.
         self.memory.side_effect = lambda cfg, pops, *, docker=False: (
-            (_ for _ in ()).throw(ValueError("N=128 OOM")) if 128 in pops
+            (_ for _ in ()).throw(ValueError("N=256 OOM")) if 256 in pops
             else dict(budget_mb=24576, per_cohort_mb={p: 8192 for p in pops})
         )
         self.cli(*args, "--max-population", "64", "--max-active-members", "64")
-        first = json.loads(self.cli("--check", str(self.out), "--max-population", "64"))
+        first = json.loads(self.cli("--design", str(design_path), "--check", str(self.out), "--max-population", "64"))
         self.assertTrue(first["ready"])
-        self.assertEqual(len(first["complete"]), 80)
+        self.assertEqual(len(first["complete"]), 48)
         self.assertEqual(len(first["deferred"]), 16)
         self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
         with self.assertRaises(SystemExit):
-            self.cli("--check", str(self.out))
-        # Stage 2: larger host resumes the exact same directory to complete the 16 N=128 runs.
+            self.cli("--design", str(design_path), "--check", str(self.out))
+        # Stage 2: larger host resumes the exact same directory to complete the 16 N=256 runs.
         self.memory.side_effect = None
-        self.cli(*args, "--parallel", "2", "--max-active-members", "256")
-        full = json.loads(self.cli("--check", str(self.out)))
+        self.cli(*args, "--parallel", "2", "--max-active-members", "512")
+        full = json.loads(self.cli("--design", str(design_path), "--check", str(self.out)))
         self.assertTrue(full["ready"])
-        self.assertEqual(len(full["complete"]), 96)
-        self.assertEqual(len(seen), 96)
+        self.assertEqual(len(full["complete"]), 64)
+        self.assertEqual(len(seen), 64)
 
     def test_parallel_options_keep_preview_offline_and_reject_bad_limits(self):
         flags = ["--agent", "example", "--out", str(self.out)]
@@ -236,7 +243,7 @@ class HandoffTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.cli(*args)
         self.adapter.assert_not_called()
-        self.assertEqual(max(self.memory.call_args.args[1]), 128)
+        self.assertEqual(max(self.memory.call_args.args[1]), 64)
         self.memory.side_effect = None
         self.adapter.return_value = SimpleNamespace(make_agent=lambda: None)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

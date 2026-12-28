@@ -46,12 +46,12 @@ For a valid delivered job, `project_status(job_id=...)` reports that version's `
 
 The size pilot uses the largest minimum size at or below N in [graders](../examples/size-pilot.json). For example, `{"1": 2}` fixes two program workers at all sizes. Keep one map across all models and projects. The registered objective includes the actual count. The score, cases, deadlines, tools, brief and permission to submit stay fixed when capacity changes. Agents see current backlog and scores. The worker allocation is recorded for the operator.
 
-| Members | 1 | 8 | 16 | 32 | 64 | 128 |
-|---|---:|---:|---:|---:|---:|---:|
-| Program workers | 2 | 4 | 5 | 6 | 8 | 14 |
-| Reserved grading GiB | 8 | 16 | 20 | 24 | 32 | 56 |
+| Members | 1 | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|---:|
+| Program workers | 2 | 4 | 5 | 6 | 8 |
+| Reserved grading GiB | 8 | 16 | 20 | 24 | 32 |
 
-The pilot targets a within-run 90th percentile program queue delay of at most 10 seconds, about one historical response interval. An offline replay of 33 historical runs covered all four bundles. The table allows 25% longer service in the reference load model. Each size uses the most demanding bundle. Large-team demand is uncertain. Only bundle 02 had observed N64 arrivals. N128 and the intermediate sizes use synthetic combinations of member timelines. A stress test with linear demand needed up to 23 workers at N128. These estimates do not guarantee the same latency on a busy host.
+The pilot targets a within-run 90th percentile program queue delay of at most 10 seconds, about one historical response interval. An offline replay of 33 historical runs covered all four bundles. The table allows 25% longer service in the reference load model. Each size uses the most demanding bundle. Large-team demand is uncertain. Only bundle 02 had observed N64 arrivals; intermediate and larger custom sizes can extrapolate from synthetic combinations of member timelines (for example, 14–23 workers at N128 under linear demand). The runtime imposes no upper cap on team size when a custom `--design` supplies larger populations and host resources fit. These estimates do not guarantee the same latency on a busy host.
 
 Run `scripts/check-pilot` on the collection host. The pool uses 75% of the smallest detected host, cgroup and Docker memory limit by default. Reducing parallelism helps only if each team fits alone. The probe verifies workspace inputs with fixed commands. It reserves grading capacity on paper and does not benchmark concurrent graders. CPU contention can slow scoring. Keep capacity and provider settings with results.
 

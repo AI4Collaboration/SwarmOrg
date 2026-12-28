@@ -4,13 +4,13 @@ One team works on three projects for one equally weighted score. Members decide 
 
 ## Size pilot
 
-**96 runs** = 4 models × 4 [three-project bundles](examples/portfolio-bundles.json) × 6 sizes. Every model sees all 12 projects at every size, in the same order within a bundle.
+**80 runs** = 4 models × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes. Every model sees all 12 projects at every size, in the same order within a bundle.
 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
 | Models | `opus`, `sonnet`, `astra`, `sol` |
-| Members | 1 solo and teams of 8, 16, 32, 64 and 128 |
-| Program graders per team | 2, 4, 5, 6, 8 and 14 respectively, with a separate exact-check queue |
+| Members | 1 solo and teams of 8, 16, 32 and 64 |
+| Program graders per team | 2, 4, 5, 6 and 8 respectively, with a separate exact-check queue |
 | Seed | 7281, with size order rotated across the 16 model–bundle blocks |
 | [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, scoring stays open |
 
@@ -25,7 +25,7 @@ python3.12 -m pip install -e .
 python3.12 -m swarmorg.portfolio_pilot > ../plan.json
 ```
 
-On a fresh machine, prepare the benchmark data and build the image once. The last command probes all 24 environments without model calls. Set the team ceiling to suit your CPUs. The scheduler also checks memory for sandboxes and graders.
+On a fresh machine, prepare the benchmark data and build the image once. The last command probes all 20 environments without model calls. Set the team ceiling to suit your CPUs. The scheduler also checks memory for sandboxes and graders.
 
 ```sh
 python3.12 scripts/prepare-benchmarks
@@ -33,9 +33,9 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-pilot --parallel 8
 ```
 
-Check `capacity.fits`. Each program grader reserves 4 GiB. N128 needs 56 GiB for graders plus its sandbox. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
+Check `capacity.fits`. Each program grader reserves 4 GiB. N64 needs 32 GiB for graders plus its sandbox. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
 
-The [design](examples/size-pilot.json) maps minimum team sizes to grader counts. Use the same `--design PATH` for preview, probe, launch and audit. Changing the map requires a fresh output directory. See [capacity and timing](docs/environment.md#capacity-and-timing) for calibration and diagnostics.
+The [design](examples/size-pilot.json) maps minimum team sizes to grader counts; custom `--design PATH` files can register arbitrarily larger team sizes (`128`, `256`, `512`, ...) without code changes. Use the same `--design PATH` for preview, probe, launch and audit. Changing the map requires a fresh output directory. See [capacity and timing](docs/environment.md#capacity-and-timing) for calibration and diagnostics.
 
 ## Connect your agent
 
@@ -65,11 +65,11 @@ python3.12 -m swarmorg.portfolio_pilot --agent my_adapter --out results \
 python3.12 -m swarmorg.portfolio_pilot --check results
 ```
 
-- `--parallel` caps active teams (default 1). `--max-active-members` optionally caps simultaneous active participants across teams so concurrent `N=128` or mixed teams do not queue behind `--max-inflight`. Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
-- `--max-population` optionally bounds the largest team size probed, launched or required by `--check` (for example `--max-population 64`) while preserving the full 96-run `plan.json` so `N=128` can be resumed later in the same directory.
-- `--max-inflight` caps concurrent steps across the process (default 128; raise to e.g. `256` or `512` when running multiple `N=128` teams in parallel). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
-- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 199,200 responses.
+- `--parallel` caps active teams (default 1). `--max-active-members` optionally caps simultaneous active participants across teams so concurrent large or mixed teams do not queue behind `--max-inflight`. Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
+- `--max-population` optionally bounds the largest team size probed, launched or required by `--check` while preserving the full registered `plan.json` so larger sizes can be resumed later in the same directory.
+- `--max-inflight` caps concurrent steps across the process (default 128; raise to match active members on larger custom schedules). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
+- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 96,800 responses.
 
-Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 96 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.
+Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 80 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.
 
 [Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional experiments](docs/experiments.md)

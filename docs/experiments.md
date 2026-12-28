@@ -1,6 +1,6 @@
 # Optional experiments
 
-The [96-run size pilot](../README.md) uses a caller-supplied adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
+The [80-run size pilot](../README.md) uses a caller-supplied adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
 
 ## Built-in gateway
 

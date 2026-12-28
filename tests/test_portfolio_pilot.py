@@ -42,17 +42,17 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(report["pending"]), len(plan["cells"]))
         self.assertEqual(plan["models"], ["opus", "sonnet", "astra", "sol"])
         self.assertEqual(plan["seeds"], [self.spec["pilot_seed"]])
-        self.assertEqual(plan["populations"], [1, 8, 16, 32, 64, 128])
-        self.assertEqual(len(plan["cells"]), 96)
-        self.assertEqual(plan["max_member_responses"], 199200)
+        self.assertEqual(plan["populations"], [1, 8, 16, 32, 64])
+        self.assertEqual(len(plan["cells"]), 80)
+        self.assertEqual(plan["max_member_responses"], 96800)
         self.assertEqual(plan["peak_members"], max(plan["populations"]))
         self.assertEqual(plan["max_member_responses"], sum(c["population"] * 50 for c in plan["cells"]))
         self.assertEqual(len(configs), len({x["matrix_sha256"] for x in plan["cells"]}))
-        # Each N occupies each launch slot two or three times across the 16 blocks.
-        for i in range(6):
-            counts = Counter(c["population"] for c in plan["cells"][i::6])
+        # Each N occupies each launch slot three or four times across the 16 blocks.
+        for i in range(5):
+            counts = Counter(c["population"] for c in plan["cells"][i::5])
             self.assertEqual(set(counts), set(plan["populations"]))
-            self.assertEqual(set(counts.values()), {2, 3})
+            self.assertEqual(set(counts.values()), {3, 4})
         common = {}
         for model, n in product(plan["models"], plan["populations"]):
             arm = "solo" if n == 1 else "interactive"
@@ -80,7 +80,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
 
     def test_registered_capacity_preserves_the_objective_and_counts_all_workers(self):
         design, configs = pilot._build(DESIGN)
-        sizes = {1: 2, 8: 4, 16: 5, 32: 6, 64: 8, 128: 14}
+        sizes = {1: 2, 8: 4, 16: 5, 32: 6, 64: 8}
         self.assertEqual(design["graders"], {str(n): w for n, w in sizes.items()})
         with patch.object(run, "sandbox_budget_mb", return_value=96 * 1024):
             q = TeamQueue(design["cells"], configs, parallel=8, memory_gib=None)
@@ -95,7 +95,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
             block = [c for c in design["cells"] if c["bundle"] == b]
             self.assertEqual(len({c["shared_objective_sha256"] for c in block}), 1)
             self.assertEqual(len({c["objective_sha256"] for c in block}), len(sizes))
-        with patch.object(run, "sandbox_budget_mb", return_value=26 * 1024), self.assertRaisesRegex(ValueError, "N=128"):
+        with patch.object(run, "sandbox_budget_mb", return_value=16 * 1024), self.assertRaisesRegex(ValueError, "N=64"):
             TeamQueue(design["cells"], configs, parallel=1, memory_gib=None)
 
     def test_fixed_and_threshold_schedules_and_confirmation(self):
@@ -134,10 +134,12 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
                 pilot.check(data, self.out)
         self.assertFalse(self.out.exists())
 
-    def test_only_full_interaction_even_at_128(self):
-        path = self.design(models=["custom"], populations=[1, 8, 128])
+    def test_only_full_interaction_at_unbounded_populations(self):
+        path = self.design(models=["custom"], populations=[1, 8, 128, 256, 1024],
+                           graders={"1": 2, "128": 14, "256": 20, "1024": 32})
         plan, configs = pilot._build(path)
-        self.assertEqual(Counter(c["population"] for c in plan["cells"]), {1: 4, 8: 4, 128: 4})
+        self.assertEqual(Counter(c["population"] for c in plan["cells"]),
+                         {1: 4, 8: 4, 128: 4, 256: 4, 1024: 4})
         for cell in plan["cells"]:
             n, arm = cell["population"], cell["arm"]
             cfg = configs[cell["id"]]
@@ -150,6 +152,18 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reg["size_cell"]["id"], cell["id"])
             for k in ("matrix_sha256", "prompt_sha256", "opening_sha256", "tools_sha256"):
                 self.assertEqual(reg[k], cell[k])
+        # Verify O(1) broadcast and multi-digit participant aliases at N=1024.
+        from swarmorg.comms import MessageBus
+        bus = MessageBus([f"Research{i:02d}" for i in range(1, 1025)], minimal=True)
+        self.assertTrue(bus.minimal_call("Research01", "send", {"to": "all", "body": "ping"})["ok"])
+        self.assertTrue(bus.minimal_call("Research01", "send", {"to": "r0002,r1024", "body": "dm"})["ok"])
+        self.assertEqual(bus.unread_counts("Research02"), {"direct": 1, "public": 1, "channel": 0})
+        self.assertEqual(bus.unread_counts("Research1024"), {"direct": 1, "public": 1, "channel": 0})
+        self.assertEqual(bus.unread_counts("Research500"), {"direct": 0, "public": 1, "channel": 0})
+        bus.mark_exited("Research500")
+        self.assertTrue(bus.minimal_call("Research02", "send", {"to": "all", "body": "second"})["ok"])
+        self.assertEqual(bus.unread_counts("Research500"), {"direct": 0, "public": 1, "channel": 0})
+        self.assertEqual(bus.unread_counts("Research1024"), {"direct": 1, "public": 2, "channel": 0})
 
     def test_fresh_seeds_only_and_balanced_project_orders(self):
         path = self.design(populations=[1, 4, 8, 32])
@@ -166,7 +180,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
                 pilot.plan(path, selected=selection, seeds=seeds)
 
     def test_invalid_or_unmatched_designs(self):
-        for change in [dict(populations=p) for p in ([1, 8], [1, 8, 8], [8, 0], [8, 256], [True, 8, 16])] + [
+        for change in [dict(populations=p) for p in ([1, 8], [1, 8, 8], [8, 0], [8, -4], [True, 8, 16])] + [
                 dict(conditions=["extra"]), dict(models=["a", "A"]), dict(models=["../x"]),
                 dict(pilot_seed=True), dict(config=str(Path("examples/portfolio-short.json").resolve()))]:
             with self.assertRaises(ValueError):
