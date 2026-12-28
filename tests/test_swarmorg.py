@@ -54,7 +54,6 @@ class SwarmOrgUnitTests(unittest.TestCase):
             "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5",
             "google/gemini-4-hydrogen", "google/gemini-4-neon",
             "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4-flash",
-            "z-ai/glm-5.3-flash", "z-ai/glm-5.3",
             "moonshotai/kimi-k3.1-pro",
             "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",
         })

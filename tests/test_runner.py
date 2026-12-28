@@ -174,23 +174,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 990))
-        self.assertEqual(plan["max_agent_turns"], 2_851_200)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 810))
+        self.assertEqual(plan["max_agent_turns"], 2_332_800)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
                          (50, 7200, 600))
         self.assertEqual((plan["command_timeout_seconds"], plan["request_timeout_seconds"]), (30, 300))
         self.assertEqual(plan["terminal_deadlines"], {})
-        self.assertEqual(plan["pending_cohorts"], 990)
+        self.assertEqual(plan["pending_cohorts"], 810)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 990)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 396, 64: 396, 128: 198})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 330, 2: 330, 3: 330})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 810)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 324, 64: 324, 128: 162})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 270, 2: 270, 3: 270})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 90 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"exact_math": 330, "docker_eval": 660})
+                         {"exact_math": 270, "docker_eval": 540})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["domain"] for r in plan["rows"]),
-                         {"Math & Combinatorics": 330, "Systems & Scheduling": 330, "Heuristic Algorithms": 330})
+                         {"Math & Combinatorics": 270, "Systems & Scheduling": 270, "Heuristic Algorithms": 270})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_formal_scope_and_explicit_populations(self):
@@ -444,7 +444,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 11)
+        self.assertEqual(len(models), 9)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
