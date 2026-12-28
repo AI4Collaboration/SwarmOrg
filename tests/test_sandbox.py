@@ -177,6 +177,14 @@ class SandboxTests(unittest.TestCase):
             self.assertEqual(sandbox.sandbox_budget_mb(cfg, docker=True), 9 * 1024)
             docker.assert_called_once()
 
+    def test_uid_block_allocator_never_overlaps_across_threads_or_large_populations(self):
+        counts = [2, 65, 129, 513, 1025] * 4
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            blocks = list(pool.map(sandbox._alloc_uid_block, counts))
+        intervals = sorted((base, base + n) for base, n in zip(blocks, counts, strict=True))
+        for (s1, e1), (s2, e2) in zip(intervals, intervals[1:]):
+            self.assertLessEqual(e1, s2)
+
 
 @docker_test
 class SandboxDockerTests(unittest.TestCase):
@@ -360,3 +368,58 @@ PY"""
         self.assertEqual(state["workspaces"][third], {"task.md": {"bytes": 6}})
         self.assertEqual(state["workspaces"][first]["task.md"]["bytes"], len("changed\n"))
         self.assertEqual(set(state["project"]), set(inputs["project_artifacts"]))
+
+    def test_concurrent_same_project_mkdir_chmod_dev_stderr_and_git_pack_refs(self):
+        cfg = load_config()
+        objective = portfolio.manifest(["open-cap-set", "open-extremal-girth5"], cfg["portfolio"])
+        inputs = portfolio.build_inputs(objective, 4, turns=50, timeout=30, seconds=7200)
+        sb = sandbox.SwarmOrgSandbox(inputs, cfg)
+        self.addCleanup(sb.close)
+        sb.start()
+        out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        async def check():
+            actors = inputs["actors"]
+            # All 4 members initialize the same shared project directory, chmod 777/a+rwX, and tee /dev/stderr simultaneously.
+            stampede = (
+                "set -euo pipefail; "
+                f"D={PROJECT}/open-cap-set; mkdir -p \"$D\"; chmod 777 \"$D\"; chmod 777 {PROJECT}/*/; "
+                "echo \"$ACTOR\" | tee /dev/stderr > \"$D/$ACTOR.txt\"; "
+                "chmod -R a+rwX \"$D\"; chmod a+r \"$D\"/*.txt"
+            )
+            replies = await asyncio.gather(*(
+                sb.exec_command(a, f"ACTOR={a}; {stampede}", turn=1, candidate_path=None) for a in actors
+            ))
+            for a, r in zip(actors, replies, strict=True):
+                self.assertEqual(r["exit_code"], 0, (a, r))
+                self.assertEqual(r["stderr"].strip(), a)
+
+            # Restrictive chmod on a peer's file and listing /run/swarmorg must still fail.
+            restrict = await sb.exec_command(actors[1], f"chmod 700 {PROJECT}/open-cap-set/{actors[0]}.txt",
+                                             turn=2, candidate_path=None)
+            self.assertNotEqual(restrict["exit_code"], 0)
+            hidden = await sb.exec_command(actors[1], "ls /run/swarmorg", turn=2, candidate_path=None)
+            self.assertNotEqual(hidden["exit_code"], 0)
+
+            # Multi-UID Git collaboration remains writable across members even after umask 077 + pack-refs.
+            repo = portfolio.REPOSITORY
+            g1 = await sb.exec_command(
+                actors[0],
+                f"set -e; umask 077; git clone --no-local {repo} w && cd w && "
+                f"echo v1 > sol.py && git add sol.py && git commit -qm c1 && git tag t1 && "
+                f"git push origin main --tags && git -C {repo} pack-refs --all",
+                turn=3, candidate_path=None,
+            )
+            self.assertEqual(g1["exit_code"], 0, g1)
+            g2 = await sb.exec_command(
+                actors[2],
+                f"set -e; umask 077; git clone --no-local {repo} w && cd w && "
+                "echo v2 >> sol.py && git commit -qam c2 && git tag t2 && git push origin main --tags && git log --oneline",
+                turn=3, candidate_path=None,
+            )
+            self.assertEqual(g2["exit_code"], 0, g2)
+            self.assertIn("c1", g2["stdout"])
+            self.assertIn("c2", g2["stdout"])
+            await asyncio.to_thread(sb.export_final, out)
+
+        asyncio.run(check())

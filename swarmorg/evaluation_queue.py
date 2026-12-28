@@ -81,6 +81,59 @@ def queue_tools(objective, *, messaging=True):
     ]
 
 
+def _transient_docker_error(returncode: int, out: bytes, err: bytes) -> bool:
+    if returncode != 125 or out:
+        return False
+    msg = err.lower()
+    return not any(fatal in msg for fatal in (
+        b"no such image", b"unable to find image", b"unknown flag", b"invalid argument", b"invalid reference",
+    ))
+
+
+def _worker_oom(returncode: int, out: bytes, err: bytes) -> bool:
+    return (returncode in (137, -9) or b"BrokenProcessPool" in err
+            or (not out and b"MemoryError" in err))
+
+
+async def _run_public_worker(task, code, sandbox, *, case_workers=1):
+    worker = _worker_sha256()
+    payload = json.dumps({"task": task, "split": "dev", "code": code}).encode() + b"\n"
+    for attempt in range(3):
+        name = "swarmorg-eval-" + secrets.token_hex(12)
+        cmd = ["docker", "run", "--name", name, "--rm", "--init", "-i", "--network=none", "--read-only",
+               "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+               f"--memory={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
+               sandbox["image_id"], "python3", "-I", "-B", "/opt/swarmorg/benchmarks/eval_worker.py",
+               "--batch", "--split", "dev", "--case-workers", str(case_workers),
+               "--public-manifest", sandbox["public_sha256"], "--worker-sha256", worker]
+        process = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE,
+                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            async with asyncio.timeout(180):
+                out, err = await process.communicate(payload)
+        except TimeoutError:
+            return {"valid": False, "score": None, "error": "Public evaluation timed out after 180s"}
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+                cleanup = await asyncio.create_subprocess_exec("docker", "rm", "-f", name,
+                                                               stdout=asyncio.subprocess.DEVNULL,
+                                                               stderr=asyncio.subprocess.DEVNULL)
+                await cleanup.wait()
+        if process.returncode == 0:
+            return checked_verdict(json.loads(out, object_pairs_hook=unique_fields))
+        if attempt < 2 and _transient_docker_error(process.returncode, out, err):
+            await asyncio.sleep(0.5 * (2 ** attempt))
+            continue
+        if _worker_oom(process.returncode, out, err):
+            if case_workers > 1:
+                return await _run_public_worker(task, code, sandbox, case_workers=1)
+            return {"valid": False, "score": None, "error": "Evaluation exceeded memory limit"}
+        raise RuntimeError(f"Public evaluator failed: {err[-500:].decode(errors='replace')}")
+    raise RuntimeError("Public evaluator failed after transient Docker retries")
+
+
 async def evaluate_public(task, text, sandbox, *, case_workers=1):
     """No private mount, no actor filesystem, no execution of submitted programs on the host."""
     try:
@@ -89,31 +142,7 @@ async def evaluate_public(task, text, sandbox, *, case_workers=1):
         return {"valid": False, "error": str(exc)[:500]}
     if candidate.code is None:
         return {"valid": True, **candidate.score()}
-    name = "swarmorg-eval-" + secrets.token_hex(12)
-    worker = _worker_sha256()
-    cmd = ["docker", "run", "--name", name, "--rm", "--init", "-i", "--network=none", "--read-only",
-           "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           f"--memory={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
-           sandbox["image_id"], "python3", "-I", "-B", "/opt/swarmorg/benchmarks/eval_worker.py",
-           "--batch", "--split", "dev", "--case-workers", str(case_workers),
-           "--public-manifest", sandbox["public_sha256"], "--worker-sha256", worker]
-    process = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE,
-                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        payload = json.dumps({"task": task, "split": "dev", "code": candidate.code}).encode() + b"\n"
-        async with asyncio.timeout(180):
-            out, err = await process.communicate(payload)
-        if process.returncode:
-            raise RuntimeError(f"Public evaluator failed: {err[-500:].decode(errors='replace')}")
-        return checked_verdict(json.loads(out, object_pairs_hook=unique_fields))
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-            cleanup = await asyncio.create_subprocess_exec("docker", "rm", "-f", name,
-                                                           stdout=asyncio.subprocess.DEVNULL,
-                                                           stderr=asyncio.subprocess.DEVNULL)
-            await cleanup.wait()
+    return await _run_public_worker(task, candidate.code, sandbox, case_workers=case_workers)
 
 
 class RecentHistory:
@@ -256,13 +285,19 @@ class EvaluationQueue:
             if self.bus.unread_badge(actor):
                 self.wake[actor].set()
 
-    def _time_for_new_job(self, elapsed):
+    def _remaining_seconds(self, now):
+        return round((self.started + self.horizon) - now, 9)
+
+    def _time_for_new_job(self, now):
         # Even instantaneous computation needs the full delivery delay.
         # Delivery at the hard deadline is already too late.
-        return elapsed < self.horizon - self.cfg["delivery_delay_seconds"]
+        return now < self.started + self.horizon - self.cfg["delivery_delay_seconds"] and (
+            self._remaining_seconds(now) > self.cfg["delivery_delay_seconds"]
+        )
 
     def state(self):
-        elapsed = time.monotonic() - self.started
+        now = time.monotonic()
+        elapsed = now - self.started
         state = self.board.status()
         stages = {task: Counter() for task in self.board.projects}
         for jid, queued_ms in self._inflight.items():
@@ -285,11 +320,11 @@ class EvaluationQueue:
                 state["projects"][task]["opens_in_seconds"] = math.ceil(delay)
         # With a frozen board, queued jobs can still settle after the cutoff.
         # Keep the live UI fields out of the sealed Board.summary schema.
-        state["scoring_open"] = self._time_for_new_job(elapsed) and not (
+        state["scoring_open"] = self._time_for_new_job(now) and not (
             self.board.freeze and self.board.completed_ms is not None
         )
         return {**state, "pending_jobs": self.pending.total(),
-                "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
+                "seconds_remaining": max(0, math.ceil(self._remaining_seconds(now)))}
 
     def _record(self, task, *, wait_seconds=0, **counts):
         # O(1) prefix-sum updates per project, independent of cohort population N.
@@ -436,7 +471,7 @@ class EvaluationQueue:
             return {"ok": True, "reused": True, **self._job_view(actor, existing)}
         # Snapshotting may itself cross the cutoff. Existing versions above
         # need no new evaluation and keep their original delivery time.
-        if not self._time_for_new_job(time.monotonic() - self.started):
+        if not self._time_for_new_job(time.monotonic()):
             return {"ok": False, "error": "Too little time remains to deliver a new evaluation before the deadline."}
         if target is not None and target != self.board.leaders.get(task):
             return {"ok": False, "error": "Expected this project's current job ID in replace_if_tied_with, "
@@ -519,6 +554,9 @@ class EvaluationQueue:
                 self.board.settle(jid)
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=jid)
+                self._release_idle_waiters()
+                for a in self.waiting:
+                    self.wake[a].set()
 
     async def dispatch(self, actor, turn, name, args):
         if name == "submit_evaluation":
@@ -556,7 +594,7 @@ class EvaluationQueue:
         try:
             async with asyncio.timeout(delay if opening else seconds):
                 while True:
-                    if jid and self.jobs[jid]["state"] == "delivered":
+                    if jid and self.jobs[jid]["state"] in ("delivered", "cancelled"):
                         return "result"
                     if not jid and self.bus.unread_badge(actor):
                         return "message"

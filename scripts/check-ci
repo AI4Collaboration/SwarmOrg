@@ -52,11 +52,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--docker", action="store_true",
                     help="Include live Docker sandbox and benchmark container integration tests")
-    ap.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 4, 8),
-                    help="Parallel test worker processes (default: min(cpus, 8))")
+    ap.add_argument("-j", "--jobs", type=int, default=None,
+                    help="Parallel test worker processes (default: min(cpus, 8) for unit, min(cpus//2, 4) for --docker)")
     ap.add_argument("-v", "--verbose", action="store_true", help="Verbose per-test output")
     args = ap.parse_args()
-    if args.jobs < 1:
+    jobs = args.jobs if args.jobs is not None else (
+        max(1, min((os.cpu_count() or 2) // 2, 4)) if args.docker else min(os.cpu_count() or 4, 8)
+    )
+    if jobs < 1:
         ap.error("--jobs must be positive")
 
     modules = sorted(f"tests.{p.stem}" for p in (REPO / "tests").glob("test_*.py"))
@@ -64,7 +67,7 @@ def main() -> int:
         ap.error("No test modules found under tests/")
 
     t0 = time.perf_counter()
-    workers = min(args.jobs, len(modules))
+    workers = min(jobs, len(modules))
     def _weight(mod: str) -> int:
         if args.docker:
             return _HEAVY.get(mod, 1)

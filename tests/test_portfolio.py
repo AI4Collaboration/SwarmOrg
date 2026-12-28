@@ -1247,6 +1247,106 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 score_progress(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in altered)))
 
+    async def test_evaluate_public_isolates_timeout_parallel_oom_and_transient_docker_congestion(self):
+        cfg = config(ALE, CAP)
+        cfg["portfolio"]["dev_case_workers"] = 2
+        self.setup_service(cfg)
+        self.q.info = {"image_id": "img", "public_sha256": "pub"}
+        calls = []
+
+        class FakeProc:
+            def __init__(self, rc, out=b"", err=b"", *, hang=False):
+                self.returncode = None if hang else rc
+                self._out, self._err, self._hang = out, err, hang
+                self.killed = False
+
+            async def communicate(self, payload):
+                if self._hang:
+                    await asyncio.Future()
+                return self._out, self._err
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            async def wait(self):
+                return self.returncode
+
+        # 1. Parallel case_workers=2 BrokenProcessPool retries once serially (case_workers=1) and succeeds.
+        verdict = json.dumps({"valid": True, "score": 10.0, "details": {
+            "quality_metric": "total_score", "n_cases": 20, "total_score": 200}}).encode()
+        seq = [
+            FakeProc(125, err=b"docker: Error response from daemon: endpoint creation transient error"),
+            FakeProc(1, err=b"concurrent.futures.process.BrokenProcessPool: A process terminated abruptly"),
+            FakeProc(0, out=verdict),
+        ]
+
+        async def spawn(*cmd, **kw):
+            calls.append(cmd)
+            if cmd[1] == "rm":
+                return FakeProc(0)
+            return seq.pop(0)
+
+        with patch("swarmorg.evaluation_queue.asyncio.create_subprocess_exec", side_effect=spawn), \
+             patch("swarmorg.evaluation_queue.asyncio.sleep", new=AsyncMock()):
+            res = await evaluate_public(ALE, "int main(){}", self.q.info, case_workers=2)
+        self.assertTrue(res["valid"])
+        worker_args = [cmd[cmd.index("--case-workers") + 1] for cmd in calls if "--case-workers" in cmd]
+        self.assertEqual(worker_args, ["2", "2", "1"])
+
+        # 2. Serial OOM (137) and inner timeout become per-job invalid verdicts without crashing service.group.
+        calls.clear()
+        oom_and_hang = [FakeProc(137, err=b"Killed"), FakeProc(137, err=b"Killed"), FakeProc(0, hang=True)]
+
+        async def spawn_isolated(*cmd, **kw):
+            calls.append(cmd)
+            if cmd[1] == "rm":
+                return FakeProc(0)
+            return oom_and_hang.pop(0)
+
+        real_timeout = asyncio.timeout
+        with patch("swarmorg.evaluation_queue.asyncio.create_subprocess_exec", side_effect=spawn_isolated), \
+             patch("swarmorg.evaluation_queue.asyncio.timeout", lambda _: real_timeout(0.02)):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, ALE, "int main(){return 0;}")
+                await self.submit(B, ALE, "int main(){for(;;);}")
+                await self.submit(B, CAP, CAP1)
+        self.assertFalse(self.q.jobs["j1"]["valid"])
+        self.assertIn("memory limit", self.q.jobs["j1"]["error"])
+        self.assertFalse(self.q.jobs["j2"]["valid"])
+        self.assertIn("timed out", self.q.jobs["j2"]["error"])
+        self.assertTrue(self.q.jobs["j3"]["valid"])
+        self.assertTrue(any(cmd[1:3] == ("rm", "-f") for cmd in calls))
+
+        # 3. Fatal Docker error (missing image) still raises RuntimeError immediately.
+        async def spawn_missing(*cmd, **kw):
+            return FakeProc(125, err=b"Unable to find image 'missing:latest' locally")
+
+        with patch("swarmorg.evaluation_queue.asyncio.create_subprocess_exec", side_effect=spawn_missing):
+            with self.assertRaisesRegex(RuntimeError, "Public evaluator failed"):
+                await evaluate_public(ALE, "int main(){}", self.q.info, case_workers=1)
+
+    async def test_cancelled_job_wakes_specific_and_idle_waiters(self):
+        self.setup_service(config())
+        gate = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await gate.wait()
+            return {"valid": True, "value": 1.0, "exact": "1"}
+
+        with patch("swarmorg.evaluation_queue.evaluate_public", side_effect=slow):
+            async with asyncio.TaskGroup() as self.q.group:
+                await self.submit(A, CAP, CAP1)
+                specific = asyncio.create_task(self.q.dispatch(A, 1, "wait", {"job_id": "j1", "seconds": 30}))
+                general = asyncio.create_task(self.q.dispatch(B, 1, "wait", {"seconds": 30}))
+                await asyncio.sleep(0)
+                self.q.started -= self.q.horizon
+                gate.set()
+                spec_res, gen_res = await asyncio.wait_for(asyncio.gather(specific, general), timeout=1)
+        self.assertEqual(spec_res["wake_reason"], "result")
+        self.assertEqual(spec_res["job"]["state"], "cancelled")
+        self.assertEqual(gen_res["wake_reason"], "no_pending_events")
+
 
 class CohortTests(unittest.IsolatedAsyncioTestCase):
     """Exercise real dispatch, recording, exits, archive and replay with scripted tool fixtures."""
