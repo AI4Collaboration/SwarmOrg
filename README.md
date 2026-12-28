@@ -9,8 +9,8 @@ One team works on three projects for one equally weighted score. Members decide 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
 | Models | `opus`, `sonnet`, `astra`, `sol` |
-| Members | 1 solo and teams of 8, 16, 32 and 64 |
-| Program graders per team | 2, 4, 5, 6 and 8 respectively, with a separate exact-check queue |
+| Members | 1 solo and teams of 4, 8, 16 and 64 |
+| Program graders per team | 2, 3, 4, 5 and 8 respectively, with a separate exact-check queue |
 | Seed | 7281, with size order rotated across the 16 model–bundle blocks |
 | [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, scoring stays open |
 
@@ -68,7 +68,7 @@ python3.12 -m swarmorg.portfolio_pilot --check results
 - `--parallel` caps active teams (default 1). `--max-active-members` optionally caps simultaneous active participants across teams so concurrent large or mixed teams do not queue behind `--max-inflight`. Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
 - `--max-population` optionally bounds the largest team size probed, launched or required by `--check` while preserving the full registered `plan.json` so larger sizes can be resumed later in the same directory.
 - `--max-inflight` caps concurrent steps across the process (default 128; raise to match active members on larger custom schedules). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
-- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 96,800 responses.
+- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 74,400 responses.
 
 Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 80 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.
 

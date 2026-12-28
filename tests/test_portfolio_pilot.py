@@ -50,9 +50,9 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(report["pending"]), len(plan["cells"]))
         self.assertEqual(plan["models"], ["opus", "sonnet", "astra", "sol"])
         self.assertEqual(plan["seeds"], [self.spec["pilot_seed"]])
-        self.assertEqual(plan["populations"], [1, 8, 16, 32, 64])
+        self.assertEqual(plan["populations"], [1, 4, 8, 16, 64])
         self.assertEqual(len(plan["cells"]), 80)
-        self.assertEqual(plan["max_member_responses"], 96800)
+        self.assertEqual(plan["max_member_responses"], 74400)
         self.assertEqual(plan["peak_members"], max(plan["populations"]))
         self.assertEqual(plan["max_member_responses"], sum(c["population"] * 50 for c in plan["cells"]))
         self.assertEqual(len(configs), len({x["matrix_sha256"] for x in plan["cells"]}))
@@ -88,7 +88,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
 
     def test_registered_capacity_preserves_the_objective_and_counts_all_workers(self):
         design, configs = pilot._build(DESIGN)
-        sizes = {1: 2, 8: 4, 16: 5, 32: 6, 64: 8}
+        sizes = {1: 2, 4: 3, 8: 4, 16: 5, 64: 8}
         self.assertEqual(design["graders"], {str(n): w for n, w in sizes.items()})
         with patch.object(run, "sandbox_budget_mb", return_value=96 * 1024):
             q = TeamQueue(design["cells"], configs, parallel=8, memory_gib=None)

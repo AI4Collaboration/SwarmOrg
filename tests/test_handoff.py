@@ -28,7 +28,7 @@ class HandoffTests(unittest.TestCase):
         self.dispatch = self.enterContext(patch.object(pilot.environment, "_run",
                                                        side_effect=AssertionError("No agent execution")))
         self.memory = self.enterContext(patch.object(run, "_memory_plan"))
-        self.memory.return_value = dict(budget_mb=32768, per_cohort_mb={n: 10240 for n in (1, 8, 16, 32, 64, 128, 256)})
+        self.memory.return_value = dict(budget_mb=32768, per_cohort_mb={n: 10240 for n in (1, 4, 8, 16, 32, 64, 128, 256)})
         self.image = self.enterContext(patch.object(run.SwarmOrgSandbox, "resolve_image", return_value="fixture"))
         self.enterContext(patch.object(settings, "make_client", side_effect=AssertionError("No gateway")))
 

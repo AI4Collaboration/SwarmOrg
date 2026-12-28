@@ -46,10 +46,10 @@ For a valid delivered job, `project_status(job_id=...)` reports that version's `
 
 The size pilot uses the largest minimum size at or below N in [graders](../examples/size-pilot.json). For example, `{"1": 2}` fixes two program workers at all sizes. Keep one map across all models and projects. The registered objective includes the actual count. The score, cases, deadlines, tools, brief and permission to submit stay fixed when capacity changes. Agents see current backlog and scores. The worker allocation is recorded for the operator.
 
-| Members | 1 | 8 | 16 | 32 | 64 |
+| Members | 1 | 4 | 8 | 16 | 64 |
 |---|---:|---:|---:|---:|---:|
-| Program workers | 2 | 4 | 5 | 6 | 8 |
-| Reserved grading GiB | 8 | 16 | 20 | 24 | 32 |
+| Program workers | 2 | 3 | 4 | 5 | 8 |
+| Reserved grading GiB | 8 | 12 | 16 | 20 | 32 |
 
 The pilot targets a within-run 90th percentile program queue delay of at most 10 seconds, about one historical response interval. An offline replay of 33 historical runs covered all four bundles. The table allows 25% longer service in the reference load model. Each size uses the most demanding bundle. Large-team demand is uncertain. Only bundle 02 had observed N64 arrivals; intermediate and larger custom sizes can extrapolate from synthetic combinations of member timelines (for example, 14–23 workers at N128 under linear demand). The runtime imposes no upper cap on team size when a custom `--design` supplies larger populations and host resources fit. These estimates do not guarantee the same latency on a busy host.
 
