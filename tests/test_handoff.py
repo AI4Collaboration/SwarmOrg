@@ -175,6 +175,45 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.dispatch.await_count, 96)
         self.adapter.assert_called_once()
 
+    def test_max_population_allows_staged_collection_then_full_n128_resume(self):
+        schedule = pilot.plan()
+        seen = []
+        self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
+
+        async def stub(factory, cfg, n, folder, *, sandbox_budget):
+            cell = cfg["size_cell"]
+            seen.append(cell["id"])
+            folder.mkdir()
+            inputs = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
+            meta = dict(image_id="fixture", public_sha256="public")
+            reg = run._registration(inputs, cfg, run.select_models(cfg)[0], meta, run.cohort_tools(cfg), 1)
+            (folder / "registration.json").write_text(json.dumps(reg))
+            (folder / "summary.json").write_text(json.dumps(dict(complete=True, population=n)))
+
+        self.dispatch.side_effect = stub
+        self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
+        args = ["--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
+        # Stage 1: constrained host collects only N <= 64 (80 runs), without reserving N=128 memory.
+        self.memory.side_effect = lambda cfg, pops, *, docker=False: (
+            (_ for _ in ()).throw(ValueError("N=128 OOM")) if 128 in pops
+            else dict(budget_mb=24576, per_cohort_mb={p: 8192 for p in pops})
+        )
+        self.cli(*args, "--max-population", "64", "--max-active-members", "64")
+        first = json.loads(self.cli("--check", str(self.out), "--max-population", "64"))
+        self.assertTrue(first["ready"])
+        self.assertEqual(len(first["complete"]), 80)
+        self.assertEqual(len(first["deferred"]), 16)
+        self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
+        with self.assertRaises(SystemExit):
+            self.cli("--check", str(self.out))
+        # Stage 2: larger host resumes the exact same directory to complete the 16 N=128 runs.
+        self.memory.side_effect = None
+        self.cli(*args, "--parallel", "2", "--max-active-members", "256")
+        full = json.loads(self.cli("--check", str(self.out)))
+        self.assertTrue(full["ready"])
+        self.assertEqual(len(full["complete"]), 96)
+        self.assertEqual(len(seen), 96)
+
     def test_parallel_options_keep_preview_offline_and_reject_bad_limits(self):
         flags = ["--agent", "example", "--out", str(self.out)]
         params = ["--parallel", "8", "--max-inflight", "40", "--rpm", "300", "--model-limit", "opus=5,50"]

@@ -209,20 +209,22 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
 
             async def step(results):
                 self.assertNotIn("admission_ms", json.dumps(results))
-                record_api(23, status=200)
+                record_api(23, status=200, prompt_tokens=100, completion_tokens=25, cached_tokens=60, cost_usd=0.002)
                 return "Done." if results else [("project_status", {})]
             return step
 
         bind = Mock(return_value=make_agent)
         options = dict(design=path, manifest=data, out=self.out)
-        result = await pilot.run_cell(bind, cell_id=first["id"], **options)
+        result = await pilot.run_cell(bind, cell_id=first["id"], pilot_limits={"max_inflight": 64}, **options)
         self.assertTrue(result["complete"], result["errors"])
         api = result["timing"]["api"]
         self.assertEqual(api["reported_steps"], 2*first["population"])
         self.assertEqual(api["request_ms"]["p90"], 23)
         self.assertEqual(api["http_429"], 0)
         with (self.out / first["id"] / "progress.jsonl").open() as f:
-            records = [r["metrics"]["pilot"] for r in map(json.loads, f) if "response_tokens" in r]
+            rows = [r for r in map(json.loads, f) if "response_tokens" in r]
+            records = [r["metrics"]["pilot"] for r in rows]
+        self.assertEqual([r["response_tokens"] for r in rows], [125] * api["steps"])
         self.assertEqual(len(records), api["steps"])
         self.assertTrue(all(r["attempts"][0]["status"] == 200 for r in records))
         bind.assert_called_once_with("custom", self.spec["pilot_seed"], 1)
@@ -231,6 +233,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(report["ready"])
         self.assertEqual(report["complete"], [first["id"]])
         self.assertEqual(report["timing"][first["id"]]["request_p90_ms"], 23)
+        self.assertEqual(report["timing"][first["id"]]["limits"], {"max_inflight": 64})
         self.assertEqual(report["review"][first["id"]], ["no_program_jobs"])
         self.assertEqual(report["incomplete"], [second["id"]])
         self.assertEqual(len(report["pending"]), len(data["cells"]) - 2)

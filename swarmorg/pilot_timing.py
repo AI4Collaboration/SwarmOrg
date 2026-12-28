@@ -13,15 +13,66 @@ _current = ContextVar("swarmorg_step", default=None)
 _WAITS = ("model_slot_ms", "shared_slot_ms", "rpm_ms")
 
 
-def record_api(request_ms, *, status, throttle_ms=0):
-    """Optional adapter hook. Report one actual HTTP attempt and its own backoff, in ms."""
+def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, completion_tokens=None,
+               cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None):
+    """Optional adapter hook. Report one actual HTTP attempt, its backoff in ms, and optional usage."""
     step = _current.get()
     if step is None:
         return
     if (any(type(x) not in (int, float) or not isfinite(x) or x < 0 for x in (request_ms, throttle_ms))
             or status is not None and (type(status) is not int or not 100 <= status <= 599)):
         raise ValueError("Expected nonnegative finite timings and an HTTP status or None")
-    step["attempts"].append(dict(request_ms=request_ms, status=status, throttle_ms=throttle_ms))
+    if cost_usd is not None and (type(cost_usd) not in (int, float) or not isfinite(cost_usd) or cost_usd < 0):
+        raise ValueError("Expected nonnegative finite cost_usd")
+    tokens = dict(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                  cached_tokens=cached_tokens, cache_write_tokens=cache_write_tokens,
+                  total_tokens=total_tokens)
+    for name, value in tokens.items():
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError(f"Expected nonnegative integer {name}")
+    if prompt_tokens is not None:
+        if cached_tokens is not None and cached_tokens > prompt_tokens:
+            raise ValueError("cached_tokens cannot exceed prompt_tokens")
+        if cache_write_tokens is not None and cache_write_tokens > prompt_tokens:
+            raise ValueError("cache_write_tokens cannot exceed prompt_tokens")
+    attempt = dict(request_ms=request_ms, status=status, throttle_ms=throttle_ms)
+    for name, value in tokens.items():
+        if value is not None:
+            attempt[name] = value
+    if cost_usd is not None:
+        attempt["cost_usd"] = float(cost_usd)
+    step["attempts"].append(attempt)
+
+
+def current_usage() -> dict | None:
+    """Aggregate optional token and spend fields reported during the active step."""
+    step = _current.get()
+    if step is None or not step["attempts"]:
+        return None
+    atts = step["attempts"]
+    token_keys = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "cache_write_tokens")
+    metered = [a for a in atts if any(k in a for k in token_keys)]
+    usage = {}
+    if metered:
+        if all("prompt_tokens" in a for a in metered):
+            usage["prompt_tokens"] = sum(a["prompt_tokens"] for a in metered)
+        if all("completion_tokens" in a for a in metered):
+            usage["completion_tokens"] = sum(a["completion_tokens"] for a in metered)
+        if all("total_tokens" in a for a in metered):
+            usage["total_tokens"] = sum(a["total_tokens"] for a in metered)
+        elif "prompt_tokens" in usage and "completion_tokens" in usage:
+            usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+        details = {}
+        if any("cached_tokens" in a for a in metered):
+            details["cached_tokens"] = sum(a.get("cached_tokens", 0) for a in metered)
+        if any("cache_write_tokens" in a for a in metered):
+            details["cache_write_tokens"] = sum(a.get("cache_write_tokens", 0) for a in metered)
+        if details:
+            usage["prompt_tokens_details"] = details
+    responded = [a for a in atts if a["status"] is not None]
+    if any("cost_usd" in a for a in atts) and responded and all("cost_usd" in a for a in responded):
+        usage["cost"] = sum(a.get("cost_usd", 0.0) for a in atts)
+    return usage or None
 
 
 @contextmanager
@@ -113,6 +164,7 @@ class PilotTiming:
                    reported_steps=covered, reported_attempts=len(attempts),
                    request_ms=summary(a["request_ms"] for a in attempts),
                    http_429=sum(a["status"] == 429 for a in attempts) if attempts else None,
+                   transport_errors=sum(a["status"] is None for a in attempts) if attempts else None,
                    throttle_ms=sum(a["throttle_ms"] for a in attempts) if attempts else None)
         projects = defaultdict(list)
         lanes = {"program": [], "exact": []}
@@ -127,7 +179,8 @@ class PilotTiming:
             flags.append("api_admission")
         if api["http_429"] or api["throttle_ms"]:
             flags.append("provider_throttling")
-        if not steps or covered < len(steps) or any(a["status"] is None for a in attempts):
+        if (not steps or covered < len(steps)
+                or any(not any(a["status"] is not None for a in r["attempts"]) for r in steps)):
             flags.append("provider_coverage_unknown")
         if not grades["program"]["jobs"]:
             flags.append("no_program_jobs")

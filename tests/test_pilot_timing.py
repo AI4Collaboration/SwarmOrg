@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from swarmorg.pilot_scheduler import StepLimits
-from swarmorg.pilot_timing import PilotTiming, record_api
+from swarmorg.pilot_timing import PilotTiming, current_usage, record_api
 from swarmorg.progress import ProgressLog
 
 
@@ -103,6 +103,28 @@ class PilotTimings(unittest.IsolatedAsyncioTestCase):
                     record_api(duration, status=200)
             record_api(1, status=200)
         self.assertIn("provider_coverage_unknown", b.report({})["review"])
+
+    def test_retried_transport_fault_keeps_coverage_and_aggregates_optional_usage(self):
+        retried, failed = clock(), clock()
+        with retried.step("A", 1):
+            record_api(45, status=None)
+            record_api(120, status=200, prompt_tokens=1000, completion_tokens=200,
+                       cached_tokens=800, cache_write_tokens=100, cost_usd=0.015)
+            self.assertEqual(current_usage(), {
+                "prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
+                "prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 100},
+                "cost": 0.015,
+            })
+            for bad in ({"prompt_tokens": -1}, {"prompt_tokens": True}, {"cached_tokens": 1200, "prompt_tokens": 1000},
+                        {"cost_usd": -0.1}, {"cost_usd": float("nan")}):
+                with self.assertRaises(ValueError):
+                    record_api(10, status=200, **bad)
+        rep = retried.report({"A": 1})
+        self.assertNotIn("provider_coverage_unknown", rep["review"])
+        self.assertEqual(rep["api"]["transport_errors"], 1)
+        with failed.step("A", 1):
+            record_api(45, status=None)
+        self.assertIn("provider_coverage_unknown", failed.report({"A": 1})["review"])
 
     def test_job_phases_wait_overlap_pending_cap_and_late_feedback(self):
         t = clock()

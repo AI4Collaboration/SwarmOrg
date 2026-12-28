@@ -51,7 +51,7 @@ def make_agent(member, prompt, tools, *, model, seed, bundle):
 
 - `tools` maps names to descriptions and JSON parameter schemas. Keep state local to each factory call. Member IDs repeat across teams.
 - `async step(results)` receives `[]` initially, then only that member’s previous tool results in call order.
-- For provider measurements, call `swarmorg.pilot_timing.record_api(request_ms, status=code, throttle_ms=backoff_ms)` once per HTTP attempt inside the step. Unreported provider throttling stays unknown.
+- For provider measurements, call `swarmorg.pilot_timing.record_api(request_ms, status=code, throttle_ms=backoff_ms, prompt_tokens=..., completion_tokens=..., cached_tokens=..., cost_usd=...)` once per HTTP attempt inside the step. Token and cost fields are optional; when reported, they populate `progress.jsonl`, `summary.json`, and `--at-tokens` checkpoints. Unreported provider throttling stays unknown.
 - Return a list such as `[("project_status", {})]` for one turn, or a nonempty final answer string to finish. SwarmOrg executes the tools.
 
 ## Run in parallel and resume
@@ -61,12 +61,13 @@ Set the example limits to match your host and provider. Run from the directory c
 ```sh
 cd ..
 python3.12 -m swarmorg.portfolio_pilot --agent my_adapter --out results \
-  --parallel 8 --max-inflight 128 --rpm 600 --execute --allow-paid
+  --parallel 8 --max-active-members 128 --max-inflight 128 --rpm 600 --execute --allow-paid
 python3.12 -m swarmorg.portfolio_pilot --check results
 ```
 
-- `--parallel` caps active teams (default 1). Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
-- `--max-inflight` caps concurrent steps across the process (default 128). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
+- `--parallel` caps active teams (default 1). `--max-active-members` optionally caps simultaneous active participants across teams so concurrent `N=128` or mixed teams do not queue behind `--max-inflight`. Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
+- `--max-population` optionally bounds the largest team size probed, launched or required by `--check` (for example `--max-population 64`) while preserving the full 96-run `plan.json` so `N=128` can be resumed later in the same directory.
+- `--max-inflight` caps concurrent steps across the process (default 128; raise to e.g. `256` or `512` when running multiple `N=128` teams in parallel). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
 - Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 199,200 responses.
 
 Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 96 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.

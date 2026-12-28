@@ -194,7 +194,7 @@ def _registered(root, manifest):
         os.close(fd)
 
 
-async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out):
+async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits=None):
     """Run one cell. bind(model, seed, bundle) returns a fresh make_agent factory."""
     confirm = manifest.get("phase") == "confirmation"
     expected, configs = _build(design, manifest["populations"] if confirm else None,
@@ -207,6 +207,8 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out):
         if folder.exists() or folder.is_symlink():
             raise FileExistsError(folder)
     cfg = configs[cell_id]
+    if pilot_limits is not None:
+        cfg = dict(cfg, pilot_limits=dict(pilot_limits))
     cell = cfg["size_cell"]
     make_agent = bind(cell["model"], cell["seed"], cell["bundle"])
     return await environment._run(make_agent, cfg, cell["population"], folder)
@@ -249,34 +251,54 @@ def _status(root, manifest, cell, images, timings=None):
     return "complete"
 
 
-def _audit(root, manifest, images):
+def _check_max_population(manifest, max_population):
+    if max_population is None:
+        return
+    if type(max_population) is not int or max_population < 1:
+        raise ValueError("Expected a positive integer for max_population")
+    if not any(n <= max_population for n in manifest["populations"]):
+        raise ValueError(f"No populations at or below {max_population}")
+
+
+def _audit(root, manifest, images, *, max_population=None):
     _check_matrix(manifest)
+    _check_max_population(manifest, max_population)
     _check_root(root, manifest)
     groups = dict(complete=[], pending=[], incomplete=[])
     timings = {}
+    by_id = {}
     for cell in manifest["cells"]:
+        by_id[cell["id"]] = cell
         groups[_status(root, manifest, cell, images, timings)].append(cell["id"])
     review = {k: row["review"] for k, row in timings.items() if row["review"]}
-    return dict(ready=not groups["pending"] and not groups["incomplete"], **groups, review=review, timing=timings)
+    if max_population is None:
+        return dict(ready=not groups["pending"] and not groups["incomplete"], **groups, review=review, timing=timings)
+    deferred = [cid for cid in groups["pending"] if by_id[cid]["population"] > max_population]
+    required_pending = [cid for cid in groups["pending"] if by_id[cid]["population"] <= max_population]
+    return dict(ready=not required_pending and not groups["incomplete"],
+                max_population=max_population, deferred=deferred, **groups, review=review, timing=timings)
 
 
-def check(manifest, out):
-    """Audit the entire registered schedule without importing the caller's agent."""
-    return _audit(_root(out), manifest, set())
+def check(manifest, out, *, max_population=None):
+    """Audit the registered schedule without importing the caller's agent."""
+    return _audit(_root(out), manifest, set(), max_population=max_population)
 
 
-async def _collect(module, root, manifest, configs, limits, *, parallel, memory_gib):
+async def _collect(module, root, manifest, configs, limits, *, parallel, memory_gib,
+                   max_active_members=None, max_population=None):
     """Hold the output lock until every active team has finished writing."""
     with _registered(root, manifest):
         images = set()
-        state = _audit(root, manifest, images)
+        state = _audit(root, manifest, images, max_population=max_population)
         if state["incomplete"]:
             raise ValueError(f"Review incomplete cell {state['incomplete'][0]} before resuming")
         if state["ready"]:
             return state
         todo = set(state["pending"])
-        pending = [cell for cell in manifest["cells"] if cell["id"] in todo]
-        queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib)
+        pending = [cell for cell in manifest["cells"]
+                   if cell["id"] in todo and (max_population is None or cell["population"] <= max_population)]
+        queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib,
+                          max_active_members=max_active_members)
         image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
@@ -287,7 +309,9 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
 
         async def collect(cell):
             caps = dict(limits.settings(cell["model"]), parallel=parallel, pool_mib=queue.pool,
-                        reserved_mib=queue.cost[cell["id"]])
+                        reserved_mib=queue.cost[cell["id"]],
+                        **({"max_active_members": max_active_members} if max_active_members is not None else {}),
+                        **({"max_population": max_population} if max_population is not None else {}))
             cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
             if folder.exists() or folder.is_symlink():
@@ -300,7 +324,7 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
             print(f"Completed {cell['id']}", flush=True)
 
         await dispatch(queue, collect, limits.delay)
-        return _audit(root, manifest, images)
+        return _audit(root, manifest, images, max_population=max_population)
 
 
 def main():
@@ -326,12 +350,15 @@ def main():
         parser.error("Use --check DIR alone with the selected design")
     try:
         manifest, configs = _build(args.design, args.selected, args.seeds)
+        _check_max_population(manifest, args.max_population)
         limits = StepLimits(manifest["models"], args.max_inflight, args.rpm, args.model_limit)
         if args.execute:
             report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs, limits,
-                                          parallel=args.parallel, memory_gib=args.memory_gib))
+                                          parallel=args.parallel, memory_gib=args.memory_gib,
+                                          max_active_members=args.max_active_members,
+                                          max_population=args.max_population))
         elif args.check:
-            report = check(manifest, args.check)
+            report = check(manifest, args.check, max_population=args.max_population)
         else:
             report = manifest
     except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:

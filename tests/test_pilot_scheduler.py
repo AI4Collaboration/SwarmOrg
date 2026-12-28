@@ -7,12 +7,13 @@ from unittest.mock import patch
 from swarmorg import pilot_scheduler as scheduler
 
 
-def queue(parallel=2, memory_gib=None):
+def queue(parallel=2, memory_gib=None, max_active_members=None):
     cells = [dict(model=m, population=n, bundle=1, graders=2, id=f"{m}-{n}") for m in "abc" for n in [8, 128]]
     sizes = dict(budget_mb=48*1024, per_cohort_mb={8: 10*1024, 128: 16*1024})
     with patch.object(scheduler.run, "_memory_plan", return_value=sizes):
         return scheduler.TeamQueue(cells, {c["id"]: {} for c in cells},
-                                   parallel=parallel, memory_gib=memory_gib)
+                                   parallel=parallel, memory_gib=memory_gib,
+                                   max_active_members=max_active_members)
 
 
 def no_delay(model):
@@ -29,6 +30,10 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue(parallel=6, memory_gib=100).forecast()["pool_mib"], 48*1024)
         with self.assertRaisesRegex(ValueError, "16384 MiB"):
             queue(memory_gib=15)
+        capped = queue(parallel=6, max_active_members=136)
+        self.assertLessEqual(capped.forecast()["peak_members"], 136)
+        with self.assertRaisesRegex(ValueError, "max-active-members"):
+            queue(parallel=6, max_active_members=64)
 
     async def test_replenishes_without_batch_barrier_or_exceeding_memory(self):
         release = asyncio.Event()

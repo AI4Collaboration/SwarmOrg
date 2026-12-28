@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from swarmorg import portfolio, run as runner, settings
+from swarmorg import pilot_timing, portfolio, run as runner, settings
 
 
 def _config(tasks, config, population):
@@ -67,7 +67,10 @@ class _Adapter:
             finish = "tool_calls"
         else:
             raise ValueError("Return a nonempty list of tool calls or a final answer string")
-        return {"model": "external-agent", "choices": [{"message": message, "finish_reason": finish}]}
+        response = {"model": "external-agent", "choices": [{"message": message, "finish_reason": finish}]}
+        if usage := pilot_timing.current_usage():
+            response["usage"] = usage
+        return response
 
 
 async def run(make_agent, *, tasks, config, out, population=8):

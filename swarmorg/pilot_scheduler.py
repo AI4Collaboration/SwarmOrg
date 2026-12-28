@@ -20,6 +20,10 @@ def positive(value):
 def host_options(parser):
     parser.add_argument("--parallel", type=positive, default=1, help="Maximum simultaneous teams (default 1)")
     parser.add_argument("--memory-gib", type=positive, help="Lower the shared sandbox and grading memory ceiling")
+    parser.add_argument("--max-active-members", type=positive,
+                        help="Maximum simultaneous active participants across running teams")
+    parser.add_argument("--max-population", type=positive,
+                        help="Highest team size to probe, execute or require in --check")
 
 
 class StepLimits:
@@ -83,13 +87,18 @@ class StepLimits:
 class TeamQueue:
     """Rotate between models. Preserve each model's registered order and the serial schedule."""
 
-    def __init__(self, cells, configs, *, parallel, memory_gib):
+    def __init__(self, cells, configs, *, parallel, memory_gib, max_active_members=None):
         self.parallel = parallel
+        self.max_active_members = max_active_members
         self.queues = {}
         self.cost = {}
         for cell in cells:
             key = cell["model"] if parallel > 1 else None
             self.queues.setdefault(key, deque()).append(cell)
+        if max_active_members is not None:
+            widest = max((c["population"] for c in cells), default=0)
+            if widest > max_active_members:
+                raise ValueError(f"N={widest} exceeds --max-active-members {max_active_members}")
         # Within one bundle, evaluation workers can scale with N. Size the actual
         # registration for each capacity before admitting any team.
         budgets = []
@@ -112,11 +121,15 @@ class TeamQueue:
         if len(active) >= self.parallel:
             return None, None
         free = self.pool - sum(self.cost[c["id"]] for c in active)
+        free_members = (None if self.max_active_members is None
+                        else self.max_active_members - sum(c["population"] for c in active))
         counts = Counter(c["model"] for c in active)
         wake = None
         for key in sorted(self.queues, key=lambda k: counts[k]):
             cell = self.queues[key][0]
             if self.cost[cell["id"]] > free:
+                continue
+            if free_members is not None and cell["population"] > free_members:
                 continue
             if wait := delay(cell["model"]):
                 wake = min(wake, wait) if wake is not None else wait
