@@ -197,10 +197,16 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         output = json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
         return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
+    stagger = float((inputs.get("objective") or {}).get("settings", {}).get("stagger_seconds", 0) or 0)
+    arrival_delays = {
+        actor: (stagger * idx / (population - 1) if population > 1 and stagger > 0 else 0.0)
+        for idx, actor in enumerate(inputs["actors"])
+    }
+    pending_arrivals = sum(1 for d in arrival_delays.values() if d > 0)
     saves = {}
 
     async def _run_actor(actor: str) -> None:
-        nonlocal retry_after, last_activity
+        nonlocal retry_after, last_activity, pending_arrivals
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         # Only the private evidence copy carries timestamps. Never feed clock
         # metadata back into a model's messages or into the repeat detector.
@@ -217,7 +223,14 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
         previous, streak, finish = None, 0, None
         counts = usage[actor]
+        arrival_delay = arrival_delays[actor]
         try:
+            if arrival_delay > 0:
+                try:
+                    await asyncio.sleep(arrival_delay)
+                    last_activity = time.monotonic()
+                finally:
+                    pending_arrivals -= 1
             while counts["responses"] < max_turns:
                 with clock.step(actor, counts["responses"] + 1) if clock else nullcontext() as sample:
                     data = await client.chat_completion(req)
@@ -336,8 +349,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     async def _watchdog(target: asyncio.Task) -> None:
         nonlocal idle_triggered, last_activity
         while not target.done():
-            if service:
-                last_activity = time.monotonic() if service.busy else max(last_activity, service.last_activity)
+            if pending_arrivals or (service and service.busy):
+                last_activity = time.monotonic()
+            elif service:
+                last_activity = max(last_activity, service.last_activity)
             remaining = idle_limit - (time.monotonic() - last_activity)
             if remaining <= 0:
                 idle_triggered = True

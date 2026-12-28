@@ -339,6 +339,8 @@ def main():
     ap.add_argument("--repeats", type=int)
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--max-blocks", type=int, help="Start at most this many pending matched blocks this invocation")
+    ap.add_argument("--stagger-seconds", type=float, default=None,
+                    help="Linearly stagger interactive member starts across [0, SECONDS]")
     ap.add_argument("--key-file", type=Path)
     ap.add_argument("--base-url")
     ap.add_argument("--formal", action="store_true")
@@ -350,6 +352,8 @@ def main():
     if args.max_blocks is not None and args.max_blocks < 1:
         ap.error("--max-blocks must be positive")
     cfg = settings.load_config(args.config, for_portfolio=True)
+    if args.stagger_seconds is not None:
+        cfg["portfolio"]["stagger_seconds"] = args.stagger_seconds
     if args.base_url:
         cfg["api_base"] = args.base_url
     if sorted(args.populations) != [1, 8]:

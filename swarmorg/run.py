@@ -69,6 +69,8 @@ def _portfolio(cfg):
         raise ValueError("shared_open requires shared project storage")
     if any(p["release_seconds"] >= cfg["cohort_seconds"] for p in joint["projects"].values()):
         raise ValueError("All projects must open before the deadline")
+    if joint["settings"].get("stagger_seconds", 0) >= cfg["cohort_seconds"]:
+        raise ValueError("portfolio.stagger_seconds must be less than cohort_seconds")
     return joint
 
 
@@ -738,6 +740,8 @@ def main() -> int:
     ap.add_argument("--tasks", nargs="+", metavar="TASK", choices=TASKS, help="Filter by task ID")
     ap.add_argument("--portfolio", action="store_true",
                     help="Run the listed --tasks together in one persistent shared environment per cohort")
+    ap.add_argument("--stagger-seconds", type=float, default=None,
+                    help="Linearly stagger member starts across [0, SECONDS] for multi-agent portfolios")
     ap.add_argument("--populations", nargs="+", type=int, metavar="N", help="Filter the configured sizes")
     ap.add_argument("--repeats", type=int, help="Select the first K repetitions (default: all configured repetitions)")
     ap.add_argument("--max-turns", dest="max_turns_per_agent", type=int, metavar="MAX_TURNS")
@@ -782,6 +786,10 @@ def main() -> int:
         ap.error("Collection requires explicit --formal")
     if args.execute and not args.populations:
         ap.error("Specify the approved --populations for formal collection")
+    if args.stagger_seconds is not None:
+        if not args.portfolio:
+            ap.error("--stagger-seconds requires --portfolio")
+        cfg["portfolio"]["stagger_seconds"] = args.stagger_seconds
     if args.portfolio:
         if not args.tasks:
             ap.error("--portfolio requires --tasks")

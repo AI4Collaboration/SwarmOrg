@@ -40,7 +40,8 @@ def manifest(tasks, config):
     if (not isinstance(tasks, list) or len(tasks) < 2 or any(not isinstance(t, str) or t not in OBJECTIVES for t in tasks)
             or len(set(tasks)) != len(tasks)):
         raise ValueError("A portfolio requires at least two distinct catalog tasks")
-    optional = {"history_event", "history_trigger", "separate_local_checks", "dev_case_workers", "async_shell"}
+    optional = {"history_event", "history_trigger", "separate_local_checks", "dev_case_workers", "async_shell",
+                "stagger_seconds"}
     if not isinstance(config, dict) or set(config) - optional != {
         "workers", "delivery_delay_seconds", "max_pending_per_member", "release_seconds", "targets",
         "freeze_on_acceptance"
@@ -50,6 +51,9 @@ def manifest(tasks, config):
         raise ValueError("separate_local_checks must be a boolean")
     if type(config.get("async_shell", False)) is not bool:
         raise ValueError("portfolio.async_shell must be a boolean")
+    stagger = config.get("stagger_seconds", 0)
+    if type(stagger) not in (int, float) or not 0 <= stagger < math.inf:
+        raise ValueError("Expected a finite nonnegative portfolio.stagger_seconds")
     case_workers = config.get("dev_case_workers", 1)
     if type(case_workers) is not int or case_workers not in (1, 2):
         raise ValueError("Expected 1 or 2 for portfolio.dev_case_workers")

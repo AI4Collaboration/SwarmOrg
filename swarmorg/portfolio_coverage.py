@@ -68,6 +68,8 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
                 dev_case_workers=cfg["portfolio"].get("dev_case_workers", 1),
                 separate_local_checks=cfg["portfolio"].get("separate_local_checks", False),
                 async_shell=cfg["portfolio"].get("async_shell", False),
+                **({"stagger_seconds": cfg["portfolio"]["stagger_seconds"]}
+                   if "stagger_seconds" in cfg["portfolio"] else {}),
                 minimal_comms=settings.minimal_comms(cfg),
                 freeze_on_acceptance=False, history_event=cfg["portfolio"].get("history_event", "off"),
                 history_trigger=cfg["portfolio"].get("history_trigger", "own_result"),
@@ -125,6 +127,8 @@ def main():
     ap.add_argument("--models", required=True, nargs="+")
     ap.add_argument("--workers", type=int, nargs="+")
     ap.add_argument("--inline-brief", action="store_true", help="Include the two common startup files in turn one")
+    ap.add_argument("--stagger-seconds", type=float, default=None,
+                    help="Linearly stagger member starts across [0, SECONDS]")
     ap.add_argument("--parallel", type=int, default=1)
     ap.add_argument("--history-event", choices=("off", "unexplained", "explained"),
                     help="Choose the display condition for the configured portfolio history trigger")
@@ -135,6 +139,8 @@ def main():
     ap.add_argument("--allow-paid", action="store_true")
     args = ap.parse_args()
     cfg = settings.load_config(args.config, for_portfolio=True)
+    if args.stagger_seconds is not None:
+        cfg["portfolio"]["stagger_seconds"] = args.stagger_seconds
     if args.history_event is not None:
         cfg["portfolio"]["history_event"] = args.history_event
     if args.base_url:

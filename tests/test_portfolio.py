@@ -321,6 +321,7 @@ class PortfolioTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run._portfolio(config(*tasks))
         for opt in ({"delivery_delay_seconds": -1}, {"workers": True}, {"max_pending_per_member": 0},
+                    {"stagger_seconds": -1}, {"stagger_seconds": True}, {"stagger_seconds": 7200},
                     {"targets": {CAP: 0}}, {"targets": {GIRTH: "nan"}}, {"targets": {MIN: 1}},
                     {"release_seconds": {CAP: 2, GIRTH: 3}}, {"release_seconds": {CAP: 7200}}):
             cfg = config()
@@ -1932,4 +1933,34 @@ class CohortTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.n, {A: 3, B: 2})
         self.assertEqual(self.replies[A][0]["wake_reason"], "message")
         self.assertEqual(self.replies[A][1]["messages"][0]["body"], "New results")
+        analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
+
+    async def test_staggered_arrival_delivers_pioneer_broadcast_and_board_before_peer_turn_two(self):
+        self.cfg["comms"]["minimal"] = True
+        self.cfg["cohort_idle_seconds"] = .03
+        self.cfg["portfolio"].update(stagger_seconds=.08, delivery_delay_seconds=0)
+        self.sb.snapshot.side_effect = [{"ok": True, "candidate": CAP1}, {"ok": True, "candidate": EDGE}]
+
+        async def steps(actor, n):
+            if actor == A:
+                if n == 1:
+                    return [("submit_evaluation", {"task": CAP}),
+                            ("wait", {"job_id": "j1", "seconds": 1}),
+                            ("send", {"to": "all", "body": "cap solved; take girth"})]
+                return []
+            if n == 1:
+                return [("bash", {"command": "cat task.md"})]
+            if n == 2:
+                return [("read", {}), ("submit_evaluation", {"task": GIRTH}),
+                        ("wait", {"job_id": "j2", "seconds": 1})]
+            return []
+
+        result = await asyncio.wait_for(self.fixture(steps), 3)
+        self.assertTrue(result["complete"], result)
+        # B's very first Turn-1 tool reply already carries A's unread broadcast and accepted CAP board state.
+        first_reply_b = self.replies[B][0]
+        self.assertEqual(first_reply_b["notifications"], "[messages: 1 unread]")
+        self.assertTrue(first_reply_b["portfolio"]["projects"][CAP]["accepted"])
+        self.assertEqual(first_reply_b["portfolio"]["projects"][CAP]["best"], 1)
+        self.assertTrue(result["portfolio"]["all_accepted"])
         analyze_cohort(self.root / "fixture", include_scores=True, audit_turns=True)
