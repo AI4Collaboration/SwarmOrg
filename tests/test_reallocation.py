@@ -192,3 +192,41 @@ class Files(unittest.TestCase):
         self.assertFalse(audit.handoffs([base, previous, child], [op], sources)[0]["reuse"])
         for wrong in (dict(op, seq=10), dict(op, elapsed_ns=1), dict(op, actor="v"), dict(op, sha256="other")):
             self.assertFalse(audit.handoffs([base, child], [wrong], sources))
+
+    def test_large_swarm_handoff_index_matches_pairwise_reference(self):
+        import time
+        jobs, opens, sources = [], [], {}
+        for i in range(1, 161):
+            actor = f"Research{(i % 32) + 1:02d}"
+            jid = f"j{i}"
+            proj = ("p1", "p2", "p3")[i % 3]
+            if i > 36 and i % 4 == 0:
+                prev = jobs[i - 37]
+                proj = prev["project"]
+                if prev["actor"] != actor:
+                    opens.append(dict(actor=actor, seq=i * 10 - 5,
+                                      elapsed_ns=(prev["elapsed_ms"] + 5) * 1_000_000,
+                                      sha256=prev["candidate_sha256"]))
+                body = sources[prev["job_id"]] + f" extra_tok_{i}"
+            else:
+                body = " ".join([f"common_{k}" for k in range(25)] + [f"u_{i}_{k}" for k in range(45)])
+            sha = sha256(body.encode()).hexdigest()
+            sources[jid] = body
+            jobs.append(dict(job_id=jid, actor=actor, seq=i * 10, elapsed_ms=i * 100, queued_ms=i * 100 - 20,
+                             valid=True, project=proj, candidate_sha256=sha, strict=bool(i % 2)))
+        t0 = time.perf_counter()
+        fast = audit.handoffs(jobs, opens, sources)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(any(r["reuse"] for r in fast))
+        # Verify exact match against direct set-difference definition.
+        wins = {k: audit._windows(v) for k, v in sources.items()}
+        for row in fast:
+            src = next(j for j in jobs if j["job_id"] == row["source"])
+            op = next(o for o in opens if o["seq"] == row["open_seq"] and o["actor"] == row["reader"])
+            dist = wins[src["job_id"]].copy()
+            for old in jobs:
+                if old["actor"] != src["actor"] and old["queued_ms"] <= op["elapsed_ns"] / 1e6:
+                    dist.difference_update(wins[old["job_id"]])
+            expected = len(dist & wins[row["child"]])
+            self.assertEqual(row["matching"], expected)

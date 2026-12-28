@@ -52,12 +52,12 @@ class TurnAudit:
         self.direct_exited = Counter()
         self.stamps = {}
 
-    def add(self, actor: str, compressed: bytes) -> list:
+    def add(self, actor: str, compressed: bytes | list) -> list:
         """Retain only turn numbers and message identities, one transcript at a time."""
         if actor in self.responses:
             raise ValueError(f"Duplicate turn evidence for {actor}")
         turn, calls = 0, {}
-        messages = json.loads(gzip.decompress(compressed))
+        messages = compressed if isinstance(compressed, list) else json.loads(gzip.decompress(compressed))
         for msg in messages:
             if msg["role"] == "assistant":
                 turn += 1

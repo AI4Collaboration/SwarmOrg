@@ -5,6 +5,36 @@ import re
 from statistics import mean
 
 
+_CATALOG_STEMS = {
+    "open-heilbronn-triangle": ("heilbronn",),
+    "open-erdos-autocorrelation": ("autocorrelation", "autoconvolution"),
+    "open-cap-set": ("cap-set", "cap_set", "capset"),
+    "open-extremal-girth5": ("girth5", "girth-5", "girth_5"),
+}
+
+
+def _project_matchers(projects):
+    from swarmorg.objectives import OBJECTIVES
+
+    matchers = []
+    for p in projects:
+        exact = r"(?<![\w-])" + re.escape(p) + r"(?![\w-])"
+        aliases = []
+        if spec := OBJECTIVES.get(p):
+            if bdir := spec.benchmark_dir:
+                rel = bdir.removeprefix("/opt/swarmorg/benchmarks/")
+                leaf = rel.rsplit("/", 1)[-1]
+                aliases.extend((re.escape(bdir), re.escape(rel), re.escape(leaf)))
+            aliases.extend(re.escape(s) for s in _CATALOG_STEMS.get(p, ()))
+        if aliases:
+            alt = r"(?<![a-zA-Z0-9])(?:" + "|".join(dict.fromkeys(aliases)) + r")(?![a-zA-Z0-9])"
+            pattern = re.compile(f"(?:{exact})|(?:{alt})")
+        else:
+            pattern = re.compile(exact)
+        matchers.append((p, pattern))
+    return matchers
+
+
 def work_turns(messages, projects):
     """Use only successful local technical actions and directly invoked scripts.
 
@@ -13,7 +43,7 @@ def work_turns(messages, projects):
     """
     from swarmorg import episodes, script_context
 
-    names = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, projects)) + r")(?![\w-])")
+    matchers = _project_matchers(projects)
     history, calls, hits = {}, {}, defaultdict(set)
     turn = 0
     for msg in messages:
@@ -36,10 +66,14 @@ def work_turns(messages, projects):
         sources = script_context.observe(history, command, ok)
         if ok and set(episodes.labels(command)) - {"inspect"}:
             matched = hits[turn]
-            matched.update(names.findall(command))
+            for proj, rx in matchers:
+                if rx.search(command):
+                    matched.add(proj)
             for _, record in sources:
                 if record and not record.ancestor:
-                    matched.update(names.findall(record.text))
+                    for proj, rx in matchers:
+                        if rx.search(record.text):
+                            matched.add(proj)
     return {turn: sorted(labels) for turn, labels in hits.items()}
 
 
@@ -50,17 +84,18 @@ def _mode(counts):
     return top[0][0]
 
 
-def _allocation(projects, actors, cutoff, work):
+def _allocation(projects, actors, cutoff, work, *, personal_cutoffs=None, min_per_half=3):
     halves = {a: (Counter(), Counter()) for a in actors}
     coverage = Counter()
     for a in actors:
+        actor_cut = personal_cutoffs[a] if personal_cutoffs is not None else cutoff
         for turn, labels in work[a].items():
             if len(labels) != 1:
                 coverage["ambiguous" if labels else "unattributed"] += 1
                 continue
-            halves[a][int(turn > cutoff)][labels[0]] += 1
+            halves[a][int(turn > actor_cut)][labels[0]] += 1
             coverage["labeled"] += 1
-    eligible = [a for a in actors if min(c.total() for c in halves[a]) >= 3]
+    eligible = [a for a in actors if min(c.total() for c in halves[a]) >= min_per_half]
     pooled = [sum((halves[a][i] for a in eligible), Counter()) for i in range(2)]
     members, observed, null = {}, [], []
     for a, windows in halves.items():
@@ -78,12 +113,15 @@ def _allocation(projects, actors, cutoff, work):
         members[a] = dict(early=early, late=late, eligible=a in eligible, persistent_project=early if stable else None,
                           early_turns=dict(windows[0]), late_turns=dict(windows[1]))
     persistent = {p: [a for a in actors if members[a]["persistent_project"] == p] for p in projects}
-    return dict(through_turn=cutoff, technical_turns=coverage.total(), labeled=coverage["labeled"],
-                ambiguous=coverage["ambiguous"], unattributed=coverage["unattributed"],
-                eligible=len(eligible), compared=len(observed), members=members,
-                persistent_by_project=persistent if observed else None,
-                observed=mean(observed) if observed else None, shuffled=mean(null) if null else None,
-                excess=mean(observed) - mean(null) if observed else None)
+    out = dict(technical_turns=coverage.total(), labeled=coverage["labeled"],
+               ambiguous=coverage["ambiguous"], unattributed=coverage["unattributed"],
+               eligible=len(eligible), compared=len(observed), members=members,
+               persistent_by_project=persistent if observed else None,
+               observed=mean(observed) if observed else None, shuffled=mean(null) if null else None,
+               excess=mean(observed) - mean(null) if observed else None)
+    if personal_cutoffs is None:
+        out["through_turn"] = cutoff
+    return out
 
 
 def _continuity(rows, actors):
@@ -111,7 +149,7 @@ def _continuity(rows, actors):
     return result
 
 
-def measure(progress, actors, cap, work=None):
+def measure(progress, actors, cap, work=None, *, turns=None):
     """Delivered versions are credited to submitters, never inferred authors."""
     projects = list(progress["objective"]["projects"])
     cutoff = cap // 2
@@ -141,5 +179,18 @@ def measure(progress, actors, cap, work=None):
         info["selected"] = change
     for row in rows.values():
         row["repeat_submitters"] = [a for a, m in row["members"].items() if m["early_valid"] and m["late_valid"]]
-    return dict(projects=rows, through_turn=cutoff, submission_continuity=_continuity(rows, actors),
-                work=_allocation(projects, actors, cutoff, work) if work is not None else None)
+    out = dict(projects=rows, through_turn=cutoff, submission_continuity=_continuity(rows, actors),
+               work=_allocation(projects, actors, cutoff, work) if work is not None else None)
+    if turns is not None:
+        personal_cuts = {a: turns[a] // 2 for a in actors}
+        real_rows = {p: {"members": {a: dict(early_valid=0, late_valid=0) for a in actors}} for p in projects}
+        for job in progress["candidates"]:
+            a = job["actor"]
+            if "public_quality" in job and turns.get(a, 0) >= 2:
+                field = "early_valid" if job["turn"] <= personal_cuts[a] else "late_valid"
+                real_rows[job["project"]]["members"][a][field] += 1
+        out["realized_submission_continuity"] = _continuity(real_rows, actors)
+        out["realized_work"] = (_allocation(projects, actors, cutoff, work,
+                                            personal_cutoffs=personal_cuts, min_per_half=2)
+                                if work is not None else None)
+    return out

@@ -1,5 +1,6 @@
 """Offline, receipt-ordered portfolio allocation. No agent code is executed."""
 import argparse
+from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
 import gzip
@@ -51,27 +52,110 @@ def _messages(arc, actors, projects):
     return messages, clock, work, outputs
 
 
+_TOKEN_RE = re.compile(r"[a-zA-Z_]\w*|\d+(?:\.\d*)?|\S")
+_IDENT_RE = re.compile(r"[a-zA-Z_]")
+
+
 def _windows(text):
-    tokens = re.findall(r"[a-zA-Z_]\w*|\d+(?:\.\d*)?|\S", text)
-    return {tuple(tokens[i:i+16]) for i in range(len(tokens)-15)
-            if any(re.search("[a-zA-Z_]", t) for t in tokens[i:i+16])}
+    tokens = _TOKEN_RE.findall(text)
+    n = len(tokens)
+    if n < 16:
+        return set()
+    flags = [bool(_IDENT_RE.search(t)) for t in tokens]
+    out = set()
+    add = out.add
+    tup = tuple
+    count = sum(flags[:15])
+    for i in range(n - 15):
+        count += flags[i + 15]
+        if count:
+            add(tup(tokens[i:i + 16]))
+        count -= flags[i]
+    return out
 
 
 def handoffs(jobs, opens, sources):
     """One record per source, receiver and later job. Exact-byte opens precede decisions."""
     index = defaultdict(list)
+    by_actor_project = defaultdict(list)
     for j in jobs:
-        index[j["candidate_sha256"]].append(j)
-    cache, seen, links = {}, set(), []
+        if j["valid"]:
+            index[j["candidate_sha256"]].append(j)
+            by_actor_project[j["actor"], j["project"]].append(j)
+    tok_map = {}
+    id_flags = [False]
+    win_intern = {}
+    cache = {}
+    first_actor, first_ms, second_ms = [], [], []
+    indexed_jobs = False
+    seen, links = set(), []
 
     def fragments(j):
         key = j["job_id"]
-        if key not in cache:
-            cache[key] = _windows(sources[key])
-        return cache[key]
+        res = cache.get(key)
+        if res is not None:
+            return res
+        tokens = _TOKEN_RE.findall(sources[key])
+        n = len(tokens)
+        if n < 16:
+            res = cache[key] = frozenset()
+            return res
+        ids = array("I")
+        flags = []
+        for t in tokens:
+            tid = tok_map.get(t)
+            if tid is None:
+                tid = len(id_flags)
+                tok_map[t] = tid
+                id_flags.append(bool(_IDENT_RE.search(t)))
+            ids.append(tid)
+            flags.append(id_flags[tid])
+        raw = ids.tobytes()
+        get_wid = win_intern.setdefault
+        wids = set()
+        add = wids.add
+        count = sum(flags[:15])
+        for i in range(n - 15):
+            count += flags[i + 15]
+            if count:
+                off = i * 4
+                w = raw[off:off + 64]
+                add(get_wid(w, len(win_intern)))
+            count -= flags[i]
+        res = cache[key] = frozenset(wids)
+        return res
+
+    def ensure_window_index():
+        nonlocal indexed_jobs
+        if indexed_jobs:
+            return
+        for old in jobs:
+            wids = fragments(old)
+            need = len(win_intern) - len(first_ms)
+            if need > 0:
+                first_actor.extend([None] * need)
+                first_ms.extend([float("inf")] * need)
+                second_ms.extend([float("inf")] * need)
+            act, q = old["actor"], old["queued_ms"]
+            for wid in wids:
+                fa = first_actor[wid]
+                if fa is None:
+                    first_actor[wid] = act
+                    first_ms[wid] = q
+                elif act == fa:
+                    if q < first_ms[wid]:
+                        first_ms[wid] = q
+                elif q < first_ms[wid]:
+                    second_ms[wid] = first_ms[wid]
+                    first_ms[wid] = q
+                    first_actor[wid] = act
+                elif q < second_ms[wid]:
+                    second_ms[wid] = q
+        indexed_jobs = True
 
     for op in sorted(opens, key=lambda o: o["seq"]):
-        hits = [j for j in index[op["sha256"]] if j["valid"] and j["elapsed_ms"]+1 <= op["elapsed_ns"]/1e6]
+        t_open = op["elapsed_ns"] / 1e6
+        hits = [j for j in index.get(op["sha256"], ()) if j["elapsed_ms"] + 1 <= t_open]
         if len(hits) != 1 or hits[0]["actor"] == op["actor"]:
             continue
         source = hits[0]
@@ -79,20 +163,22 @@ def handoffs(jobs, opens, sources):
         if key in seen:
             continue
         seen.add(key)
-        distinctive = fragments(source).copy()
-        for old in jobs:
-            if old["actor"] != source["actor"] and old["queued_ms"] <= op["elapsed_ns"]/1e6:
-                distinctive.difference_update(fragments(old))
-        for child in jobs:
-            if (child["actor"] != op["actor"] or child["seq"] <= op["seq"] or not child["valid"]
-                    or child["project"] != source["project"] or child["candidate_sha256"] == op["sha256"]):
-                continue
-            overlap = len(distinctive & fragments(child))
-            size = len(fragments(child))
-            links.append(dict(source=source["job_id"], origin=source["actor"], reader=op["actor"],
+        children = [c for c in by_actor_project.get((op["actor"], source["project"]), ())
+                    if c["seq"] > op["seq"] and c["candidate_sha256"] != op["sha256"]]
+        if not children:
+            continue
+        ensure_window_index()
+        src_actor = source["actor"]
+        distinctive = {wid for wid in fragments(source)
+                       if (first_ms[wid] if first_actor[wid] != src_actor else second_ms[wid]) > t_open}
+        for child in children:
+            c_frags = fragments(child)
+            overlap = len(distinctive & c_frags)
+            size = len(c_frags)
+            links.append(dict(source=source["job_id"], origin=src_actor, reader=op["actor"],
                               project=child["project"], open_seq=op["seq"], child=child["job_id"],
                               child_seq=child["seq"], matching=overlap, windows=size,
-                              reuse=overlap >= 30 and 10*overlap >= size, strict=child["strict"]))
+                              reuse=overlap >= 30 and 10 * overlap >= size, strict=child["strict"]))
     return links
 
 

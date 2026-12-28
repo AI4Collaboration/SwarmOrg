@@ -210,6 +210,15 @@ class Allocation(unittest.TestCase):
                 dict(role="tool", tool_call_id="c", content=json.dumps(dict(exit_code=int("bad" in cmd))))])
         self.assertEqual(ownership.work_turns(messages, ["alpha", "beta"]),
                          {2: ["alpha"], 3: ["alpha"], 5: ["alpha", "beta"], 6: []})
+        cat_msgs = []
+        for cmd in ("g++ -O2 /workspace/r01_ahc004.cpp -o /tmp/sol",
+                    "python3 /opt/swarmorg/benchmarks/adrs/txn_scheduling/txn_simulator.py",
+                    "python3 /workspace/solve_capset.py"):
+            cat_msgs.extend([dict(role="assistant", content="", tool_calls=[dict(id="c", function=dict(
+                name="bash", arguments=json.dumps(dict(command=cmd))))]),
+                dict(role="tool", tool_call_id="c", content=json.dumps(dict(exit_code=0)))])
+        self.assertEqual(ownership.work_turns(cat_msgs, ["adrs-txn-scheduling", "ale-ahc004", "open-cap-set"]),
+                         {1: ["ale-ahc004"], 2: ["adrs-txn-scheduling"], 3: ["open-cap-set"]})
 
     def test_no_forced_owner_and_no_tie_inflation(self):
         def job(i, actor, t, p, value, **kw):
@@ -247,6 +256,14 @@ class Allocation(unittest.TestCase):
         self.assertEqual(result["work"]["excess"], 0)
         self.assertEqual(result["submission_continuity"]["excess"], 0)
         self.assertFalse(any(result["work"]["persistent_by_project"].values()))
+        # Early-exiting cohorts (e.g. median 8 turns vs 50 cap) still yield realized specialization.
+        early_work = {a: {t: [a] for t in (1, 2, 5, 6)} for a in actors}
+        early_jobs = [dict(actor=a, project=a, turn=t, public_quality="1") for a in actors for t in (2, 6)]
+        early_res = ownership.measure(dict(objective=dict(projects=actors), candidates=early_jobs, best_so_far=[]),
+                                      actors, 50, early_work, turns={a: 8 for a in actors})
+        self.assertIsNone(early_res["work"]["excess"])
+        self.assertAlmostEqual(early_res["realized_work"]["excess"], 2/3)
+        self.assertAlmostEqual(early_res["realized_submission_continuity"]["excess"], 2/3)
 
 
 class SoloDocker(unittest.IsolatedAsyncioTestCase):

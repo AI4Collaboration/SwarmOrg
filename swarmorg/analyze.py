@@ -1,6 +1,7 @@
 """Analyze communications and replay candidate evidence offline."""
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import gzip
 import json
@@ -86,8 +87,17 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
             if (path / TIMELINE).is_file():
                 with (path / TIMELINE).open("rb") as stream:
                     timeline = read_timeline(stream)
-            for transcript in (path / "transcripts").glob("*.json.gz"):
-                read_transcript(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
+            transcript_files = sorted((path / "transcripts").glob("*.json.gz"))
+            if len(transcript_files) > 8:
+                def _load_tr(p: Path) -> list:
+                    return json.loads(gzip.decompress(p.read_bytes()))
+                with ThreadPoolExecutor(max_workers=min(8, len(transcript_files))) as pool:
+                    parsed = list(pool.map(_load_tr, transcript_files))
+                for transcript, msgs in zip(transcript_files, parsed, strict=True):
+                    read_transcript(transcript.name.removesuffix(".json.gz"), msgs)
+            else:
+                for transcript in transcript_files:
+                    read_transcript(transcript.name.removesuffix(".json.gz"), transcript.read_bytes())
     else:
         digest = verified_archive_digest(path)
         with tarfile.open(path, "r|gz") as tf:
@@ -232,8 +242,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                                       or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
             raise ValueError("Different evaluator image or public assets for portfolio")
         if budget and summ.get("complete"):
+            actor_turns = {a: v["turns"] for a, v in budget["agents"].items()}
             ownership = measure_ownership(progress, actors, budget["max_turns_per_agent"],
-                                          project_work if audit else None)
+                                          project_work if audit else None, turns=actor_turns)
         if audit and budget and summ.get("complete"):
             progress["feedback"] = audit.feedback.timing(progress, budget)
     if include_scores and (not progress or progress["task"] != reg["task"]
