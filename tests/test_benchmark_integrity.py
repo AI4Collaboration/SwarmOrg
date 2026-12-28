@@ -1,6 +1,7 @@
 """Evidence checks for dev/private separation, data drift and cached verdicts."""
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -178,7 +179,8 @@ class SealedDockerIntegrationTests(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         calibration = repo.parent / "swarmorg-benchmarks-private"
         # A temporary sibling uses the same Docker mount semantics as formal scoring.
-        with tempfile.TemporaryDirectory(dir=repo.parent) as td:
+        scratch_parent = repo.parent if os.access(repo.parent, os.W_OK) else None
+        with tempfile.TemporaryDirectory(dir=scratch_parent) as td:
             root = Path(td) / "private"
             subprocess.run([sys.executable, "-B", str(repo / "scripts/prepare-benchmarks"),
                             "--seal-from", str(calibration), "--private-out", str(root)],

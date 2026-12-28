@@ -1,5 +1,6 @@
 """Single-container Docker sandbox with embedded multi-UID execd daemon and streaming artifact export."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -22,8 +23,10 @@ import ctypes, gzip, hashlib, json, os, select, signal, stat, struct, subprocess
 from pathlib import Path
 
 PROJECT = Path("/var/tmp/exports/project")
+PROJECT_PREFIX = "/var/tmp/exports/project/"
 WRITE_LOCK, PROCS_LOCK = threading.Lock(), threading.Lock()
 NS_PIDS: dict[str, tuple[int, int]] = {}
+ANCHOR_PIDS: set[int] = set()
 LAST_CAPTURE = {}
 ANCHORS: list[subprocess.Popen] = []
 ACTIVE_PROCS: set[subprocess.Popen] = set()
@@ -91,18 +94,17 @@ class ProjectOpens:
                 evidence["git_oid"] = oid.decode("ascii")
         return evidence
 
-    def _handle(self, fd, data):
-        size, version, _, _, mask, target, pid = self.META.unpack(data)
+    def _handle(self, fd, size, version, mask, target, pid):
         if mask & self.OVERFLOW or target < 0:
             raise RuntimeError("Lost project open events")
         try:
-            if version != 3 or size != self.META.size or mask not in (self.OPEN_PERM, self.CLOSE_WRITE):
+            if version != 3 or size < self.META.size or mask not in (self.OPEN_PERM, self.CLOSE_WRITE):
                 raise RuntimeError("Unexpected fanotify event")
-            path = Path(os.readlink(f"/proc/self/fd/{target}"))
+            raw_path = os.readlink(f"/proc/self/fd/{target}")
             info = os.fstat(target)
-            if not path.is_relative_to(PROJECT) or not stat.S_ISREG(info.st_mode):
+            if not raw_path.startswith(PROJECT_PREFIX) or not stat.S_ISREG(info.st_mode):
                 return
-            relative = str(path.relative_to(PROJECT))
+            relative = raw_path[len(PROJECT_PREFIX):]
             if mask == self.CLOSE_WRITE:
                 # The process may already be gone. Never infer a writer from
                 # the file owner, a recycled PID, or the last observed opener.
@@ -150,10 +152,35 @@ class ProjectOpens:
                     target_epoch = self.requested
                 while True:
                     try:
-                        data = os.read(fd, self.META.size)
+                        buf = os.read(fd, 65536)
                     except BlockingIOError:
                         break
-                    self._handle(fd, data)
+                    if not buf:
+                        break
+                    mv = memoryview(buf)
+                    offset, total = 0, len(mv)
+                    try:
+                        while offset < total:
+                            if total - offset < self.META.size:
+                                raise RuntimeError("Truncated fanotify event")
+                            size, version, _, _, mask, target, pid = self.META.unpack_from(mv, offset)
+                            if size < self.META.size or offset + size > total:
+                                raise RuntimeError("Invalid fanotify event length")
+                            offset += size
+                            self._handle(fd, size, version, mask, target, pid)
+                    finally:
+                        while offset + self.META.size <= total:
+                            size, _, _, _, mask, target, _ = self.META.unpack_from(mv, offset)
+                            offset += max(size, self.META.size)
+                            if target >= 0:
+                                try:
+                                    if mask & self.OPEN_PERM:
+                                        os.write(fd, struct.pack("=iI", target, self.ALLOW))
+                                except OSError:
+                                    pass
+                                finally:
+                                    try: os.close(target)
+                                    except OSError: pass
                 if target_epoch > self.epoch:
                     with self.cond:
                         self.epoch = target_epoch
@@ -207,7 +234,7 @@ class ProjectOpens:
 
 OPENS = ProjectOpens()
 
-def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: int,
+def _setup_one(actor: str, uid: int, encoded_files: list[tuple[str, bytes]], ws_mb: int, tmp_mb: int,
                arm: str | None, masked: dict[str, int]) -> tuple[str, int, int]:
     home = Path(f"/run/swarmorg/{uid}")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -247,29 +274,58 @@ def _setup_one(actor: str, uid: int, files: dict[str, str], ws_mb: int, tmp_mb: 
         raise RuntimeError(f"Namespace anchor failed for {actor} (rc={anchor.poll()}): {err}")
     ns_pid = int(pid)
     root = Path(f"/proc/{ns_pid}/root")
-    for rel, body in files.items():
-        tgt = root / rel.lstrip("/")
-        tgt.parent.mkdir(parents=True, exist_ok=True)
-        tgt.write_text(body, encoding="utf-8")
+    ws = root / "workspace"
+    owned_dirs: set[Path] = set()
+    for rel, raw in encoded_files:
+        tgt = root / rel
+        parent = tgt.parent
+        if parent != ws and parent not in owned_dirs:
+            parent.mkdir(parents=True, exist_ok=True)
+            cur = parent
+            while cur != ws and ws in cur.parents and cur not in owned_dirs:
+                os.chown(cur, uid, uid)
+                owned_dirs.add(cur)
+                cur = cur.parent
+        tgt.write_bytes(raw)
         os.chown(tgt, uid, uid); os.chmod(tgt, 0o644)
-        cur, ws = tgt.parent, root / "workspace"
-        while cur != ws and ws in cur.parents:
-            os.chown(cur, uid, uid); cur = cur.parent
-    os.chown(root / "workspace", uid, uid); os.chmod(root / "workspace", 0o700)
+    os.chown(ws, uid, uid); os.chmod(ws, 0o700)
     return actor, uid, ns_pid
 
-def _kill_tree(root_pid: int) -> None:
+def _read_proc_stat(pid: int) -> bytes | None:
+    try:
+        fd = os.open(f"/proc/{pid}/stat", os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, 512)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+def _kill_tree(root_pid: int, target_uid: int | None = None) -> None:
     for _ in range(2):
         children, same_sid = {}, set()
-        for e in Path("/proc").iterdir():
-            if not e.name.isdigit(): continue
-            try:
-                st = (e / "stat").read_text()
-                f = st[st.rfind(")") + 2:].split()
-                pid, ppid, pgid, sid = int(e.name), int(f[1]), int(f[2]), int(f[3])
-                children.setdefault(ppid, []).append(pid)
-                if pgid == root_pid or sid == root_pid: same_sid.add(pid)
-            except (OSError, ValueError, IndexError): pass
+        try:
+            sc = os.scandir("/proc")
+        except OSError:
+            sc = ()
+        with sc as entries:
+            for e in entries:
+                if not e.name.isdigit(): continue
+                pid = int(e.name)
+                try:
+                    if target_uid is not None and pid != root_pid and e.stat(follow_symlinks=False).st_uid != target_uid:
+                        continue
+                    st = _read_proc_stat(pid)
+                    if not st: continue
+                    rparen = st.rfind(b")")
+                    if rparen < 0: continue
+                    f = st[rparen + 2:].split(None, 4)
+                    ppid, pgid, sid = int(f[1]), int(f[2]), int(f[3])
+                    children.setdefault(ppid, []).append(pid)
+                    if pgid == root_pid or sid == root_pid: same_sid.add(pid)
+                except (OSError, ValueError, IndexError): pass
         stack, seen, victims = [root_pid, *same_sid], set(), []
         while stack:
             cur = stack.pop()
@@ -283,8 +339,8 @@ def _kill_tree(root_pid: int) -> None:
         except OSError: pass
 
 def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.0) -> int:
-    anchors, killed = {p for _, p in NS_PIDS.values()}, 0
-    anchors.update((1, os.getpid()))
+    anchors = ANCHOR_PIDS or ({p for _, p in NS_PIDS.values()} | {1, os.getpid()})
+    killed = 0
     deadline = time.monotonic() + timeout
     while True:
         alive = 0
@@ -294,9 +350,11 @@ def _kill_uids(target_uids: set[int], *, wait: bool = False, timeout: float = 5.
                 pid = int(e.name)
                 if pid in anchors: continue
                 try:
-                    if e.stat().st_uid not in target_uids: continue
-                    st = (Path(e.path) / "stat").read_text()
-                    if st[st.rfind(")") + 2:].startswith("Z"): continue
+                    if e.stat(follow_symlinks=False).st_uid not in target_uids: continue
+                    st = _read_proc_stat(pid)
+                    if not st: continue
+                    rparen = st.rfind(b")")
+                    if rparen < 0 or st[rparen + 2:rparen + 3] == b"Z": continue
                     alive += 1
                     os.kill(pid, signal.SIGKILL); killed += 1
                 except OSError: pass
@@ -334,14 +392,18 @@ def handle_bootstrap(msg: dict) -> dict:
         p.write_text(body, encoding="utf-8"); os.chmod(p, 0o666)
     actors, masked = msg["actors"], msg["masked"]
     ws_mb, tmp_mb = int(msg.get("workspace_tmpfs_mb", 128)), int(msg.get("tmp_tmpfs_mb", 128))
+    shared_encoded = [(rel.lstrip("/"), body.encode("utf-8")) for rel, body in msg["shared_files"].items()]
     def setup(it):
-        files = it["files"] if "files" in it else msg["shared_files"]
-        return _setup_one(it["actor"], int(it["uid"]), files, ws_mb, tmp_mb, arm, masked)
-    with ThreadPoolExecutor(max_workers=min(16, max(4, len(actors)))) as pool:
+        encoded = ([(rel.lstrip("/"), body.encode("utf-8")) for rel, body in it["files"].items()]
+                   if "files" in it else shared_encoded)
+        return _setup_one(it["actor"], int(it["uid"]), encoded, ws_mb, tmp_mb, arm, masked)
+    with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
             MASKED[actor] = masked.copy()
+    ANCHOR_PIDS.update(ns_pid for _, ns_pid in NS_PIDS.values())
+    ANCHOR_PIDS.update((1, os.getpid()))
     OPENS.start()
     result = {"ok": True, "accounts": len(NS_PIDS)}
     if msg["portfolio"]:
@@ -414,7 +476,9 @@ def handle_exec(msg: dict) -> dict:
             *([f"GIT_AUTHOR_NAME={actor}", f"GIT_COMMITTER_NAME={actor}",
                f"GIT_AUTHOR_EMAIL={actor}@swarm.invalid", f"GIT_COMMITTER_EMAIL={actor}@swarm.invalid"] if REMOTE else []),
             "TERM=xterm", "LANG=C.UTF-8", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
-            "MKL_NUM_THREADS=1", "NUMEXPR_NUM_THREADS=1", "PYTHONDONTWRITEBYTECODE=1", "MPLBACKEND=Agg",
+            "MKL_NUM_THREADS=1", "NUMEXPR_NUM_THREADS=1",
+            "NPY_DISABLE_CPU_FEATURES=X86_V3,X86_V4,AVX512_ICL,AVX512_SPR",
+            "PYTHONDONTWRITEBYTECODE=1", "MPLBACKEND=Agg",
             "bash", "-l", f"/proc/self/fd/{sfd}",
         ]
         t0 = time.monotonic()
@@ -481,7 +545,7 @@ def handle_exec(msg: dict) -> dict:
         if timed_out or flood:
             _kill_group(proc)
             for _ in range(2):
-                _kill_tree(proc.pid)
+                _kill_tree(proc.pid, uid)
                 try:
                     proc.wait(timeout=2.0)
                     break
@@ -566,8 +630,8 @@ def handle_capture_final() -> dict:
             "project_open_error": OPENS.error}
 
 def main() -> None:
-    pool = ThreadPoolExecutor(max_workers=256)
-    kill_pool = ThreadPoolExecutor(max_workers=8)
+    pool = ThreadPoolExecutor(max_workers=320)
+    kill_pool = ThreadPoolExecutor(max_workers=16)
     def _go(m: dict) -> None:
         op = m.get("op")
         try:
@@ -731,6 +795,7 @@ class SwarmOrgSandbox:
         self.image_id = resolve_docker_image(cfg["sandbox"]["image"])
         self.proc: subprocess.Popen | None = None
         self._wlock, self._plock = threading.Lock(), threading.Lock()
+        self._send_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swarmorg-rpc")
         self._pending: dict[int, tuple[asyncio.AbstractEventLoop | None, Any]] = {}
         self._disconnected = False
         self.on_project_open = None
@@ -921,7 +986,7 @@ class SwarmOrgSandbox:
         rid = self._register(loop, fut)
         try:
             async with asyncio.timeout(timeout):
-                await asyncio.to_thread(self._send, {"id": rid, **payload})
+                await loop.run_in_executor(self._send_pool, self._send, {"id": rid, **payload})
                 return await fut
         finally:
             with self._plock:
@@ -1018,4 +1083,5 @@ class SwarmOrgSandbox:
                         if s: s.close()
                     except OSError: pass
         finally:
+            self._send_pool.shutdown(wait=False, cancel_futures=True)
             subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30)

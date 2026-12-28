@@ -1,7 +1,9 @@
 """Cohort-local public evaluation and interruptible, model-free waiting."""
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import lru_cache
 from hashlib import sha256
+from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -15,14 +17,29 @@ from swarmorg.scoring import checked_verdict, parse_candidate, unique_fields
 RECENT_LIMIT = 8
 
 
-def shared_match(actor, opens, jobs, owners, delivered_ms):
+def _recent_keys(jobs):
+    if len(jobs) <= RECENT_LIMIT:
+        return list(jobs)
+    out = list(islice(reversed(jobs), RECENT_LIMIT))
+    out.reverse()
+    return out
+
+
+@lru_cache(maxsize=1)
+def _worker_sha256() -> str:
+    return sha256(Path(__file__).with_name("eval_worker.py").read_bytes()).hexdigest()
+
+
+def shared_match(actor, opens, jobs, owners, delivered_ms, *, by_digest=None):
     """Match the earliest unambiguous open in this command, using only past evidence."""
-    recent = list(jobs)[-RECENT_LIMIT:]
+    recent = set(_recent_keys(jobs))
     for event in opens:
         if (event["actor"] != actor or event.get("snapshot") != "hashed" or not event.get("bytes")
                 or event["path"].startswith("shared.git/")):
             continue
-        matches = [key for key, j in jobs.items() if j["candidate_sha256"] == event["sha256"]]
+        sha = event["sha256"]
+        matches = (by_digest.get(sha, ()) if by_digest is not None
+                   else [key for key, j in jobs.items() if j["candidate_sha256"] == sha])
         if len(matches) != 1:
             continue
         key, = matches
@@ -72,7 +89,7 @@ async def evaluate_public(task, text, sandbox, *, case_workers=1):
     if candidate.code is None:
         return {"valid": True, **candidate.score()}
     name = "swarmorg-eval-" + secrets.token_hex(12)
-    worker = sha256(Path(__file__).with_name("eval_worker.py").read_bytes()).hexdigest()
+    worker = _worker_sha256()
     cmd = ["docker", "run", "--name", name, "--rm", "--init", "-i", "--network=none", "--read-only",
            "--user", "65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            f"--memory={WORKER_MB}m", "--pids-limit=128", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
@@ -124,7 +141,7 @@ class RecentHistory:
         elif onset:
             # An initial delivery and the incident must reach different model turns.
             # A slow evaluation can already be outside the recent list on delivery.
-            recent = list(jobs)[-RECENT_LIMIT:]
+            recent = _recent_keys(jobs)
             for key in recent:
                 if self.seen.get((actor, key), turn) < turn:
                     self.owner = actor
@@ -140,7 +157,7 @@ class RecentHistory:
         # Return the same real list at the handoff and refresh in every arm,
         # including the matched control. Never manufacture a missing row.
         if self.shared and (onset or self.restored):
-            updates["recent_jobs"] = [job_view(actor, k) for k in list(jobs)[-RECENT_LIMIT:]]
+            updates["recent_jobs"] = [job_view(actor, k) for k in _recent_keys(jobs)]
             if self.restored:
                 # A busy queue may already have rotated the entry away.
                 # Recheck by ID without putting stale entries back into the list.
@@ -176,6 +193,7 @@ class EvaluationQueue:
         # Only the existing in-process, code-free verifier can bypass Docker contention.
         self.local_checks = asyncio.Semaphore(1) if self.cfg.get("separate_local_checks") else None
         self.jobs, self.versions = {}, {}
+        self.by_digest = defaultdict(list)
         self.owners = {}
         self.pending = Counter()
         self._inflight = {}  # job ID -> enqueue time in the progress journal
@@ -299,7 +317,7 @@ class EvaluationQueue:
             for launch, output in ((prior.get("turn"), prior), (turn, result)):
                 if output.get("exit_code") == 0 and not output.get("timed_out") and not output.get("output_flood"):
                     match = shared_match(actor, (e for e in opens if e["turn"] == launch),
-                                         self.jobs, self.owners, self.delivered_ms)
+                                         self.jobs, self.owners, self.delivered_ms, by_digest=self.by_digest)
                     if match:
                         break
         # A duplicate follows the public result but is not an original submission.
@@ -366,7 +384,7 @@ class EvaluationQueue:
         return job
 
     def _recent_view(self, actor):
-        return [self._job_view(actor, key) for key in list(self.jobs)[-RECENT_LIMIT:]]
+        return [self._job_view(actor, key) for key in _recent_keys(self.jobs)]
 
     async def submit(self, actor, turn, task, *, replace_if_tied_with=None):
         if error := self._availability_error(task):
@@ -404,6 +422,7 @@ class EvaluationQueue:
             return {"ok": False, "error": "Pending job limit reached"}
         jid = f"j{len(self.jobs) + 1}"
         self.versions[task, digest] = jid
+        self.by_digest[digest].append(jid)
         self.owners[jid] = actor
         self.board.enqueue(jid)
         job = self.jobs[jid] = {"job_id": jid, "task": task, "state": "queued", "candidate_sha256": digest,

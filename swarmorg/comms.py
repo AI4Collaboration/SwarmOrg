@@ -186,6 +186,7 @@ class MessageBus:
                 visible = _visible_post(entry) if self.minimal else entry
                 msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj,
                        "body_truncated": len(body) > MAX_BODY_CHARS, "_entry": entry,
+                       "_recipient_set": frozenset(recs) if scope == "direct" else None,
                        "_len": len(json.dumps(visible, ensure_ascii=False))}
                 self._messages.append(msg)
                 self._seen[sender].add(seq)
@@ -269,7 +270,7 @@ class MessageBus:
                 if not scan_tail and (len(out) == matched or len(out) == limit):
                     break
                 m = src[idx]
-                if sc == "all" and m["scope"] == "direct" and reader != m["sender"] and reader not in m["recipients"]:
+                if sc == "all" and m["scope"] == "direct" and reader != m["sender"] and reader not in m["_recipient_set"]:
                     continue
                 if unread_only and m["seq"] in seen:
                     continue

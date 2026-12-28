@@ -37,8 +37,10 @@ def _bound(text: str, limit: int) -> str:
 
 
 def _save_gzip(path: Path, data: Any):
-    with gzip.open(path, "xt", compresslevel=1, encoding="utf-8") as gz:
-        gz.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(raw, compresslevel=1)
+    with path.open("xb") as fh:
+        fh.write(compressed)
 
 
 async def finish_io(awaitable):
