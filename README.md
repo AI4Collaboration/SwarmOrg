@@ -2,46 +2,113 @@
 
 One team works on three projects for one equally weighted score. Members decide how to organize. Each has a private workspace. Teams share files, Git, evaluation results and two messaging tools, `send(to, body)` and `read()`.
 
-## Size pilot
+## Size pilot (Big Run schedule)
 
-**80 runs** = 4 models × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes. Every model sees all 12 projects at every size, in the same order within a bundle.
+**60 runs** = 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
-| Models | `opus`, `sonnet`, `astra`, `sol` |
-| Members | 1 solo and teams of 4, 8, 16 and 64 |
-| Program graders per team | 2, 3, 4, 5 and 8 respectively, with a separate exact-check queue |
-| Seed | 7281, with size order rotated across the 16 model–bundle blocks |
-| [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, scoring stays open |
+| Default pilot models | `opus` (`anthropic/claude-opus-5.6`), `sonnet` (`anthropic/claude-sonnet-5.6`), `astra` (`openai/gpt-6.3-astra`) |
+| Members (`populations`) | `1` solo and teams of `4`, `8`, `16` and `64` |
+| Program graders per team | `2`, `3`, `4`, `5` and `8` respectively, with a separate exact-check queue |
+| Seed | `7281`, with size order rotated across the 12 model–bundle blocks |
+| [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, 25-second initial arrival stagger (`stagger_seconds`), `high` reasoning, scoring stays open |
 
-## Set up and preview
+## 1. Environment & Docker setup
 
-From the checkout on Linux with Docker and Python 3.12, install the package and preview the schedule. Preview needs no credentials or running Docker daemon.
+Requirements: Linux (`x86_64` or `aarch64`), Python 3.12+, and Docker Engine.
+
+### Host hardware sizing
+
+Each program grader reserves **4 GiB** (`WORKER_MB = 4096`), and the scheduler budgets 75% of the smallest detected host, cgroup, and Docker memory ceiling across active sandboxes and graders:
+
+| Population `N` | Program graders | Grader memory | Minimum sandbox memory | Total reserved per active team |
+|---:|---:|---:|---:|---:|
+| `1` | `2` | `8 GiB` | `2 GiB` | `10 GiB` |
+| `4` | `3` | `12 GiB` | `2 GiB` | `14 GiB` |
+| `8` | `4` | `16 GiB` | `2 GiB` | `18 GiB` |
+| `16` | `5` | `20 GiB` | `3 GiB` | `23 GiB` |
+| `64` | `8` | `32 GiB` | `12 GiB` | `44 GiB` (requires `>= 60 GiB` host RAM, `>= 16` vCPUs) |
+
+- For `--parallel 4` mixed-size execution up to `N = 64`, recommend **`>= 128 GiB` RAM and `>= 32` vCPUs** (or `--parallel 2` on a `64–96 GiB` host; `TeamQueue` automatically admits large teams only when free memory fits).
+- On smaller hosts, pass `--max-population` (for example `--max-population 16`) to collect smaller sizes first and resume `N = 64` later on a larger host against the exact same `--out` directory.
+
+### Install, build image, and preflight probe
+
+Previewing and unit CI require no API credentials or running Docker daemon:
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python3.12 -m pip install -e .
+
+# Fast zero-Docker CI check (~5s)
+python3.12 scripts/check-ci
+
+# Preview the 60-run size-pilot plan offline
 python3.12 -m swarmorg.portfolio_pilot > ../plan.json
 ```
 
-On a fresh machine, prepare the benchmark data and build the image once. The last command probes all 20 environments without model calls. Set the team ceiling to suit your CPUs. The scheduler also checks memory for sandboxes and graders.
+On the Big-Run collection host, prepare public benchmark assets, build `swarmorg-sci:latest` once, and probe every sandbox configuration before spending API budget:
 
 ```sh
 python3.12 scripts/prepare-benchmarks
 docker build -t swarmorg-sci:latest .
-python3.12 scripts/check-pilot --parallel 8
+
+# Optional: run full containerized test suite (sandbox + benchmark evaluators)
+python3.12 scripts/check-ci --docker
+
+# Probe all 20 bundle×size sandboxes, multi-UID permissions, shared Git, and host RAM fit
+python3.12 scripts/check-pilot --parallel 4
 ```
 
-Check `capacity.fits`. Each program grader reserves 4 GiB. N64 needs 32 GiB for graders plus its sandbox. An undersized host fails even at `--parallel 1`. On a shared host set the same `--memory-gib` ceiling for probe and launch. The capacity forecast assumes equal durations and no API delays.
+Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared machine, pass the same `--memory-gib` cap to both `check-pilot` and `portfolio_pilot`.
 
-The [design](examples/size-pilot.json) maps minimum team sizes to grader counts; custom `--design PATH` files can register arbitrarily larger team sizes (`128`, `256`, `512`, ...) without code changes. Use the same `--design PATH` for preview, probe, launch and audit. Changing the map requires a fresh output directory. See [capacity and timing](docs/environment.md#capacity-and-timing) for calibration and diagnostics.
+## 2. Models, environment variables & adapters
 
-## Connect your agent
+### Built-in gateway adapter (`swarmorg.axonhub_agent`)
 
-For an OpenAI-compatible gateway such as AxonHub, pass `--agent swarmorg.axonhub_agent` with `OPENAI_BASE_URL` and `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE`); it enables `high` reasoning (`SWARMORG_THINKING_LEVEL`), prefix cache hints (`SWARMORG_PROMPT_CACHE=axonhub`) and `record_api` usage telemetry automatically.
+`swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible `/v1/chat/completions` gateway. Out of the box it enforces `high` reasoning (`reasoning_effort="high"`), `axonhub` prefix cache routing, served-model identity verification, and per-step `record_api` token/cache/latency telemetry.
 
-To connect a custom runtime, create `../my_adapter.py` alongside the checkout. Adapt the import and constructor to your agent. SwarmOrg calls the factory once per member and keeps its returned function for that member’s turns.
+All 13 repository model aliases are pre-mapped automatically from [`config.json`](config.json):
+
+| Group | Alias | Default `model_id` | Usage |
+|---|---|---|---|
+| **Big-Run pilot (`size-pilot.json`)** | `opus` | `anthropic/claude-opus-5.6` | Default pilot schedule |
+| **Big-Run pilot (`size-pilot.json`)** | `sonnet` | `anthropic/claude-sonnet-5.6` | Default pilot schedule |
+| **Big-Run pilot (`size-pilot.json`)** | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
+| Extended portfolio / ablation | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](docs/experiments.md) |
+| Extended portfolio / ablation | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
+| Focused catalog | `haiku` | `anthropic/claude-haiku-5.5` | [`config.json`](config.json) focused suite |
+| Focused catalog | `hydrogen` | `google/gemini-4-hydrogen` | [`config.json`](config.json) focused suite |
+| Focused catalog | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |
+| Focused catalog | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](config.json) focused suite |
+| Focused catalog | `ds-v4-flash` | `deepseek/deepseek-v4-flash` | [`config.json`](config.json) focused suite |
+| Focused catalog | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |
+| Focused catalog | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
+| Focused catalog | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
+
+### Environment variables
+
+Store API keys and rollout trajectories strictly outside the Git repository:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENAI_BASE_URL` | *(required)* | OpenAI-compatible gateway `/v1` endpoint (e.g. `https://lmportal.iefbr14.xyz/v1`) |
+| `OPENAI_API_KEY_FILE` | — | Path outside Git containing the gateway API key (recommended; `chmod 600`) |
+| `OPENAI_API_KEY` | — | Direct gateway bearer token when `OPENAI_API_KEY_FILE` is unset (`OPENROUTER_API_KEY` on OpenRouter) |
+| `SWARMORG_THINKING_LEVEL` | `high` | Reasoning effort sent on every turn (`high`, `medium`, `low`, or `none`) |
+| `SWARMORG_PROMPT_CACHE` | `axonhub` | Prefix cache routing (`axonhub`, `openrouter`, `auto`, `key`, or `off`) |
+| `SWARMORG_MODEL_MAP` | `{}` | JSON string or path to JSON file overriding `alias -> deployment_id` (e.g. `{"opus":"global.anthropic.claude-opus-5-6"}`) |
+| `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
+| `SWARMORG_MAX_RETRIES` | `6` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
+| `SWARMORG_REQUEST_TIMEOUT` | `300` | Per-request timeout in seconds |
+| `SWARMORG_CLIENT_MAX_INFLIGHT` | `128` | Per-model HTTP client connection pool limit inside `axonhub_agent` |
+| `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
+
+### Custom Python adapter (optional)
+
+If connecting a non-OpenAI custom runtime instead of `swarmorg.axonhub_agent`, create `../my_adapter.py` alongside the checkout. SwarmOrg calls `make_agent` once per member and reuses its returned `step` coroutine across that member’s turns:
 
 ```python
 from my_agent import Agent
@@ -53,25 +120,75 @@ def make_agent(member, prompt, tools, *, model, seed, bundle):
 
 - `tools` maps names to descriptions and JSON parameter schemas. Keep state local to each factory call. Member IDs repeat across teams.
 - `async step(results)` receives `[]` initially, then only that member’s previous tool results in call order.
-- For provider measurements, call `swarmorg.pilot_timing.record_api(request_ms, status=code, throttle_ms=backoff_ms, prompt_tokens=..., completion_tokens=..., cached_tokens=..., cost_usd=...)` once per HTTP attempt inside the step. Token and cost fields are optional; when reported, they populate `progress.jsonl`, `summary.json`, and `--at-tokens` checkpoints. Unreported provider throttling stays unknown.
-- Return a list such as `[("project_status", {})]` for one turn, or a nonempty final answer string to finish. SwarmOrg executes the tools.
+- For provider measurements in custom adapters, call `swarmorg.pilot_timing.record_api(request_ms, status=code, throttle_ms=backoff_ms, prompt_tokens=..., completion_tokens=..., cached_tokens=..., cost_usd=...)` once per HTTP attempt inside `step`.
+- Return a list such as `[("project_status", {})]` for one turn, or a nonempty final answer string to finish.
 
-## Run in parallel and resume
+## 3. Launch the Big Run, resume & analyze
 
-Set the example limits to match your host and provider. Run from the directory containing your trusted adapter, outside Git. Paid work requires both execution flags.
+### Launch `opus` + `sonnet` + `astra` (`60` runs)
+
+Paid execution requires `--execute` and `--allow-paid`, with `--out` outside Git. The default schedule allows up to 55,800 responses across all 60 runs:
 
 ```sh
-cd ..
-python3.12 -m swarmorg.portfolio_pilot --agent my_adapter --out results \
-  --parallel 8 --max-active-members 128 --max-inflight 128 --rpm 600 --execute --allow-paid
-python3.12 -m swarmorg.portfolio_pilot --check results
+OPENAI_BASE_URL=https://lmportal.iefbr14.xyz/v1 \
+OPENAI_API_KEY_FILE=../axonhub.key \
+SWARMORG_THINKING_LEVEL=high \
+python3.12 -m swarmorg.portfolio_pilot \
+  --agent swarmorg.axonhub_agent \
+  --out ../pilot-results \
+  --parallel 4 \
+  --max-active-members 64 \
+  --max-inflight 24 \
+  --model-limit astra=6,45 \
+  --model-limit opus=12,90 \
+  --model-limit sonnet=12,90 \
+  --execute --allow-paid
+
+# Offline completeness & timing audit (exits 0 once all 60 runs are verified)
+python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 ```
 
-- `--parallel` caps active teams (default 1). `--max-active-members` optionally caps simultaneous active participants across teams so concurrent large or mixed teams do not queue behind `--max-inflight`. Free slots refill across models in each model’s registered order. Every team keeps its own clock, score and files.
-- `--max-population` optionally bounds the largest team size probed, launched or required by `--check` while preserving the full registered `plan.json` so larger sizes can be resumed later in the same directory.
-- `--max-inflight` caps concurrent steps across the process (default 128; raise to match active members on larger custom schedules). `--rpm` caps starts per rolling minute (default unlimited). Add e.g. `--model-limit opus=32,150` for a tighter limit on one model. Repeat for other models.
-- Each `step` counts once. The adapter handles credentials, internal calls, retries, token limits and spending. Queue time counts toward the deadline. The schedule allows up to 74,400 responses.
+- `--parallel` caps concurrent active teams (default `1`). `--max-active-members` caps simultaneous active participants across teams so concurrent large teams do not queue behind `--max-inflight`.
+- `--max-inflight` caps concurrent inference steps across the process (default `128`). `--rpm` caps step starts per rolling minute. `--model-limit MODEL=INFLIGHT[,RPM]` protects upstream channel quotas per model (keep `astra` conservative when routed over Codex OAuth channels).
+- **Idempotent resume**: rerunning the exact command skips verified completed cells and preserves any partial/failed directory for inspection.
 
-Rerun with the same output directory to skip verified completions. A failure stops new launches while active teams finish. Preserve partial attempts for inspection. The offline check succeeds once all 80 runs are verified. Inspect `review` and `timing` before comparing sizes. Completion alone says nothing about congestion.
+### Custom `--design` (adding `sol`, catalog models, or `N > 64`) & confirmation runs
 
-[Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional experiments](docs/experiments.md)
+To run a different model subset (for example adding `sol` or `kimi-k3.1-pro`) or larger populations (`128`, `256`), create a design JSON outside Git and pass `--design ../custom-pilot.json` to preview, `check-pilot`, `--execute`, and `--check`:
+
+```json
+{
+  "config": "/abs/path/to/SwarmOrg/examples/portfolio-main.json",
+  "bundles": "/abs/path/to/SwarmOrg/examples/portfolio-bundles.json",
+  "models": ["opus", "sonnet", "astra", "sol"],
+  "populations": [1, 4, 8, 16, 64],
+  "pilot_seed": 7281,
+  "graders": {"1": 2, "4": 3, "8": 4, "16": 5, "64": 8}
+}
+```
+
+For Phase-2 three-seed confirmation on a screened subset of sizes, pass `--selected` and three fresh `--seeds` to a fresh `--out` directory:
+
+```sh
+OPENAI_BASE_URL=https://lmportal.iefbr14.xyz/v1 \
+OPENAI_API_KEY_FILE=../axonhub.key \
+python3.12 -m swarmorg.portfolio_pilot \
+  --selected 1 16 64 --seeds 101 202 303 \
+  --agent swarmorg.axonhub_agent --out ../confirm-results \
+  --parallel 4 --max-active-members 64 --max-inflight 24 \
+  --model-limit astra=6,45 --execute --allow-paid
+```
+
+### Held-out private scoring & organizational analysis
+
+Score completed runs offline against the private benchmark repository (`../swarmorg-benchmarks-private`) to produce held-out `progress.team_score`, open-headroom code subscores (`subscores.outcome.code_mean`), turn budgets, specialization (`ownership`), and cross-member handoff metrics:
+
+```sh
+# Score & audit all collected cells
+python3.12 -m swarmorg.analyze ../pilot-results \
+  --score --audit-turns \
+  --benchmarks ../swarmorg-benchmarks-private \
+  --json-out ../pilot-report.json
+```
+
+[Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional gateway experiments](docs/experiments.md)

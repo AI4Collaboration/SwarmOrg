@@ -48,19 +48,19 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.out.exists())
         self.assertFalse(report["ready"])
         self.assertEqual(len(report["pending"]), len(plan["cells"]))
-        self.assertEqual(plan["models"], ["opus", "sonnet", "astra", "sol"])
+        self.assertEqual(plan["models"], ["opus", "sonnet", "astra"])
         self.assertEqual(plan["seeds"], [self.spec["pilot_seed"]])
         self.assertEqual(plan["populations"], [1, 4, 8, 16, 64])
-        self.assertEqual(len(plan["cells"]), 80)
-        self.assertEqual(plan["max_member_responses"], 74400)
+        self.assertEqual(len(plan["cells"]), 60)
+        self.assertEqual(plan["max_member_responses"], 55800)
         self.assertEqual(plan["peak_members"], max(plan["populations"]))
         self.assertEqual(plan["max_member_responses"], sum(c["population"] * 50 for c in plan["cells"]))
         self.assertEqual(len(configs), len({x["matrix_sha256"] for x in plan["cells"]}))
-        # Each N occupies each launch slot three or four times across the 16 blocks.
+        # Each N occupies each launch slot two or three times across the 12 blocks.
         for i in range(5):
             counts = Counter(c["population"] for c in plan["cells"][i::5])
             self.assertEqual(set(counts), set(plan["populations"]))
-            self.assertEqual(set(counts.values()), {3, 4})
+            self.assertEqual(set(counts.values()), {2, 3})
         common = {}
         for model, n in product(plan["models"], plan["populations"]):
             arm = "solo" if n == 1 else "interactive"

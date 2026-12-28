@@ -45,7 +45,7 @@ class HandoffTests(unittest.TestCase):
         self.assertIn(f"**{len(schedule['cells'])} runs**", README)
         self.assertIn(f"{schedule['max_member_responses']:,}", README)
         self.assertIn(str(schedule["seeds"][0]), README)
-        self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 16, "interactive": 64})
+        self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 12, "interactive": 48})
         for model in schedule["models"]:
             self.assertIn(model, README)
         self.assertFalse(list(self.root.iterdir()))
@@ -117,7 +117,7 @@ class HandoffTests(unittest.TestCase):
         self.cli(*args)
         self.assertTrue(json.loads(self.cli("--check", str(self.out)))["ready"])
         self.adapter.assert_not_called()
-        self.assertEqual(self.dispatch.await_count, 80)
+        self.assertEqual(self.dispatch.await_count, 60)
 
     def test_parallel_schedule_caps_teams_and_steps_and_preserves_every_cell(self):
         schedule = pilot.plan()
@@ -163,16 +163,16 @@ class HandoffTests(unittest.TestCase):
         self.adapter.return_value = SimpleNamespace(make_agent=make_agent)
         args = ["--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
         self.cli(*args, "--parallel", "8", "--memory-gib", "30", "--max-inflight", "7",
-                 "--model-limit", "opus=2", "--model-limit", "sol=4,10000")
+                 "--model-limit", "opus=2", "--model-limit", "astra=4,10000")
         self.assertEqual((peak, peak_steps), (3, 7))
-        self.assertEqual(len(seen), 80)
+        self.assertEqual(len(seen), 60)
         self.assertEqual(len({c["model"] for c in seen[:3]}), 3)
         for name in schedule["models"]:
             self.assertEqual([c["id"] for c in seen if c["model"] == name],
                              [c["id"] for c in schedule["cells"] if c["model"] == name])
         self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
         self.cli(*args, "--parallel", "2", "--max-inflight", "3")
-        self.assertEqual(self.dispatch.await_count, 80)
+        self.assertEqual(self.dispatch.await_count, 60)
         self.adapter.assert_called_once()
 
     def test_max_population_allows_staged_collection_and_custom_designs_scale_past_128(self):
@@ -200,7 +200,7 @@ class HandoffTests(unittest.TestCase):
         self.dispatch.side_effect = stub
         self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
         args = ["--design", str(design_path), "--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
-        # Stage 1: constrained host collects only N <= 64 (48 runs), without reserving N=256 memory.
+        # Stage 1: constrained host collects only N <= 64 (36 runs), without reserving N=256 memory.
         self.memory.side_effect = lambda cfg, pops, *, docker=False: (
             (_ for _ in ()).throw(ValueError("N=256 OOM")) if 256 in pops
             else dict(budget_mb=24576, per_cohort_mb={p: 8192 for p in pops})
@@ -208,18 +208,18 @@ class HandoffTests(unittest.TestCase):
         self.cli(*args, "--max-population", "64", "--max-active-members", "64")
         first = json.loads(self.cli("--design", str(design_path), "--check", str(self.out), "--max-population", "64"))
         self.assertTrue(first["ready"])
-        self.assertEqual(len(first["complete"]), 48)
-        self.assertEqual(len(first["deferred"]), 16)
+        self.assertEqual(len(first["complete"]), 36)
+        self.assertEqual(len(first["deferred"]), 12)
         self.assertEqual(json.loads((self.out / "plan.json").read_text()), schedule)
         with self.assertRaises(SystemExit):
             self.cli("--design", str(design_path), "--check", str(self.out))
-        # Stage 2: larger host resumes the exact same directory to complete the 16 N=256 runs.
+        # Stage 2: larger host resumes the exact same directory to complete the 12 N=256 runs.
         self.memory.side_effect = None
         self.cli(*args, "--parallel", "2", "--max-active-members", "512")
         full = json.loads(self.cli("--design", str(design_path), "--check", str(self.out)))
         self.assertTrue(full["ready"])
-        self.assertEqual(len(full["complete"]), 64)
-        self.assertEqual(len(seen), 64)
+        self.assertEqual(len(full["complete"]), 48)
+        self.assertEqual(len(seen), 48)
 
     def test_parallel_options_keep_preview_offline_and_reject_bad_limits(self):
         flags = ["--agent", "example", "--out", str(self.out)]
@@ -227,7 +227,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli(*flags, *params)), pilot.plan())
         for bad in [["--parallel", "0"], ["--max-inflight", "-1"], ["--rpm", "0"], ["--memory-gib", "0"],
                     ["--model-limit", "missing=1"], ["--model-limit", "opus=1,0"], ["--model-limit", "opus=x"],
-                    ["--model-limit", "sol=1", "--model-limit", "sol=2"]]:
+                    ["--model-limit", "astra=1", "--model-limit", "astra=2"]]:
             with self.subTest(bad=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.cli(*flags, *bad, "--execute", "--allow-paid")
         self.assertFalse(self.out.exists())

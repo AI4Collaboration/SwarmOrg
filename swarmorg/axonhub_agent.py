@@ -11,12 +11,16 @@ from swarmorg.client import ActorRequest, ChatClient, RequestWindow, RunBudget
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.scoring import unique_fields
 
-DEFAULT_MODELS: dict[str, str] = {
-    "opus": "anthropic/claude-opus-5.6",
-    "sonnet": "anthropic/claude-sonnet-5.6",
-    "astra": "openai/gpt-6.3-astra",
-    "sol": "openai/gpt-6.2-sol",
-}
+def _default_models() -> dict[str, str]:
+    cfg = settings.load_config()
+    merged = {alias: entry["model_id"] for alias, entry in cfg["models"].items()}
+    for extra in (cfg["turn_ablation"]["extra_models"], cfg["portfolio_extra_models"]):
+        for alias, entry in extra.items():
+            merged[alias] = entry["model_id"]
+    return merged
+
+
+DEFAULT_MODELS: dict[str, str] = _default_models()
 _THINKING_MODES = ("high", "medium", "low", "none")
 _CLIENTS: dict[tuple[int, str, str], ChatClient] = {}
 
