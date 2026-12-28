@@ -45,11 +45,13 @@ class MessageBus:
         self.actor_set = set(actors)
         self._exited: set[str] = set()
         self._aliases: dict[str, str] = {}
+        pad = max(2, len(str(len(actors))))
         for a in actors:
             self._aliases[a.lower()] = a
             if m := re.fullmatch(r"Research0*(\d+)", a, re.I):
                 n = int(m.group(1))
-                for k in (f"r{n}", f"r{n:02d}", f"research{n}", f"research{n:02d}"):
+                for k in {f"r{n}", f"r{n:02d}", f"r{n:0{pad}d}",
+                          f"research{n}", f"research{n:02d}", f"research{n:0{pad}d}"}:
                     self._aliases[k] = a
         self.max_read_chars = max_read_chars
         self._lock = threading.Lock()
@@ -62,8 +64,13 @@ class MessageBus:
         self._seen: dict[str, set[int]] = {a: set() for a in actors}
         # Each append-only scope has a prefix with no unread messages for this reader.
         self._read_pos: dict[str, dict[str, int]] = {a: {} for a in actors}
-        self._unread: dict[str, dict[str, int]] = {a: {"direct": 0, "public": 0, "channel": 0} for a in actors}
-        self._unread_ch: dict[str, dict[str, int]] = {a: {} for a in actors}
+        # O(1) broadcast/channel unread accounting: subtract own/read counts from global totals.
+        self._direct_unread: dict[str, int] = {a: 0 for a in actors}
+        self._seen_public: dict[str, int] = {a: 0 for a in actors}
+        self._seen_chan_total: dict[str, int] = {a: 0 for a in actors}
+        self._seen_ch: dict[str, dict[str, int]] = {a: {} for a in actors}
+        self._frozen_unread: dict[str, dict[str, int]] = {}
+        self._frozen_unread_ch: dict[str, dict[str, int]] = {}
         self._receipts: list[dict[str, Any]] = []
         self._t0 = time.monotonic() if start is None else start
 
@@ -71,20 +78,37 @@ class MessageBus:
     def total_messages(self) -> int:
         return len(self._messages)
 
+    def _unread_for_locked(self, actor: str) -> dict[str, int]:
+        if actor in self._frozen_unread:
+            return self._frozen_unread[actor]
+        return {
+            "direct": self._direct_unread[actor],
+            "public": len(self._public) - self._seen_public[actor],
+            "channel": len(self._chan_msgs) - self._seen_chan_total[actor],
+        }
+
     def mark_exited(self, actor: str) -> None:
         """Close this inbox at the same boundary used by the turn audit."""
         with self._lock:
             if actor not in self.actor_set:
                 raise ValueError(f"Unknown actor {actor}")
-            self._exited.add(actor)
+            if actor not in self._exited:
+                self._frozen_unread[actor] = self._unread_for_locked(actor)
+                ch_seen = self._seen_ch[actor]
+                self._frozen_unread_ch[actor] = {
+                    ch: info["count"] - ch_seen.get(ch, 0) for ch, info in self._channels.items()
+                }
+                self._exited.add(actor)
 
     def unread_counts(self, actor: str) -> dict[str, int]:
         with self._lock:
-            return self._unread[actor].copy()
+            return self._unread_for_locked(actor).copy()
 
     def unread_badge(self, actor: str) -> str:
         with self._lock:
-            u = self._unread.get(actor, {})
+            if actor not in self.actor_set:
+                return ""
+            u = self._unread_for_locked(actor)
             if self.minimal:
                 count = sum(u.values())
                 return f"[messages: {count} unread]" if count else ""
@@ -193,9 +217,7 @@ class MessageBus:
                 ids.append(mid)
                 if scope == "public":
                     self._public.append(msg)
-                    for a in self.actors:
-                        if a != sender and a not in self._exited:
-                            self._unread[a]["public"] += 1
+                    self._seen_public[sender] += 1
                 elif scope == "channel" and ch:
                     self._chan_msgs.append(msg)
                     self._by_chan.setdefault(ch, []).append(msg)
@@ -204,16 +226,14 @@ class MessageBus:
                     info["last_sender"], info["last_s"] = sender, now_s
                     if subj:
                         info["last_subject"] = subj
-                    for a in self.actors:
-                        if a != sender and a not in self._exited:
-                            self._unread[a]["channel"] += 1
-                            self._unread_ch[a][ch] = self._unread_ch[a].get(ch, 0) + 1
+                    self._seen_chan_total[sender] += 1
+                    self._seen_ch[sender][ch] = self._seen_ch[sender].get(ch, 0) + 1
                 else:
                     self._direct[sender].append(msg)
                     for r in recs:
                         if r != sender:
                             self._direct[r].append(msg)
-                            self._unread[r]["direct"] += 1
+                            self._direct_unread[r] += 1
                 self._receipts.append({"op": "send", "seq": seq, "id": mid, "t_s": now_s, "actor": sender, "scope": scope, "channel": ch, "recipients": recs, "bytes": body_bytes})
         return {"ok": bool(ids), "ids": ids, "posted": len(ids),
                 **({"id": ids[0]} if ids else {"error": "All direct recipients have exited"}),
@@ -235,14 +255,16 @@ class MessageBus:
             if reader in self._exited:
                 return {"ok": False, "error": "Reader has exited"}
             seen, min_seq = self._seen[reader], (int(after_seq) if after_seq is not None else 0)
-            unread = self._unread[reader]
+            unread = self._unread_for_locked(reader)
             if sc == "all":
                 src, count = self._messages, sum(unread.values())
             elif sc in unread:
                 src = {"direct": self._direct[reader], "public": self._public, "channel": self._chan_msgs}[sc]
                 count = unread[sc]
             elif CHANNEL_RE.fullmatch(sc):
-                src, count = self._by_chan.get(sc, ()), self._unread_ch[reader].get(sc, 0)
+                ch_info = self._channels.get(sc)
+                ch_unread = (ch_info["count"] - self._seen_ch[reader].get(sc, 0)) if ch_info else 0
+                src, count = self._by_chan.get(sc, ()), ch_unread
             else:
                 return {"ok": False, "error": "Use all, public, direct, channel, or #topic"}
 
@@ -286,9 +308,14 @@ class MessageBus:
                 resume = idx + 1
                 if m["seq"] not in seen:
                     seen.add(m["seq"])
-                    unread[m["scope"]] -= 1
-                    if m["channel"]:
-                        self._unread_ch[reader][m["channel"]] -= 1
+                    if m["scope"] == "public":
+                        self._seen_public[reader] += 1
+                    elif m["scope"] == "channel":
+                        self._seen_chan_total[reader] += 1
+                        if m["channel"]:
+                            self._seen_ch[reader][m["channel"]] = self._seen_ch[reader].get(m["channel"], 0) + 1
+                    else:
+                        self._direct_unread[reader] -= 1
             if unread_only and not scan_tail and src:
                 positions[sc] = len(src) if len(out) == matched else resume
             now_s = round(time.monotonic() - self._t0, 3)
@@ -300,8 +327,13 @@ class MessageBus:
 
     def list_channels(self, actor: str) -> dict[str, Any]:
         with self._lock:
-            uc = self._unread_ch.get(actor, {})
-            rows = [{**c, "unread": uc.get(c["name"], 0)} for c in sorted(self._channels.values(), key=lambda c: (-c["count"], c["name"]))]
+            frozen = self._frozen_unread_ch.get(actor)
+            ch_seen = self._seen_ch.get(actor, {})
+            rows = [
+                {**c, "unread": (frozen.get(c["name"], 0) if frozen is not None
+                                 else (c["count"] - ch_seen.get(c["name"], 0) if actor in self.actor_set else 0))}
+                for c in sorted(self._channels.values(), key=lambda c: (-c["count"], c["name"]))
+            ]
             return {"ok": True, "channels": rows, "exited": sorted(self._exited), "total_messages": len(self._messages)}
 
     def export(self) -> dict[str, Any]:

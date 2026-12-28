@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import resource
 import secrets
 import select
 import shutil
@@ -19,7 +20,7 @@ from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES, OBJECTIVES
 
 EXECD_PY = r'''#!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-import ctypes, gzip, hashlib, json, os, select, signal, stat, struct, subprocess, sys, threading, time
+import ctypes, gzip, hashlib, json, os, resource, select, signal, stat, struct, subprocess, sys, threading, time
 from pathlib import Path
 
 PROJECT = Path("/var/tmp/exports/project")
@@ -580,13 +581,16 @@ def handle_exec(msg: dict) -> dict:
     stxt = err_b.decode("utf-8", "replace") + (f"\n[command timed out after {int(timeout_s)}s]" if timed_out else ("\n[command terminated: output exceeded 4 MiB safety limit]" if flood else ""))
     return {"ok": True, "exit_code": rc, "stdout": out_b.decode("utf-8", "replace"), "stderr": stxt, "output_truncated": (tot_o > max_b or tot_e > max_b or flood), "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}
 
-def stop_commands(pool, kill_pool=None) -> None:
+def stop_commands(pool, kill_pool=None, snap_pool=None) -> None:
     if STOPPING.is_set(): return
     STOPPING.set()
     with PROCS_LOCK:
         for p in ACTIVE_PROCS: _kill_group(p)
     # Drain queued and mid-launch requests before the last sweep and snapshot.
-    pool.shutdown(wait=True)
+    if pool is not None:
+        pool.shutdown(wait=True)
+    if snap_pool is not None:
+        snap_pool.shutdown(wait=True)
     if kill_pool is not None:
         kill_pool.shutdown(wait=True)
     _kill_uids({u for u, _ in NS_PIDS.values()}, wait=True)
@@ -607,11 +611,11 @@ def handle_capture_final() -> dict:
                     while c := fh.read(1048576): h.update(c)
                 return p.relative_to(PROJECT).as_posix(), {"bytes": st.st_size, "sha256": h.hexdigest(), "owner": uid_map.get(st.st_uid, f"uid:{st.st_uid}"), "mtime": st.st_mtime}
             except OSError: return None
-        with ThreadPoolExecutor(max_workers=min(16, max(1, len(paths)))) as hp:
+        with ThreadPoolExecutor(max_workers=min(32, max(1, len(paths)))) as hp:
             for r in hp.map(_h, paths):
                 if r: proj[r[0]] = r[1]
-    ws_map = {}
-    for actor, (_, ns_pid) in sorted(NS_PIDS.items()):
+    def _scan_ws(item: tuple[str, tuple[int, int]]) -> tuple[str, dict]:
+        actor, (_, ns_pid) = item
         ws, inv = Path(f"/proc/{ns_pid}/root/workspace"), {}
         if ws.is_dir():
             for root, dirs, files in os.walk(ws, followlinks=False):
@@ -621,7 +625,13 @@ def handle_capture_final() -> dict:
                     if not p.is_symlink() and p.is_file():
                         try: inv[p.relative_to(ws).as_posix()] = {"bytes": p.stat().st_size}
                         except OSError: pass
-        ws_map[actor] = inv
+        return actor, inv
+    items = sorted(NS_PIDS.items())
+    if len(items) > 8:
+        with ThreadPoolExecutor(max_workers=min(32, len(items))) as wp:
+            ws_map = dict(wp.map(_scan_ws, items))
+    else:
+        ws_map = dict(map(_scan_ws, items))
     fpath = Path("/var/tmp/exports/.swarmorg_final.json.gz")
     with gzip.open(fpath, "wt", compresslevel=1, encoding="utf-8") as gz:
         json.dump({"project": proj, "workspaces": ws_map}, gz, ensure_ascii=False, separators=(",", ":"))
@@ -629,14 +639,32 @@ def handle_capture_final() -> dict:
             "project_open_count": OPENS.count, "project_close_write_count": OPENS.close_count,
             "project_open_error": OPENS.error}
 
+def _raise_nofile(minimum: int = 65536) -> None:
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        target = minimum if hard == resource.RLIM_INFINITY else min(hard, max(soft, minimum))
+        if target > soft:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (OSError, ValueError):
+        pass
+
 def main() -> None:
-    pool = ThreadPoolExecutor(max_workers=320)
-    kill_pool = ThreadPoolExecutor(max_workers=16)
+    _raise_nofile()
+    pool: ThreadPoolExecutor | None = None
+    snap_pool: ThreadPoolExecutor | None = None
+    kill_pool: ThreadPoolExecutor | None = None
+    def _ensure_pools(n_actors: int = 64) -> None:
+        nonlocal pool, snap_pool, kill_pool
+        if pool is None:
+            pool = ThreadPoolExecutor(max_workers=max(256, n_actors + 64))
+            snap_pool = ThreadPoolExecutor(max_workers=min(128, max(16, n_actors // 4)))
+            kill_pool = ThreadPoolExecutor(max_workers=min(64, max(16, n_actors // 8)))
     def _go(m: dict) -> None:
         op = m.get("op")
         try:
             if op == "bootstrap":
                 res = handle_bootstrap(m)
+                _ensure_pools(len(NS_PIDS))
             elif op == "exec":
                 res = handle_exec(m)
                 if res["ok"] and m.get("candidate_path"):
@@ -646,7 +674,7 @@ def main() -> None:
             elif op == "kill_actor" and m["actor"] in NS_PIDS:
                 res = {"ok": True, "killed": _kill_uids({NS_PIDS[m["actor"]][0]})}
             elif op == "capture_final":
-                stop_commands(pool, kill_pool)
+                stop_commands(pool, kill_pool, snap_pool)
                 res = handle_capture_final()
             else:
                 res = {"ok": False, "error": f"Unknown op: {op}"}
@@ -665,11 +693,16 @@ def main() -> None:
             elif op in ("bootstrap", "capture_final"):
                 _go(m)
             elif op == "kill_actor":
+                _ensure_pools()
                 kill_pool.submit(_go, m)
+            elif op == "snapshot":
+                _ensure_pools()
+                snap_pool.submit(_go, m)
             else:
+                _ensure_pools()
                 pool.submit(_go, m)
     finally:
-        stop_commands(pool, kill_pool)
+        stop_commands(pool, kill_pool, snap_pool)
         for anchor in ANCHORS: anchor.kill()
         for anchor in ANCHORS: anchor.wait()
 
@@ -814,6 +847,14 @@ class SwarmOrgSandbox:
             raise
 
     def _start(self) -> dict[str, Any]:
+        try:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            want = max(65536, self.population * 8)
+            target = want if hard == resource.RLIM_INFINITY else min(hard, max(soft, want))
+            if target > soft:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except (OSError, ValueError):
+            pass
         t0, sb = time.monotonic(), self.cfg["sandbox"]
         arm = ("solo" if self.population == 1 else "interactive") if self._portfolio else None
         mode = "solo" if arm == "solo" else "native"
@@ -829,6 +870,7 @@ class SwarmOrgSandbox:
                     masked[directory] = project["release_seconds"]
         mem_mb = compute_account_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
         container_mem_mb = compute_container_memory_mb(self.cfg, self.population, budget_mb=self.budget_mb)
+        run_mb = max(4, (self.population * 32 + 1023) // 1024)
         cmd = [
             "docker", "run", "-d", "--rm", "--name", self.name,
             "--label", "org.swarmorg.managed=true", "--label", f"org.swarmorg.owner-pid={os.getpid()}",
@@ -840,7 +882,7 @@ class SwarmOrgSandbox:
             "--security-opt=no-new-privileges", *_sec_opts(),
             f"--memory={container_mem_mb}m",
             f"--pids-limit={int(sb.get('pids_per_agent', 64)) * self.population + 128}",
-            "--tmpfs", "/run/swarmorg:rw,nosuid,nodev,size=4m,mode=0700",
+            "--tmpfs", f"/run/swarmorg:rw,nosuid,nodev,size={run_mb}m,mode=0700",
             "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=1m,mode=0700",
             "--tmpfs", f"/var/tmp/exports:rw,exec,nodev,size={int(sb.get('exports_tmpfs_mb', 1024))}m,mode=1777",
             self.image_id, "sleep", "infinity",
@@ -880,7 +922,7 @@ class SwarmOrgSandbox:
             "repository": self.inputs.get("repository"),
             "workspace_tmpfs_mb": int(sb.get("workspace_tmpfs_mb", 128)),
             "tmp_tmpfs_mb": int(sb.get("tmp_tmpfs_mb", 128)),
-        }, timeout=90.0)
+        }, timeout=max(90.0, 0.25 * self.population))
         if not boot.get("ok"):
             raise RuntimeError(f"execd bootstrap failed: {boot}")
         self.startup_seconds = round(time.monotonic() - t0, 3)
@@ -1026,11 +1068,12 @@ class SwarmOrgSandbox:
         return await self._call({"op": "kill_actor", "actor": actor}, 30)
 
     def export_final(self, out_dir: Path) -> dict[str, Any]:
-        res = self._call_sync({"op": "capture_final"}, timeout=120.0)
+        scale_timeout = max(120.0, 0.25 * self.population)
+        res = self._call_sync({"op": "capture_final"}, timeout=scale_timeout)
         if not res.get("ok"):
             raise RuntimeError(f"capture_final failed: {res}")
         with _export_file(out_dir / "final_state.json.gz") as fh:
-            subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=60)
+            subprocess.run(["docker", "exec", self.name, "cat", res["final_path"]], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=max(60, int(0.15 * self.population)))
         with _export_file(out_dir / "project.tar.gz") as fh:
             self._export_project(fh)
         if res.get("project_open_error") or res.get("project_open_count") != self._open_count:
@@ -1040,10 +1083,11 @@ class SwarmOrgSandbox:
         return res
 
     def _export_project(self, fh) -> None:
+        tar_timeout = max(120, int(0.25 * self.population))
         cmd = ["docker", "exec", self.name, "tar", "-C", "/var/tmp/exports"]
         comp = shutil.which("pigz") or shutil.which("gzip")
         if not comp:
-            subprocess.run([*cmd, "-czf", "-", "project"], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=120)
+            subprocess.run([*cmd, "-czf", "-", "project"], stdout=fh, stderr=subprocess.PIPE, check=True, timeout=tar_timeout)
             return
 
         # Tar can fill its stderr pipe before gzip sees EOF. Spool diagnostics
@@ -1052,7 +1096,7 @@ class SwarmOrgSandbox:
             [*cmd, "-cf", "-", "project"], stdout=subprocess.PIPE, stderr=err,
         ) as tar:
             try:
-                cp = subprocess.run([comp, "-1"], stdin=tar.stdout, stdout=fh, stderr=subprocess.PIPE, timeout=120)
+                cp = subprocess.run([comp, "-1"], stdin=tar.stdout, stdout=fh, stderr=subprocess.PIPE, timeout=tar_timeout)
                 tar.stdout.close()
                 if cp.returncode:
                     tar.kill()

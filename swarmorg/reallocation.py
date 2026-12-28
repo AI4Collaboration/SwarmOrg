@@ -228,10 +228,18 @@ def contact_alignment(groups, panel):
         valid = [late[a] == late[b] for a, b in pairs if a in late and b in late]
         return dict(eligible=len(valid), same=sum(valid), rate=sum(valid)/len(valid) if valid else None)
 
+    def clique_matches(cliques):
+        elig = same = 0
+        for group in cliques:
+            labels = [late[a] for a in group if a in late]
+            m = len(labels)
+            elig += m * (m - 1) // 2
+            same += sum(c * (c - 1) // 2 for c in Counter(labels).values())
+        return dict(eligible=elig, same=same, rate=same / elig if elig else None)
+
     return dict(reciprocal=matches(groups["early"]),
-                within_component=matches(pair for group in groups["early_components"]
-                                         for pair in combinations(group, 2)),
-                all_pairs=matches(combinations(late, 2)))
+                within_component=clique_matches(groups["early_components"]),
+                all_pairs=clique_matches([late]))
 
 
 def switch_counts(candidates):

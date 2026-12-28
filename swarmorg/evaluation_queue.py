@@ -1,5 +1,6 @@
 """Cohort-local public evaluation and interruptible, model-free waiting."""
 import asyncio
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from functools import lru_cache
 from hashlib import sha256
@@ -197,7 +198,10 @@ class EvaluationQueue:
         self.owners = {}
         self.pending = Counter()
         self._inflight = {}  # job ID -> enqueue time in the progress journal
-        self._changes = {a: {} for a in bus.actors}
+        self._change_seq = 0
+        self._task_totals = {t: Counter() for t in self.board.projects}
+        self._task_waits = {t: [] for t in self.board.projects}
+        self._actor_cursor = {}
         self._duplicates = set()
         self._followers = {}
         comms = registration.get("comms", {})
@@ -288,13 +292,37 @@ class EvaluationQueue:
                 "seconds_remaining": max(0, math.ceil(self.horizon - elapsed))}
 
     def _record(self, task, *, wait_seconds=0, **counts):
-        # A job can enter and leave the queue between two decisions. Keep
-        # only per-reader project aggregates, never a second event log.
-        for changes in self._changes.values():
-            row = changes.setdefault(task, Counter())
-            row.update(counts)
-            if wait_seconds:
-                row["max_queue_wait_seconds"] = max(row["max_queue_wait_seconds"], wait_seconds)
+        # O(1) prefix-sum updates per project, independent of cohort population N.
+        self._change_seq += 1
+        if counts:
+            self._task_totals[task].update(counts)
+        if wait_seconds:
+            self._task_waits[task].append((self._change_seq, wait_seconds))
+
+    def _consume_changes(self, actor):
+        prev_seq, prev_totals = self._actor_cursor.get(actor, (0, None))
+        if prev_seq == self._change_seq:
+            return None
+        changes = {}
+        snap = {}
+        for task, cur in self._task_totals.items():
+            if cur:
+                snap[task] = cur.copy()
+            old = prev_totals.get(task) if prev_totals else None
+            row = {}
+            for k, v in cur.items():
+                diff = v - (old[k] if old else 0)
+                if diff:
+                    row[k] = float(diff) if k == "public_team_delta" else diff
+            waits = self._task_waits[task]
+            if waits and waits[-1][0] > prev_seq:
+                idx = bisect_right(waits, (prev_seq, math.inf))
+                if idx < len(waits):
+                    row["max_queue_wait_seconds"] = max(w for _, w in waits[idx:])
+            if row:
+                changes[task] = row
+        self._actor_cursor[actor] = (self._change_seq, snap)
+        return changes or None
 
     def tool_updates(self, actor, result, *, opens=(), reply_ns=None):
         """Deliver compact changes since this member's previous tool reply."""
@@ -303,11 +331,7 @@ class EvaluationQueue:
         # message or submission receipt must not silently drop it.
         if self._badges and "notifications" not in result and (badge := self.bus.unread_badge(actor)):
             updates["notifications"] = badge
-        if changes := self._changes[actor]:
-            self._changes[actor] = {}
-            for row in changes.values():
-                if "public_team_delta" in row:
-                    row["public_team_delta"] = float(row["public_team_delta"])
+        if changes := self._consume_changes(actor):
             updates["portfolio"]["since_last_reply"] = changes
         pending = self._delivered[actor]
         turn = self.turns.get(actor, 0)
@@ -482,8 +506,8 @@ class EvaluationQueue:
             self._delivered[actor].append(jid)
             for follower in self._followers.get(jid, ()):
                 self._delivered[follower].append(jid)
-            for signal in self.wake.values():
-                signal.set()
+            for a in self.active:
+                self.wake[a].set()
         finally:
             # A delivery can happen between the watchdog's final two samples
             # even when all participants have already exited.

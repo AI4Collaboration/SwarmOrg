@@ -97,6 +97,8 @@ def _allocation(projects, actors, cutoff, work, *, personal_cutoffs=None, min_pe
             coverage["labeled"] += 1
     eligible = [a for a in actors if min(c.total() for c in halves[a]) >= min_per_half]
     pooled = [sum((halves[a][i] for a in eligible), Counter()) for i in range(2)]
+    mean_late = ({p: mean(halves[b][1][p] / halves[b][1].total() for b in eligible) for p in projects}
+                 if len(eligible) >= 3 else {})
     members, observed, null = {}, [], []
     for a, windows in halves.items():
         early, late = map(_mode, windows)
@@ -104,7 +106,7 @@ def _allocation(projects, actors, cutoff, work, *, personal_cutoffs=None, min_pe
         if a in eligible and len(eligible) >= 3 and early:
             observed.append(windows[1][early] / windows[1].total())
             # Mean over all reassignments of intact late histories, including identity.
-            null.append(mean(halves[b][1][early] / halves[b][1].total() for b in eligible))
+            null.append(mean_late[early])
             stable = early == late
             for c, total in zip(windows, pooled):
                 peers = total - c
@@ -141,10 +143,11 @@ def _continuity(rows, actors):
             profiles[a] = pair
     result = dict(eligible=list(profiles), observed=None, shuffled=None, excess=None)
     if len(profiles) >= 3:
-        def overlap(a, b):
-            return sum(x * y for x, y in zip(profiles[a][0], profiles[b][1]))
-        own = mean(overlap(a, a) for a in profiles)
-        null = mean(overlap(a, b) for a in profiles for b in profiles)
+        n_proj = len(rows)
+        own = mean(sum(x * y for x, y in zip(pair[0], pair[1])) for pair in profiles.values())
+        mean_early = [mean(pair[0][k] for pair in profiles.values()) for k in range(n_proj)]
+        mean_late = [mean(pair[1][k] for pair in profiles.values()) for k in range(n_proj)]
+        null = sum(x * y for x, y in zip(mean_early, mean_late))
         result.update(observed=own, shuffled=null, excess=own - null)
     return result
 

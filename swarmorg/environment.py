@@ -14,7 +14,8 @@ def _config(tasks, config, population):
     # inference, context, credentials and any provider-side spending limits.
     cfg.update(portfolio_tasks=list(tasks), interaction_arm="interactive", external_agent=True,
                models={"external-agent": {"model_id": "external-agent"}}, api_base="", prompt_cache="off")
-    if type(population) is not int or not 1 <= population <= settings.validate_limits(cfg):
+    settings.validate_limits(cfg)
+    if type(population) is not int or population < 1:
         raise ValueError("Invalid population for the configured limits")
     if population == 1:
         settings.set_solo(cfg)
