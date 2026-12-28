@@ -115,7 +115,7 @@ The example limits each participant to 45 seconds of cumulative shell time per r
 
 The separate ablation uses the two limits in `config.json` under `turn_ablation.arms`. Each pair holds model, task, population and repetition fixed. Both arms start independently with their own stated limit, private histories, messages, files and cache keys. There is no continuation from turn 50. The ablation has separate matrix fingerprints and cannot reuse other archives.
 
-Choose any registered study aliases or explicitly select the additional aliases `terra` (`openai/gpt-6.1-terra`) and `sol` (`openai/gpt-6.1-sol`). Configure the gateway and key as described above. Keep the key and all output outside Git.
+Choose any registered study aliases or explicitly select the additional aliases `terra` (`openai/gpt-6.1-terra`) and `sol` (`openai/gpt-6.2-sol`). Configure the gateway and key as described above. Keep the key and all output outside Git.
 
 ### Two-person connectivity and tool check
 

@@ -13,7 +13,7 @@
   },
   "portfolio_main": {"solo": 1, "interactive": 8},
   "portfolio_extra_models": {
-    "sonnet": { "model_id": "anthropic/claude-sonnet-5.5" },
+    "sonnet": { "model_id": "anthropic/claude-sonnet-5.6" },
     "astra": { "model_id": "openai/gpt-6.3-astra" }
   },
   "turn_ablation": {
@@ -21,7 +21,7 @@
     "smoke_population": 2,
     "extra_models": {
       "terra": { "model_id": "openai/gpt-6.1-terra" },
-      "sol": { "model_id": "openai/gpt-6.1-sol" }
+      "sol": { "model_id": "openai/gpt-6.2-sol" }
     }
   },
   "focused": {
@@ -36,7 +36,7 @@
   "oss_only": true,
   "models": {
     "haiku":         { "model_id": "anthropic/claude-haiku-5.5" },
-    "opus":          { "model_id": "anthropic/claude-opus-5.5" },
+    "opus":          { "model_id": "anthropic/claude-opus-5.6" },
     "hydrogen":      { "model_id": "google/gemini-4-hydrogen" },
     "neon":          { "model_id": "google/gemini-4-neon" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
@@ -45,7 +45,7 @@
     "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
     "lightning":     { "model_id": "nvidia/nemotron-3.5-lightning" }
   },
-  "thinking_level": "none",
+  "thinking_level": "high",
   "max_output_tokens": 65536,
   "max_turns_per_agent": 50,
   "cohort_seconds": 7200,

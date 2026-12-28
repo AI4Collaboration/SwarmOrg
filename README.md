@@ -39,7 +39,9 @@ The [design](examples/size-pilot.json) maps minimum team sizes to grader counts;
 
 ## Connect your agent
 
-Create `../my_adapter.py` alongside the checkout. Adapt the import and constructor to your agent. SwarmOrg calls the factory once per member and keeps its returned function for that member’s turns.
+For an OpenAI-compatible gateway such as AxonHub, pass `--agent swarmorg.axonhub_agent` with `OPENAI_BASE_URL` and `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE`); it enables `high` reasoning (`SWARMORG_THINKING_LEVEL`), prefix cache hints (`SWARMORG_PROMPT_CACHE=axonhub`) and `record_api` usage telemetry automatically.
+
+To connect a custom runtime, create `../my_adapter.py` alongside the checkout. Adapt the import and constructor to your agent. SwarmOrg calls the factory once per member and keeps its returned function for that member’s turns.
 
 ```python
 from my_agent import Agent

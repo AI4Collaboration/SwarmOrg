@@ -194,7 +194,8 @@ class TurnAblationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received), 8)
         for turns in [50, 60]:
             for alias in self.aliases:
-                self.assertEqual(sum(model == f"openai/gpt-6.1-{alias}" and f"up to {turns} turns" in message
+                expected_id = self.cfg["turn_ablation"]["extra_models"][alias]["model_id"]
+                self.assertEqual(sum(model == expected_id and f"up to {turns} turns" in message
                                      for model, message in received), 2)
         self.assertEqual(paired.compare(self.root)["counts"], {"matched": 2})
         self.assertEqual(len(list(self.root.rglob("*.archive.json"))), 4)

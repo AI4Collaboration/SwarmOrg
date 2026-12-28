@@ -1534,7 +1534,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(orphan.read_bytes(), b"partial")
 
     async def test_native_default_reasoning_and_repeats_reuse_first_attempt(self):
-        self.assertEqual(self.cfg["thinking_level"], "none")
+        self.assertEqual(self.cfg["thinking_level"], "high")
         one = self.plan(tasks=["open-heilbronn-triangle"], repeats=1)
         three = self.plan(tasks=["open-heilbronn-triangle"], repeats=3)
         self.assertEqual([r["repeat"] for r in three], [1, 2, 3])
@@ -1559,8 +1559,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen_reqs), 32)
         self.assertEqual(len({req["prompt_cache_key"] for req in seen_reqs}), 32)
         for req in seen_reqs:
-            self.assertNotIn("reasoning", req)
-            self.assertNotIn("reasoning_effort", req)
+            self.assertEqual(req["reasoning_effort"], "high")
+            self.assertEqual(req["reasoning"], {"effort": "high", "summary": "auto"})
 
     async def test_openrouter_session_stays_with_one_actor_across_turns_and_http_retries(self):
         self.cfg["api_base"] = "https://openrouter.ai/api/v1"

@@ -168,8 +168,8 @@ class MinimalSettings(unittest.TestCase):
         cfg = settings.load_config("examples/portfolio-t50-coverage.json")
         original = deepcopy(cfg)
         bundles = json.loads(Path("examples/portfolio-bundles.json").read_bytes())
-        models = dict(opus="anthropic/claude-opus-5.5", sonnet="anthropic/claude-sonnet-5.5",
-                      astra="openai/gpt-6.3-astra", sol="openai/gpt-6.1-sol")
+        models = dict(opus="anthropic/claude-opus-5.6", sonnet="anthropic/claude-sonnet-5.6",
+                      astra="openai/gpt-6.3-astra", sol="openai/gpt-6.2-sol")
         rotated, _ = portfolio_coverage.plan_coverage(cfg, list(models), bundles)
         self.assertEqual([b["deployment"] for b in rotated["blocks"]], list(models.values()))
         common = {}

@@ -256,6 +256,58 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reallocation.analyze(archive)["model_identity"], "external")
         self.assertEqual(episodes.analyze(sealed)["runs"][0]["cell"], first["id"])
 
+    async def test_builtin_axonhub_agent_enforces_high_reasoning_and_records_telemetry(self):
+        import gzip
+        from unittest.mock import AsyncMock
+        from swarmorg import analyze, axonhub_agent
+        path = self.design(models=["sol", "astra"], populations=[1, 2, 3], stagger_seconds=0)
+        data = pilot.plan(path)
+        cell = next(c for c in data["cells"] if c["model"] == "sol" and c["population"] == 1)
+        seen_reqs = []
+
+        async def fake_chat(req):
+            seen_reqs.append(dict(req))
+            turn = sum(1 for m in req["messages"] if m["role"] == "tool")
+            msg = ({"role": "assistant", "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function",
+                                    "function": {"name": "project_status", "arguments": "{}"}}]}
+                   if turn == 0 else {"role": "assistant", "content": "All done."})
+            return {
+                "model": "openai/gpt-6.2-sol",
+                "choices": [{"message": msg, "finish_reason": "tool_calls" if turn == 0 else "stop"}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150,
+                          "prompt_tokens_details": {"cached_tokens": 80}},
+                "_timing": {"http_ms": 42.5, "backoff_ms": 0.0},
+            }
+
+        axonhub_agent._CLIENTS.clear()
+        with patch.dict("os.environ", {"OPENAI_BASE_URL": "https://lmportal.iefbr14.xyz/v1"}), \
+             patch.object(axonhub_agent.settings, "resolve_api_key", return_value="fixture-key"), \
+             patch.object(axonhub_agent.ChatClient, "chat_completion", side_effect=fake_chat), \
+             patch.object(run, "SwarmOrgSandbox") as sb_cls, \
+             patch.object(run, "sandbox_budget_mb", return_value=16384):
+            sb = sb_cls.return_value
+            sb.start.return_value = {"image_id": "fixture", "public_sha256": "public"}
+            sb.kill_actor = AsyncMock()
+            sb.export_final.side_effect = lambda d: (
+                (d / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}')),
+                (d / "project.tar.gz").write_bytes(gzip.compress(bytes(64))),
+                {"project_open_count": 0, "project_close_write_count": 0},
+            )[-1]
+            bind = lambda m, s, b: (lambda member, prompt, tools: axonhub_agent.make_agent(
+                member, prompt, tools, model=m, seed=s, bundle=b))
+            res = await pilot.run_cell(bind, design=path, manifest=data, cell_id=cell["id"], out=self.out)
+        self.assertTrue(res["complete"], res["errors"])
+        self.assertEqual(len(seen_reqs), 2)
+        for req in seen_reqs:
+            self.assertEqual(req["reasoning_effort"], "high")
+            self.assertEqual(req["reasoning"], {"effort": "high", "summary": "auto"})
+        self.assertEqual(res["usage"]["Research01"]["tokens"], 300)
+        self.assertEqual(res["usage"]["Research01"]["cached_tokens"], 160)
+        rep = analyze.analyze_cohort(self.out / cell["id"], include_scores=True, audit_turns=True)
+        self.assertIn("subscores", rep)
+        self.assertEqual(rep["subscores"]["public"]["code_mean"], 0.0)
+
     @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
         path = self.design(models=["custom"], populations=[2, 3], stagger_seconds=0)

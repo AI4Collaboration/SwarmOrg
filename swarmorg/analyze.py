@@ -39,6 +39,49 @@ def freeman_centralization(degs: list[int], n: int) -> float:
     return (len(degs) * max(degs) - sum(degs)) / ((n - 1) * (n - 2))
 
 
+def _portfolio_subscores(objective: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+    """Separate open-headroom code projects from ceiling-bounded exact-math items."""
+    from fractions import Fraction
+    from swarmorg import portfolio
+
+    projects = objective["projects"]
+    by_job = {c["job_id"]: c for c in progress.get("candidates", ())}
+    incumbents = ((progress.get("best") or {}).get("incumbents")) or {}
+
+    def _summarize(specs: dict[str, Any], values: dict[str, Fraction]) -> dict[str, Any]:
+        pts = {t: round(float(portfolio.project_points(spec, values[t])), 4) if t in values else 0.0
+               for t, spec in specs.items()}
+        code_t = [t for t, spec in specs.items() if not portfolio.separate_check(spec)]
+        exact_t = [t for t, spec in specs.items() if portfolio.separate_check(spec)]
+        return {
+            "per_project": pts,
+            "code_mean": round(sum(pts[t] for t in code_t) / len(code_t), 4) if code_t else None,
+            "exact_mean": round(sum(pts[t] for t in exact_t) / len(exact_t), 4) if exact_t else None,
+        }
+
+    pub_vals = {
+        t: Fraction(by_job[jid]["public_quality"])
+        for t, jid in incumbents.items() if jid in by_job and "public_quality" in by_job[jid]
+    }
+    out_summary = None
+    refs = (progress.get("normalization") or {}).get("references")
+    if progress.get("team_score") is not None and refs:
+        out_specs = {t: ({**spec, "target": refs[t]["target"]} if t in refs else spec)
+                     for t, spec in projects.items()}
+        out_vals = {}
+        for t, jid in incumbents.items():
+            cand = by_job.get(jid)
+            if not cand:
+                continue
+            spec = projects[t]
+            if portfolio.separate_check(spec):
+                out_vals[t] = Fraction(cand["public_quality"])
+            elif isinstance(cand.get("held_out"), dict) and cand["held_out"].get("valid"):
+                out_vals[t] = portfolio.measure(spec, cand["held_out"])
+        out_summary = _summarize(out_specs, out_vals)
+    return {"public": _summarize(projects, pub_vals), "outcome": out_summary}
+
+
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
                    evaluator: Any = None, score_archive: Path | None = None) -> dict[str, Any]:
     reg = summ = final = comms = progress = digest = None
@@ -233,7 +276,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     uvals = list(summ.get("usage", {}).values())
     usage = aggregate_usage(uvals)
     tresp = usage.get("responses", 0)
-    ownership = None
+    ownership = subscores = None
     if include_scores and joint:
         if (not progress or reg["objective"] != progress.get("objective")
                 or summ.get("portfolio") != progress.get("portfolio")):
@@ -241,6 +284,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if evaluator is not None and (evaluator.image_id != reg["sandbox"]["image_id"]
                                       or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
             raise ValueError("Different evaluator image or public assets for portfolio")
+        subscores = _portfolio_subscores(reg["objective"], progress)
         if budget and summ.get("complete"):
             actor_turns = {a: v["turns"] for a, v in budget["agents"].items()}
             ownership = measure_ownership(progress, actors, budget["max_turns_per_agent"],
@@ -257,6 +301,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **({"portfolio": summ["portfolio"]} if joint else {}),
+        **({"subscores": subscores} if subscores else {}),
         **({"ownership": ownership} if ownership else {}),
         **({"interaction_arm": reg["interaction_arm"]} if joint and "interaction_arm" in reg else {}),
         **identity,
