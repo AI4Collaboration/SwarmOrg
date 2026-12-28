@@ -89,7 +89,7 @@ The default [configuration](../config.json) opens all projects immediately and k
 
 ## Runtime limits
 
-The size pilot allows up to 50 responses per member and 7,200 seconds per team, with a 600-second idle watchdog. Each bash call has a 30-second limit. Bash calls in the same response run in order with a combined 45-second budget. Excess calls return exit code 125. Status, wait and messaging do not consume shell time. A final answer ends that member’s participation. Ten consecutive identical tool turns trigger the loop guard.
+The size pilot allows up to 50 responses per member and 7,200 seconds per team, with a 600-second idle watchdog and a 25-second initial member arrival stagger (`stagger_seconds`; solo starts immediately). Each bash call has a 30-second limit. Bash calls in the same response run in order with a combined 45-second budget. Excess calls return exit code 125. Status, wait and messaging do not consume shell time. A final answer ends that member’s participation. Ten consecutive identical tool turns trigger the loop guard.
 
 Host capacity depends on Docker limits, available memory and the number of concurrent teams. Run `python3.12 scripts/check-pilot` on the intended machine. It starts a temporary sandbox for each unique bundle and population, checks every member's files and directory permissions, then closes the sandbox. Memory accounting reserves space for the graders. This test makes no inference requests and does not measure provider capacity.
 

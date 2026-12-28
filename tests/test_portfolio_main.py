@@ -65,6 +65,7 @@ class Design(unittest.TestCase):
         self.assertEqual(plan["populations"], dict(solo=1, interactive=8))
         self.assertTrue(plan["minimal_comms"])
         self.assertEqual(plan["portfolio"]["dev_case_workers"], 2)
+        self.assertEqual(plan["portfolio"]["stagger_seconds"], 25)
         self.assertTrue(plan["portfolio"]["separate_local_checks"])
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dry"
         self.assertEqual(len(study.preflight(root, plan, jobs)[0]), 24)

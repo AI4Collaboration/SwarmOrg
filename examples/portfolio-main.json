@@ -12,6 +12,7 @@
     "dev_case_workers": 2,
     "separate_local_checks": true,
     "delivery_delay_seconds": 5,
+    "stagger_seconds": 25,
     "max_pending_per_member": 2,
     "release_seconds": {},
     "targets": {},

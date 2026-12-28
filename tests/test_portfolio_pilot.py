@@ -29,8 +29,15 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("swarmorg.settings.make_client", side_effect=AssertionError("No provider")))
         self.enterContext(patch("swarmorg.settings.resolve_api_key", side_effect=AssertionError("No credentials")))
 
-    def design(self, **kwargs):
-        self.path.write_text(json.dumps(dict(self.spec, **kwargs)))
+    def design(self, *, stagger_seconds=None, **kwargs):
+        spec = dict(self.spec, **kwargs)
+        if stagger_seconds is not None:
+            cfg = json.loads(Path(spec["config"]).read_bytes())
+            cfg["portfolio"]["stagger_seconds"] = stagger_seconds
+            cfg_path = self.root / "pilot-cfg.json"
+            cfg_path.write_text(json.dumps(cfg))
+            spec["config"] = str(cfg_path)
+        self.path.write_text(json.dumps(spec))
         return self.path
 
     def test_exact_product_and_real_inputs_at_every_size(self):
@@ -217,7 +224,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
     async def test_run_cell_seals_identity_limits_and_usage_without_docker(self):
         import gzip
         from unittest.mock import AsyncMock
-        path = self.design(models=["custom"], populations=[2, 3])
+        path = self.design(models=["custom"], populations=[2, 3], stagger_seconds=0)
         data = pilot.plan(path)
         first, second, *_ = data["cells"]
 
@@ -251,7 +258,7 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
 
     @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
-        path = self.design(models=["custom"], populations=[2, 3])
+        path = self.design(models=["custom"], populations=[2, 3], stagger_seconds=0)
         data = pilot.plan(path)
         first, second, *_ = data["cells"]
 
