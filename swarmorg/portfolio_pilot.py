@@ -455,6 +455,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
             if axonhub:
                 caps["gateway"] = mod.pilot_profile(cell["model"])
                 caps["admission"] = "http_attempt"
+                caps["max_cell_attempts"] = max_attempts
             cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
             if cell["id"] in retry:

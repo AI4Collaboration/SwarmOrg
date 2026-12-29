@@ -120,7 +120,12 @@ def pilot_profile(model: str) -> dict:
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
     if max_tokens < 1:
         raise ValueError("SWARMORG_MAX_OUTPUT_TOKENS must be positive")
+    max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "10"))
+    request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
+    if max_retries < 1 or not math.isfinite(request_timeout) or request_timeout <= 0:
+        raise ValueError("Expected positive SWARMORG_MAX_RETRIES and finite positive SWARMORG_REQUEST_TIMEOUT")
     return dict(endpoint_sha256=sha256(base.encode()).hexdigest(), deployment=deployment,
+                http_attempts=max_retries, request_timeout_seconds=request_timeout,
                 protocol="messages" if messages else "chat/completions", http2_enabled=_http2(),
                 response_ids=sorted(_expected_anthropic_ids(deployment) if messages else response_ids(deployment)),
                 requested_tier=None if messages else resolve_service_tier(),
@@ -506,10 +511,8 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     model_id = profile["deployment"]
     effort = profile["thinking_level"]
     max_tokens = profile["max_output_tokens"]
-    max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "10"))
-    request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
-    if max_retries < 1 or not math.isfinite(request_timeout) or request_timeout <= 0:
-        raise ValueError("Expected positive SWARMORG_MAX_RETRIES and finite positive SWARMORG_REQUEST_TIMEOUT")
+    max_retries = profile["http_attempts"]
+    request_timeout = profile["request_timeout_seconds"]
 
     if profile["protocol"] == "messages":
         return _make_anthropic_step(

@@ -1,0 +1,105 @@
+from io import BytesIO
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from swarmorg import axonhub_agent, scale_report as sr
+
+
+def event(score, pos=1, actor="a", turn=1):
+    return dict(key=str(score), value=float(score), exact=str(score), status="computed",
+                actor=actor, turn=turn, responses=pos, tokens=pos * 5, elapsed_ms=pos * 10,
+                candidate_sha256=f"hash{score}-{pos}")
+
+
+def make(n, *points, direction="maximize"):
+    return dict(population=n, model="astra", seed=1, task="example", objective={}, gateway={},
+                direction=direction, image="same", responses=n * 16, tokens=n * 80, elapsed_ms=n * 160,
+                candidates=points, best_so_far=points, best=points[-1] if points else None)
+
+
+class ScaleReportTests(unittest.TestCase):
+    def test_effective_transport_settings_are_registered(self):
+        with patch.dict(os.environ, {"OPENAI_BASE_URL": "https://example.invalid/v1",
+                                    "SWARMORG_MAX_RETRIES": "12", "SWARMORG_REQUEST_TIMEOUT": "240",
+                                    "SWARMORG_HTTP2": "0"}, clear=True):
+            p = axonhub_agent.pilot_profile("astra")
+            self.assertEqual(p["http_attempts"], 12)
+            self.assertEqual(p["request_timeout_seconds"], 240)
+            self.assertFalse(p["http2_enabled"])
+            os.environ["SWARMORG_REQUEST_TIMEOUT"] = "inf"
+            with self.assertRaises(ValueError):
+                axonhub_agent.pilot_profile("astra")
+
+    def test_larger_beats_16_but_loses_to_32(self):
+        a = make(16, event(100))
+        b = make(32, event(70), event(200, 257))
+        c = make(64, event(101), event(102, 512), event(103, 513, actor="b"))
+        c["candidates"] += (event(102, 514),)
+        result = sr.block([a, b, c])
+        ab, ac, bc, envelope = result["comparisons"]
+        self.assertEqual(ab["full"]["outcome"], "win")
+        for axis in ("tokens", "responses", "elapsed_ms"):
+            self.assertEqual(ab[axis]["outcome"], "loss")
+        self.assertEqual(ac["better_records"], 3)
+        self.assertEqual(ac["better_record_authors"], 2)
+        self.assertEqual(ac["better_bounds"], 3)
+        self.assertEqual(ac["better_candidates"], 4)
+        self.assertEqual(bc["full"]["outcome"], "loss")
+        self.assertEqual(envelope["better_records"], 0)
+        self.assertEqual(envelope["responses"]["outcome"], "win")
+        self.assertEqual(result["common"]["responses"]["cap"], 256)
+
+    def test_sensitivity_and_exact_ties(self):
+        a = make(16, event(10000), direction="minimize")
+        b = make(32, event(9999), direction="minimize")
+        c = make(64, event(9990), direction="minimize")
+        ab, ac, *_ = sr.block([a, b, c])["comparisons"]
+        self.assertTrue(ab["full"]["gain_at_least_1bp"])
+        self.assertFalse(ab["full"]["gain_at_least_10bp"])
+        self.assertTrue(ac["full"]["gain_at_least_10bp"])
+        self.assertEqual(sr._change(a["best"], a["best"], "minimize")["outcome"], "tie")
+
+    def test_missing_and_unmatched(self):
+        a, b, c = make(16), make(32, event(20)), make(64)
+        c["tokens"] = None
+        ab, ac, bc, _ = sr.block([a, b, c])["comparisons"]
+        self.assertEqual(ab["full"]["outcome"], "larger_only")
+        self.assertEqual(ac["full"]["outcome"], "neither_verified")
+        self.assertEqual(ac["tokens"]["outcome"], "missing_usage")
+        self.assertEqual(bc["full"]["outcome"], "smaller_only")
+        for rows in ([a, b], [a, a, c], [a, b, dict(c, image="other")]):
+            with self.assertRaises(ValueError):
+                sr.block(rows)
+
+    def test_prefix_plateau_and_late_entry(self):
+        run = make(16, event(50, 65), event(100, 129))
+        run["candidates"] += (event(99, 220),)
+        p = sr.prefixes(run, 16)
+        self.assertEqual([p[t-1]["status"] for t in (4, 8, 12, 16)],
+                         ["first_later", "improved", "continued_flat", "no_later_verified_candidate"])
+        self.assertEqual(p[7]["later_verified"], 2)
+        self.assertEqual(p[7]["remaining"]["gain"], 50)
+        self.assertFalse(sr.prefixes(dict(run, responses=221), 16)[-1]["reached"])
+        self.assertEqual(sr.prefixes(make(16), 16)[-1]["status"], "no_verified_result")
+
+    def test_author_prefix_handles_duplicate_by_slower_member(self):
+        run = make(2, event(60, 2, turn=2))
+        body = [dict(actor="a", turn=1, response_tokens=1), dict(actor="a", turn=2, response_tokens=1),
+                dict(actor="a", turn=2, candidate_sha256="hash60-2"),
+                dict(actor="b", turn=1, response_tokens=1), dict(actor="b", turn=1, candidate_sha256="hash60-2")]
+        log = BytesIO(b"{}\n" + b"\n".join(json.dumps(row).encode() for row in body))
+        out = sr.by_turn(dict(run, responses=3), log, 2)
+        self.assertEqual(out["author_prefix"][0]["best"]["actor"], "b")
+        self.assertEqual(out["turn_histogram"], {1: 1, 2: 1})
+        self.assertEqual(out["verified_authors"], 2)
+
+    def test_requires_complete_matrix_and_priority(self):
+        with patch.object(sr.evidence, "archive_targets", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "Missing 18"):
+                sr.report(None)
+        with patch.object(sr.evidence, "archive_targets", return_value=["fake"]), patch.object(
+                sr, "_score_archive", return_value={"id": "x", "gateway": {}}):
+            with self.assertRaisesRegex(ValueError, "priority"):
+                sr.report(None)
