@@ -119,8 +119,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg = load_config()
         cfg["api_base"] = "https://gateway.invalid/v1"
         full = build_suite_plan(cfg=cfg, models=select_models(cfg))
-        subset = build_suite_plan(cfg=cfg, models=select_models(cfg, ["haiku"]), populations=[16], repeats=1)
-        self.assertEqual(subset, [r for r in full if r["alias"] == "haiku" and r["population"] == 16 and r["repeat"] == 1])
+        subset = build_suite_plan(cfg=cfg, models=select_models(cfg, ["opus"]), populations=[16], repeats=1)
+        self.assertEqual(subset, [r for r in full if r["alias"] == "opus" and r["population"] == 16 and r["repeat"] == 1])
         model = subset[0]["model_cfg"]["model_id"]
         with patch.object(ChatClient, "chat_completion", return_value=answer(model=model)):
             await execute_matrix(rows=subset[:1], cfg=cfg, api_key="fixture", out_root=self.root, allow_paid=True)
@@ -174,23 +174,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 630))
-        self.assertEqual(plan["max_agent_turns"], 1_814_400)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 540))
+        self.assertEqual(plan["max_agent_turns"], 1_555_200)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
                          (50, 7200, 600))
         self.assertEqual((plan["command_timeout_seconds"], plan["request_timeout_seconds"]), (30, 300))
         self.assertEqual(plan["terminal_deadlines"], {})
-        self.assertEqual(plan["pending_cohorts"], 630)
+        self.assertEqual(plan["pending_cohorts"], 540)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 630)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 252, 64: 252, 128: 126})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 210, 2: 210, 3: 210})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 540)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 216, 64: 216, 128: 108})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 180, 2: 180, 3: 180})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 90 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"exact_math": 210, "docker_eval": 420})
+                         {"exact_math": 180, "docker_eval": 360})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["domain"] for r in plan["rows"]),
-                         {"Math & Combinatorics": 210, "Systems & Scheduling": 210, "Heuristic Algorithms": 210})
+                         {"Math & Combinatorics": 180, "Systems & Scheduling": 180, "Heuristic Algorithms": 180})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_formal_scope_and_explicit_populations(self):
@@ -314,11 +314,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(select_models(cfg, ["neon"]), select_models(cfg, ["google/gemini-4-neon"]))
         with self.assertRaises(ValueError):
             select_models(cfg, ["other/chat"])
-        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"opus": "anthropic/claude-haiku-5.5"},
-                        {"opus": "claude-haiku-5.5"}, {"opus": "gateway/haiku"},
+        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"ultra": "nvidia/nemotron-3.5-lightning"},
+                        {"ultra": "nemotron-3.5-lightning"}, {"ultra": "gateway/lightning"},
                         {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
                         {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
-                        {"neon": "gateway/a", "haiku": "gateway/A"}):
+                        {"neon": "gateway/a", "opus": "gateway/A"}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 select_models({**cfg, "model_map": mapping})
 
@@ -444,11 +444,11 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 7)
+        self.assertEqual(len(models), 6)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
-                         {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},
-                         {"default_models": ["haiku"]}, {"focused": {"populations": [1]}},
+                         {"models": {"opus": {"free_oss": True}}}, {"oss_only": False},
+                         {"default_models": ["opus"]}, {"focused": {"populations": [1]}},
                          {"pilot": {}}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 path.write_text(json.dumps(override))

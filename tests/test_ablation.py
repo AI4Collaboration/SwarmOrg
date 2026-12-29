@@ -41,11 +41,11 @@ class TurnAblationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(formal, plan["matrix_sha256"].values())
         self.assertEqual(self.cfg, original)
         self.assertEqual(original["max_turns_per_agent"], 50)
-        self.assertEqual(len(settings.select_models(original)), 7)
+        self.assertEqual(len(settings.select_models(original)), 6)
         with self.assertRaises(ValueError):
             settings.select_models(original, ["terra"])
         # Confirm that a study model's baseline cannot satisfy a formal cell.
-        main, _ = ablation.plan_arms(self.cfg, self.root, ["haiku"], populations=[16], repeats=1)
+        main, _ = ablation.plan_arms(self.cfg, self.root, ["opus"], populations=[16], repeats=1)
         self.assertNotEqual(main["matrix_sha256"]["50"], formal)
 
     def test_dry_run_is_read_only_and_the_smoke_task_is_selectable(self):

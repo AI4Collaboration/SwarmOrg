@@ -83,7 +83,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 `swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible gateway. Out of the box it enforces `high` reasoning, streams Anthropic Claude models via `/v1/messages` with `thinking={"type": "adaptive", "display": "summarized"}` + interleaved thinking signatures (so full summarized CoT is preserved rather than omitted) and OpenAI models via `/v1/chat/completions` (`reasoning_content`), routes prefix caching, verifies served-model identity, and records per-step `record_api` token/reasoning/cache/latency telemetry.
 
-All 12 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
+All 10 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
 
 | Group | Alias | Default `model_id` | Usage |
 |---|---|---|---|
@@ -92,8 +92,6 @@ All 12 supported model aliases are pre-mapped automatically in `swarmorg.axonhub
 | **Big-Run pilot (`size-pilot.json`)** | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
 | Extended portfolio / ablation | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](docs/experiments.md) |
 | Extended portfolio / ablation | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
-| Extended portfolio / ablation | `luna` | `openai/gpt-6-luna` | High-scale stress testing via custom `--design` |
-| Focused catalog | `haiku` | `anthropic/claude-haiku-5.5` | [`config.json`](config.json) focused suite |
 | Focused catalog | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |
 | Focused catalog | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](config.json) focused suite |
 | Focused catalog | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |

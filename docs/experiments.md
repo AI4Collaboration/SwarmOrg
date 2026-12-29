@@ -4,7 +4,7 @@ The [60-run size pilot](../README.md) uses the built-in gateway adapter (`swarmo
 
 ## Built-in gateway
 
-The generic runner uses the catalog in [config.json](../config.json). Preview with `python3.12 -m swarmorg.run --models haiku --tasks open-cap-set --populations 16 --repeats 1`. With `--portfolio`, all listed tasks share one objective. The general runner restricts its optional stress size to the configured subset. These restrictions are local to the gateway runner.
+The generic runner uses the catalog in [config.json](../config.json). Preview with `python3.12 -m swarmorg.run --models opus --tasks open-cap-set --populations 16 --repeats 1`. With `--portfolio`, all listed tasks share one objective. The general runner restricts its optional stress size to the configured subset. These restrictions are local to the gateway runner.
 
 For a separately approved collection, supply `--base-url` or `OPENAI_BASE_URL`, a private key file via `--key-file`, and a fresh `--out` outside Git. Keep credentials private. The generic runner requires `--formal`, explicit `--populations`, `--execute` and paid consent. Retain the same deployment map, image, inputs and output root for resumes. Check the selected model IDs, costs and rate limits before launch. Use `--help` on the specific runner for its controls.
 

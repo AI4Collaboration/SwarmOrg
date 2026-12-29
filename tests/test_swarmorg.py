@@ -51,7 +51,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertIs(cfg["oss_only"], True)
         models = select_models(cfg)
         self.assertEqual({m["model_id"] for m in models}, {
-            "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.6",
+            "anthropic/claude-opus-5.6",
             "google/gemini-4-neon",
             "deepseek/deepseek-v4.1-flash-1017",
             "moonshotai/kimi-k3.1-pro",

@@ -79,22 +79,16 @@ class RateTier:
 #   - Anthropic Claude 5.x (platform.claude.com/docs/en/about-claude/pricing):
 #       Opus 5.6 / 5.5: $4 in, $0.20 cache read, $5.00 5m cache write, $20 out (flat 1M)
 #       Sonnet 5.6 / 5.5: $2 in, $0.10 cache read, $2.50 5m cache write, $10 out (flat 1M)
-#       Haiku 5.5: $0.10 in (>100K: $0.20), $0.01 cache read, $0.125 cache write, $0.50 out
 #   - OpenAI GPT-6.x Standard Tier (developers.openai.com/api/docs/pricing):
 #       GPT-6.3-Astra: <=272K $8 in / $0.40 cached / $40 out; >272K $16 in / $0.80 cached / $60 out
 #       GPT-6.2-Sol / 6.1-Sol: <=272K $2 in / $0.10 cached / $10 out; >272K $4 in / $0.20 cached / $15 out
 #       GPT-6.1-Terra: <=272K $1 in / $0.05 cached / $5 out; >272K $2 in / $0.10 cached / $7.50 out
-#       GPT-6-Luna: <=272K $0.10 in / $0.01 cached / $0.50 out; >272K $0.20 in / $0.02 cached / $0.75 out
 DEFAULT_RATES: dict[str, RateTier] = {
     # Anthropic
     "claude-opus-5.6": RateTier(4.00, 0.20, 5.00, 20.00),
     "claude-opus-5.5": RateTier(4.00, 0.20, 5.00, 20.00),
     "claude-sonnet-5.6": RateTier(2.00, 0.10, 2.50, 10.00),
     "claude-sonnet-5.5": RateTier(2.00, 0.10, 2.50, 10.00),
-    "claude-haiku-5.5": RateTier(
-        0.10, 0.01, 0.125, 0.50,
-        long_context_threshold=100_000, long_input=0.20, long_cached_input=0.02, long_cache_write=0.25, long_output=0.50,
-    ),
     # OpenAI
     "gpt-6.3-astra": RateTier(
         8.00, 0.40, 8.00, 40.00,
@@ -112,10 +106,6 @@ DEFAULT_RATES: dict[str, RateTier] = {
         1.00, 0.05, 1.00, 5.00,
         long_context_threshold=272_000, long_input=2.00, long_cached_input=0.10, long_cache_write=2.00, long_output=7.50,
     ),
-    "gpt-6-luna": RateTier(
-        0.10, 0.01, 0.10, 0.50,
-        long_context_threshold=272_000, long_input=0.20, long_cached_input=0.02, long_cache_write=0.20, long_output=0.75,
-    ),
     # Additional catalog families (Google, DeepSeek, Moonshot, NVIDIA)
     "gemini-4-neon": RateTier(
         2.00, 0.20, 2.00, 12.00,
@@ -131,11 +121,9 @@ DEFAULT_RATES: dict[str, RateTier] = {
 ALIAS_TO_CANONICAL: dict[str, str] = {
     "opus": "claude-opus-5.6",
     "sonnet": "claude-sonnet-5.6",
-    "haiku": "claude-haiku-5.5",
     "astra": "gpt-6.3-astra",
     "sol": "gpt-6.2-sol",
     "terra": "gpt-6.1-terra",
-    "luna": "gpt-6-luna",
     "neon": "gemini-4-neon",
     "ds-v4.1-flash": "deepseek-v4.1-flash-1017",
     "deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",

@@ -33,7 +33,7 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
         cfg = load_config()
         for alias, model in cfg["models"].items():
             mid = model["model_id"]
-            expected = ("session_id", "cache_control") if alias in ("opus", "haiku") else ("session_id",)
+            expected = ("session_id", "cache_control") if alias == "opus" else ("session_id",)
             self.assertEqual(prompt_cache.hint_fields("auto", ROUTER, mid), expected)
             self.assertEqual(prompt_cache.hint_fields("openrouter", GENERIC, mid), expected)
             self.assertEqual(prompt_cache.hint_fields("auto", GENERIC, mid), ("prompt_cache_key",))

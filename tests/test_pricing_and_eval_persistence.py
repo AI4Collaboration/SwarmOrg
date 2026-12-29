@@ -102,10 +102,16 @@ class PricingMathTests(unittest.TestCase):
                 mid = entry["model_id"]
                 self.assertNotIn("glm", alias.lower())
                 self.assertNotIn("glm", mid.lower())
-                self.assertNotEqual(alias, "ds-v4-flash")
-                self.assertNotEqual(mid, "deepseek/deepseek-v4-flash")
-                self.assertNotEqual(alias, "hydrogen")
-                self.assertNotEqual(mid, "google/gemini-4-hydrogen")
+                self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna"})
+                self.assertNotIn(
+                    mid,
+                    {
+                        "deepseek/deepseek-v4-flash",
+                        "google/gemini-4-hydrogen",
+                        "anthropic/claude-haiku-5.5",
+                        "openai/gpt-6-luna",
+                    },
+                )
                 provider = mid.split("/", 1)[0]
                 self.assertIn(provider, closed_providers | allowed_oss_providers, f"Unexpected provider for {alias}: {mid}")
                 canon, rate, basis = pricing.lookup_rate(alias)
@@ -121,6 +127,7 @@ class PricingMathTests(unittest.TestCase):
         for alias, mid in axonhub_agent.DEFAULT_MODELS.items():
             self.assertNotIn("glm", alias.lower())
             self.assertNotIn("glm", mid.lower())
+            self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna"})
             _, rate, _ = pricing.lookup_rate(alias)
             self.assertIsNotNone(rate, f"Missing rate for adapter model {alias}")
 

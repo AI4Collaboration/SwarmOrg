@@ -240,7 +240,7 @@ class PortfolioTests(unittest.TestCase):
     def test_cli_opt_in_dry_run_freezes_one_portfolio_and_never_creates_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "preview"
-            cmd = ["swarmorg-run", "--portfolio", "--tasks", CAP, GIRTH, "--models", "haiku",
+            cmd = ["swarmorg-run", "--portfolio", "--tasks", CAP, GIRTH, "--models", "opus",
                    "--populations", "16", "--repeats", "1", "--out", str(out)]
             with patch("sys.argv", cmd), redirect_stdout(io.StringIO()) as buffer:
                 self.assertEqual(run.main(), 0)
