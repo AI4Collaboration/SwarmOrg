@@ -51,7 +51,7 @@ For a smaller Docker host, exercise the largest team locally with a separate dia
 
 ```sh
 DESIGN=examples/size-pilot-terra-4graders.json
-python3.12 scripts/check-pilot --design "$DESIGN" --parallel 2
+python3.12 scripts/check-pilot --design "$DESIGN" --parallel auto
 python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
 ```
 
@@ -124,7 +124,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
 | `SWARMORG_MAX_RETRIES` | `10` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
-| `SWARMORG_CLIENT_MAX_INFLIGHT` | `256` | HTTP pool ceiling per Chat Completions model or Messages endpoint, in addition to scheduler step limits |
+| `SWARMORG_CLIENT_MAX_INFLIGHT` | auto for pilot Chat, otherwise `256` | Optional lower HTTP pool ceiling per Chat Completions model or Messages endpoint |
 | `SWARMORG_SERVICE_TIER` | unset | Optional Chat Completions request tier, `priority` for fast mode or `default` for standard. Unset omits the field. |
 | `SWARMORG_PRICE_TABLE` | — | Optional JSON string or path overriding per-1M-token USD reference rates in [`swarmorg/pricing.py`](swarmorg/pricing.py) |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
@@ -159,16 +159,17 @@ SWARMORG_THINKING_LEVEL=high \
 python3.12 -m swarmorg.portfolio_pilot \
   --agent swarmorg.axonhub_agent \
   --out ../pilot-results \
-  --max-inflight 64 \
+  --parallel auto \
   --execute --allow-paid
 
 # Offline completeness & timing audit (exits 0 once all 60 runs are verified)
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 ```
 
-- **Concurrency**. The default `--parallel auto` uses CPU and memory to admit teams. The default step ceiling is `max(128, forecast peak members)`. Use `--parallel`, `--max-active-members`, `--max-inflight` and `--rpm` to limit local demand.
-- **Provider limits**. Use `--model-limit MODEL=INFLIGHT[,RPM]` for a per-model step ceiling. One step can issue several HTTP attempts on retry. Review `reported_attempts` alongside `steps` and `http_429`.
-- **Retries**. `SWARMORG_MAX_RETRIES` caps total HTTP attempts per turn, including the first send. The default is 10. `--max-attempts` caps cell attempts across restarts, default 3. Transient retries preserve earlier evidence under `<cell>-attempt-XX`. Review failures before increasing a limit.
+- **Team admission** uses `--parallel auto` by default. It fills available CPU and memory slots with the earliest teams that fit, including their graders. A team waiting to retry releases its reservation. Use `--parallel 1` for strict serial order or `--max-active-members` to bound simultaneous participants.
+- **Request capacity** defaults to the larger of 128 and the largest member count that fits across simultaneous teams. `scripts/check-pilot` reports this as `auto_max_inflight`. Connections open on demand. Use `--max-inflight`, `--rpm` or `--model-limit MODEL=INFLIGHT[,RPM]` to apply tighter limits.
+- **AxonHub Chat Completions** counts each HTTP attempt against both rolling rate limits. Backoff holds no slots. A wave of 429 or 503 responses cuts concurrency once using the observed burst size. Clean responses increase it again. After repeated transport failures, one real request probes the route before the window doubles on successive clean batches. Other adapters retain step-based admission.
+- **Retries** allow up to 10 HTTP attempts per turn by default (`SWARMORG_MAX_RETRIES`, including the first send). `--max-attempts` limits cell attempts across restarts to 3 by default. Each transient retry preserves the old directory under `<cell>-attempt-XX`. Credentials, billing errors and the experiment deadline stop automatic replay.
 - **Resume**. The built-in adapter stores the deployment, gateway digest, tier and inference settings in each cell registration. Use a separate output directory when changing conditions. Reusing a seal checks the archive, registration and summary.
 - **Fast mode**. For a Chat Completions design, set `SWARMORG_SERVICE_TIER=priority`. The adapter keeps this request on retries and stops on an explicit downgrade. If the gateway omits the tier, the report records `unknown` and flags `service_tier_unconfirmed`. Check `requested_tiers` and `served_tiers` before attributing speed or cost to priority delivery. The bundled reference rates are standard estimates. Use an appropriate price table for a different tariff.
 

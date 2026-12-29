@@ -21,8 +21,75 @@ def no_delay(model):
 
 
 class TeamTests(unittest.IsolatedAsyncioTestCase):
+    def test_auto_fills_gaps_and_sizes_steps_for_uneven_completion(self):
+        cells = [dict(model="terra", population=n, bundle=1, graders=2, id=str(i))
+                 for i, n in enumerate((128, 64, 128, 8))]
+        sizes = dict(budget_mb=32*1024, per_cohort_mb={8: 8*1024, 64: 12*1024, 128: 16*1024})
+        with patch.object(scheduler.run, "_memory_plan", return_value=sizes), \
+                patch.object(scheduler.os, "cpu_count", return_value=2):
+            host = scheduler.TeamQueue(cells, {c["id"]: {} for c in cells})
+            capped = scheduler.TeamQueue(cells, {c["id"]: {} for c in cells}, max_active_members=136)
+        self.assertEqual(host.forecast()["peak_members"], 192)
+        # If the 64 finishes first, two 128s overlap. The wave forecast misses this.
+        self.assertEqual(host.auto_inflight, 256)
+        a, _ = host.take([], no_delay)
+        b, _ = host.take([a], no_delay)
+        c, _ = host.take([a], no_delay)
+        self.assertEqual([x["id"] for x in (a, b, c)], ["0", "1", "2"])
+        self.assertEqual(capped.auto_inflight, 136)
+        d, _ = capped.take([], no_delay)
+        e, _ = capped.take([d], no_delay)
+        self.assertEqual([d["population"], e["population"]], [128, 8])
+        self.assertEqual(capped.take([d, e], no_delay), (None, None))
+        self.assertEqual(capped.take([], no_delay)[0]["id"], "1")
+
+    async def test_retry_releases_memory_and_reenters_only_after_cooldown(self):
+        # Either team fits alone. A sleeping retry used to reserve the whole pool.
+        host = queue(parallel=2, memory_gib=16)
+        entered, cooled = asyncio.Event(), asyncio.Event()
+        started = []
+
+        async def pause(seconds):
+            self.assertEqual(seconds, 125)
+            await entered.wait()
+            cooled.set()
+
+        async def worker(cell):
+            name = cell["id"]
+            started.append(name)
+            if len(started) == 1:
+                return 125
+            if len(started) == 2:
+                self.assertEqual(name, "b-8")
+                entered.set()
+                await cooled.wait()
+            if name == "a-8":
+                self.assertTrue(cooled.is_set())
+
+        with patch.object(asyncio, "sleep", pause):
+            await asyncio.wait_for(scheduler.dispatch(host, worker, no_delay), 2)
+        self.assertCountEqual(started, [*host.cost, "a-8"])
+
+    def test_single_auto_slot_can_run_a_ready_model_during_a_route_cooldown(self):
+        host = queue(parallel=None, memory_gib=16)
+        self.assertEqual(host.parallel, 1)
+        ready, _ = host.take([], lambda model: 30 if model == "a" else 0)
+        self.assertEqual(ready["id"], "b-8")
+
+    async def test_explicit_serial_retry_preserves_schedule(self):
+        host = queue(parallel=1)
+        started = []
+
+        async def worker(cell):
+            started.append(cell["id"])
+            return 0 if len(started) == 1 else None
+
+        await asyncio.wait_for(scheduler.dispatch(host, worker, no_delay), 2)
+        self.assertEqual(started, ["a-8", "a-8", "a-128", "b-8", "b-128", "c-8", "c-128"])
+
     def test_budget_uses_the_whole_team_including_grading_with_no_change_to_sandbox(self):
         small = queue(parallel=6, memory_gib=20)
+        self.assertEqual(small.member_ceiling, 128)
         self.assertEqual(small.sandbox_budget, 48*1024)
         self.assertEqual(small.forecast(), dict(parallel=6, pool_mib=20*1024, peak_teams=2, peak_members=128,
                                                peak_reserved_mib=20*1024, equal_duration_waves=5))
@@ -124,6 +191,14 @@ def bind(limits, model, step):
 
 
 class StepTests(unittest.IsolatedAsyncioTestCase):
+    def test_large_auto_pools_follow_demand_and_keep_explicit_lower_limits(self):
+        limits = scheduler.StepLimits(["terra"], 512, 0, [], client_limit=512)
+        self.assertEqual(limits.local["terra"].ceiling, 512)
+        for configured, cap, expected in ((128, 256, 128), (256, 32, 32), (768, 768, 512)):
+            limits = scheduler.StepLimits(["terra"], 512, 0, [f"terra={configured},90"], client_limit=cap)
+            self.assertEqual(limits.settings("terra"),
+                             dict(max_inflight=512, rpm=0, model_max_inflight=expected, model_rpm=90))
+
     async def test_rolling_limit_is_shared_across_teams_and_model_limit_is_independent(self):
         limits = scheduler.StepLimits(["a", "b"], 8, 3, ["a=2,1"])
         now = 0

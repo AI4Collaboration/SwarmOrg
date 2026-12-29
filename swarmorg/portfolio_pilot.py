@@ -412,9 +412,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                 raise ValueError(f"Attempt limit reached for {cid}. Review preserved attempts before increasing --max-attempts")
         queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib,
                           max_active_members=max_active_members)
-        forecast = queue.forecast()
-        eff_inflight = max_inflight if max_inflight is not None else max(128, forecast["peak_members"])
-        limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit)
+        eff_inflight = max_inflight if max_inflight is not None else queue.auto_inflight
         image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
@@ -424,38 +422,45 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
         if not callable(factory) or inspect.iscoroutinefunction(factory):
             raise ValueError("Define a synchronous make_agent returning an async step function")
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
+        axonhub = module == "swarmorg.axonhub_agent"
+        limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit,
+                            client_limit=mod.client_limit(eff_inflight) if axonhub else None)
 
         async def collect(cell):
             caps = dict(limits.settings(cell["model"]), parallel=queue.parallel, pool_mib=queue.pool,
                         reserved_mib=queue.cost[cell["id"]],
                         **({"max_active_members": max_active_members} if max_active_members is not None else {}),
                         **({"max_population": max_population} if max_population is not None else {}))
-            if module == "swarmorg.axonhub_agent":
+            if axonhub:
                 caps["gateway"] = mod.pilot_profile(cell["model"])
+                caps["admission"] = ("http_attempt" if caps["gateway"]["protocol"] == "chat/completions"
+                                     else "step")
             cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
             if cell["id"] in retry:
                 dest = _preserve_attempt(root, cell["id"])
+                retry.remove(cell["id"])
                 print(f"Preserved transient incomplete cell {cell['id']} -> {dest.name} for retry", flush=True)
             if folder.exists() or folder.is_symlink():
                 raise FileExistsError(folder)
-            for attempt in range(used[cell["id"]] + 1, max_attempts + 1):
-                make_agent = limits.bind(factory, cell)
-                label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
-                print(f"Starting {label}", flush=True)
-                await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
-                if _status(root, manifest, cell, images) == "complete":
-                    print(f"Completed {cell['id']}", flush=True)
-                    return
-                retry_summary = _retryable_summary(folder)
-                if attempt < max_attempts and retry_summary is not None:
-                    dest = _preserve_attempt(root, cell["id"])
-                    wait_s = max(2.0, min(60.0, float(retry_summary.get("retry_after_seconds") or (2.0 ** attempt))))
-                    print(f"Transient failure on {cell['id']} ({retry_summary.get('reason')}); "
-                          f"preserved {dest.name}, retrying in {wait_s:.1f}s", flush=True)
-                    await asyncio.sleep(wait_s)
-                    continue
+            used[cell["id"]] += 1
+            attempt = used[cell["id"]]
+            make_agent = (mod.bind_chat(limits, cell) if caps.get("admission") == "http_attempt"
+                          else limits.bind(factory, cell))
+            label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
+            print(f"Starting {label}", flush=True)
+            await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
+            if _status(root, manifest, cell, images) == "complete":
+                print(f"Completed {cell['id']}", flush=True)
+                return
+            retry_summary = _retryable_summary(folder)
+            if attempt >= max_attempts or retry_summary is None:
                 raise RuntimeError(f"Incomplete cell {cell['id']}. Preserved {folder}")
+            dest = _preserve_attempt(root, cell["id"])
+            wait_s = max(2.0, float(retry_summary.get("retry_after_seconds") or min(60, 2 ** attempt)))
+            print(f"Transient failure on {cell['id']} ({retry_summary.get('reason')}); "
+                  f"preserved {dest.name}, retrying after {wait_s:.1f}s", flush=True)
+            return wait_s
 
         try:
             await dispatch(queue, collect, limits.delay)
@@ -475,8 +480,9 @@ def main():
     mode.add_argument("--execute", action="store_true", help="Collect pending teams")
     host_options(parser)
     parser.add_argument("--max-inflight", type=positive, default=None,
-                        help="Concurrent agent steps across teams (default: auto >= max(128, peak_members))")
-    parser.add_argument("--rpm", type=positive, default=0, help="Step starts per rolling minute across teams")
+                        help="Shared concurrency ceiling (default: auto for any active team overlap)")
+    parser.add_argument("--rpm", type=positive, default=0,
+                        help="Starts per rolling minute, per HTTP attempt for AxonHub Chat, per step otherwise")
     parser.add_argument("--model-limit", action="append", default=[], metavar="MODEL=INFLIGHT[,RPM]",
                         help="Extra per-model ceiling, repeat for distinct models")
     parser.add_argument("--max-attempts", type=positive, default=3,

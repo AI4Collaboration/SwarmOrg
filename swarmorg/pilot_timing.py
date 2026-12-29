@@ -20,6 +20,17 @@ def heartbeat() -> None:
         cb()
 
 
+def record_admission(model, shared):
+    """Sample process-wide concurrency at each send observed by this step."""
+    row = _current.get()
+    if row is None:
+        return
+    for name, window in (("model", model), ("shared", shared)):
+        peak, floor = f"peak_{name}_inflight", f"min_{name}_limit"
+        row[peak] = max(row.get(peak, 0), window.stats["inflight"])
+        row[floor] = min(row.get(floor, window.limit), window.limit)
+
+
 def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, completion_tokens=None,
                reasoning_tokens=None, cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None,
                requested_tier=None, service_tier=None, cancelled=False):
@@ -118,7 +129,7 @@ def waiting(key):
     try:
         yield
     finally:
-        if row is not None:
+        if row is not None and key in row:
             row[key] += (monotonic_ns() - start) / 1e6
 
 
@@ -194,6 +205,10 @@ class PilotTiming:
         covered = sum(bool(r["attempts"]) for r in steps)
         total = sum(r["step_ms"] for r in steps)
         api = {k: summary(r[k] for r in steps) for k in (*_WAITS, "admission_ms", "step_ms", "adapter_ms")}
+        for name in ("model", "shared"):
+            peak, floor = f"peak_{name}_inflight", f"min_{name}_limit"
+            api[peak] = max((r[peak] for r in steps if peak in r), default=None)
+            api[floor] = min((r[floor] for r in steps if floor in r), default=None)
         api.update(steps=len(steps), unfinished=sum(not r["completed"] for r in steps),
                    admission_fraction=sum(r["admission_ms"] for r in steps) / total if total else None,
                    reported_steps=covered, reported_attempts=len(attempts),
@@ -259,6 +274,8 @@ def overview(cell, registration, result):
                 output_limit_stops=stops["length"], context_limit_stops=stops["context_limit"],
                 steps=api["steps"], reported_steps=api["reported_steps"], http_429=api["http_429"],
                 reported_attempts=api.get("reported_attempts"), transport_errors=api.get("transport_errors"),
+                peak_model_inflight=api.get("peak_model_inflight"), peak_shared_inflight=api.get("peak_shared_inflight"),
+                min_model_limit=api.get("min_model_limit"), min_shared_limit=api.get("min_shared_limit"),
                 cancelled_requests=api.get("cancelled_requests"),
                 requested_tiers=api.get("requested_tiers"), served_tiers=api.get("served_tiers"),
                 throttle_ms=api["throttle_ms"], admission_fraction=api["admission_fraction"],

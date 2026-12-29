@@ -77,8 +77,9 @@ async def main():
     if args.max_active_members is not None:
         forecast["max_active_members"] = args.max_active_members
     if fits:
-        forecast.update(TeamQueue(cells, configs, **options).forecast())
-        forecast["recommended_min_inflight"] = forecast["peak_members"]
+        queue = TeamQueue(cells, configs, **options)
+        forecast.update(queue.forecast(), recommended_min_inflight=queue.member_ceiling,
+                        auto_max_inflight=queue.auto_inflight)
     else:
         # Fixed workspace checks use no graders. Never pass an underfunded launch.
         forecast.update(error=("Insufficient memory for at least one team with its graders"

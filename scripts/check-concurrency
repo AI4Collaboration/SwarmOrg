@@ -43,12 +43,12 @@ async def exercise(design, out, size=None, rounds=1):
     cell = next(c for c in plan["cells"] if c["population"] == n and "ale-ahc004" in c["tasks"])
     if "open-cap-set" not in cell["tasks"]:
         raise ValueError("The concurrency fixture needs AHC004 and cap-set in one bundle")
-    queue = TeamQueue([cell], configs, parallel=1)
+    queue = TeamQueue([cell], configs)
     cfg = configs[cell["id"]].copy()
     cfg["portfolio"] = dict(cfg["portfolio"], stagger_seconds=0)
     # Keep diagnostic output distinct from study cells, even if its directory is retained.
     cfg["size_cell"] = dict(cfg["size_cell"], phase="fixture", model="fixture", id=f"fixture-n{n}")
-    limits = StepLimits(["fixture"], n, 0, [])
+    limits = StepLimits(["fixture"], queue.auto_inflight, 0, [])
     cfg["pilot_limits"] = limits.settings("fixture")
     actors = run.portfolio_inputs(cfg, run._portfolio(cfg), n)["actors"]
     versions = min(n, 2 * cell["graders"])
@@ -119,6 +119,9 @@ async def exercise(design, out, size=None, rounds=1):
     summary = await environment._run(wrapped, cfg, n, out, sandbox_budget=queue.sandbox_budget)
     elapsed = time.monotonic() - start
     check(summary["complete"], (summary["reason"], summary["errors"]))
+    for window in (limits.shared, limits.local["fixture"]):
+        check(window.stats["peak_inflight"] == n and not window.stats["inflight"]
+              and not window.stats["queued"], "step capacity or leaked slots")
     report = analyze_cohort(out, audit_turns=True)
     delivery = report["turn_budget"]["message_delivery"]
     check(
@@ -171,7 +174,8 @@ async def exercise(design, out, size=None, rounds=1):
         workspace_and_send_seconds=round(sum(times[::2]), 3),
         read_and_submit_seconds=round(sum(times[1::2]), 3),
         delivery=delivery,
-        capacity=queue.forecast(),
+        capacity=dict(queue.forecast(), auto_max_inflight=queue.auto_inflight,
+                      peak_steps=limits.shared.stats["peak_inflight"]),
     )
 
 

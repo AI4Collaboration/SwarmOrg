@@ -1,4 +1,6 @@
 """Wire-level adapter tests. All HTTP responses are local fixtures."""
+import asyncio
+from collections import Counter
 import json
 import os
 import unittest
@@ -9,6 +11,7 @@ import httpx
 from swarmorg import axonhub_agent as agent, environment, pilot_timing
 from swarmorg.client import ActorRequest, RequestRejected
 from swarmorg.identity import ModelIdentityError
+from swarmorg.pilot_scheduler import StepLimits
 
 
 def completion(*, tier=None, tool=False, call_id="abc", model="openai/gpt-6.1-terra"):
@@ -47,6 +50,103 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
 
     def make(self, member="A", prompt="test", tools=None):
         return agent.make_agent(member, prompt, tools or {}, model="terra", seed=7281, bundle=1)
+
+    async def pilot(self, limits, respond):
+        cell = dict(model="terra", seed=7281, bundle=1)
+        client = agent._client_for(os.environ["OPENAI_BASE_URL"], "test-only", agent.resolve_model_id("terra"),
+                                   max_retries=10, request_timeout=600,
+                                   budget=limits.budget, pacing=limits.local["terra"])
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        return agent.bind_chat(limits, cell), client
+
+    async def test_backoff_frees_only_slot_and_retries_count_against_both_rates(self):
+        sleeping, resume = asyncio.Event(), asyncio.Event()
+        limits = StepLimits(["terra"], 1, 3, ["terra=1,3"])
+
+        async def pause(seconds):
+            sleeping.set()
+            await resume.wait()
+
+        async def respond(request):
+            self.sent.append(json.loads(request.content))
+            if len(self.sent) == 1:
+                # Even a parseable tool call cannot dispatch before the stream finishes.
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      content=b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                                              b'"id":"partial","function":{"name":"read","arguments":"{}"}}]}}]}\n\n')
+            return completion(tier="priority", tool=len(self.sent) == 3)
+
+        make, client = await self.pilot(limits, respond)
+        client.budget._wait = pause
+        async with asyncio.timeout(3):
+            with self.clock.step("A", 1):
+                first = asyncio.create_task(make("A", "A", {})([]))
+                await sleeping.wait()
+                for window in (limits.shared, limits.local["terra"]):
+                    self.assertEqual(window.stats["inflight"], 0)
+                with self.clock.step("B", 1):
+                    self.assertEqual((await make("B", "B", {})([]))["final"], "done")
+                resume.set()
+                self.assertEqual((await first)["actions"], [("read", {})])
+        self.assertEqual([r["messages"][0]["content"] for r in self.sent], ["A", "B", "A"])
+        self.assertEqual(self.sent[0], self.sent[2])
+        self.assertEqual([r["service_tier"] for r in self.sent], ["priority"] * 3)
+        self.assertEqual(client.stats["retries"], 1)
+        for window in (limits.shared, limits.local["terra"]):
+            self.assertEqual(window.stats["peak_inflight"], 1)
+            self.assertGreater(window.delay(0), 0)
+        report = self.clock.report({"A": 1, "B": 1})["api"]
+        self.assertEqual((report["steps"], report["reported_attempts"], report["transport_errors"]), (2, 3, 1))
+        self.assertEqual((report["peak_model_inflight"], report["peak_shared_inflight"]), (1, 1))
+
+    async def test_unsaturated_pool_halves_real_burst_once_then_refills(self):
+        size = 64
+        limits = StepLimits(["terra"], 256, 0, [])
+        route = limits.local["terra"]
+        barrier = asyncio.Barrier(size)
+        attempts = Counter()
+        peaks = Counter()
+        active = 0
+
+        async def respond(request):
+            nonlocal active
+            body = json.loads(request.content)
+            self.assertEqual(body["service_tier"], "priority")
+            label = body["messages"][0]["content"]
+            attempts[label] += 1
+            if label.startswith("0/") and attempts[label] == 1:
+                await barrier.wait()
+                return httpx.Response(429, headers={"retry-after": "0"})
+            if not peaks:
+                self.assertEqual(route.limit, size // 2)
+            active += 1
+            batch = label.split("/")[0]
+            peaks[batch] = max(peaks[batch], active)
+            await asyncio.sleep(0)
+            active -= 1
+            return completion(tier="priority")
+
+        make, client = await self.pilot(limits, respond)
+        client._hint_ready.set()
+
+        async def run(i, batch):
+            with self.clock.step(str(i), batch + 1):
+                return await make(str(i), f"{batch}/{i}", {})([])
+
+        with patch("swarmorg.client.random.uniform", return_value=0):
+            async with asyncio.timeout(10):
+                for batch in range(5):
+                    results = await asyncio.gather(*(run(i, batch) for i in range(size)))
+                    self.assertTrue(all(r["final"] == "done" for r in results))
+        self.assertEqual((route.stats["backoffs"], limits.shared.stats["backoffs"]), (1, 0))
+        self.assertEqual((client.stats["rate_limits"], client.stats["retries"]), (size, size))
+        self.assertEqual(peaks["4"], size)
+        api = self.clock.report({str(i): 5 for i in range(size)})["api"]
+        self.assertEqual((api["peak_model_inflight"], api["min_model_limit"]), (64, 32))
+        self.assertEqual((api["peak_shared_inflight"], api["min_shared_limit"]), (64, 256))
+        for window in (route, limits.shared):
+            self.assertEqual((window.stats["inflight"], window.stats["queued"], window._leased), (0, 0, 0))
 
     async def test_priority_retry_cache_and_heartbeat_are_private_to_member(self):
         self.replies = [httpx.Response(429, headers={"retry-after": "0"}, json={"error": "overloaded"}),
@@ -140,9 +240,6 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent._tool_input('{}'), {})
 
     async def test_64_conversations_share_http_pool_without_crossing_replies(self):
-        import asyncio
-        from swarmorg.pilot_scheduler import StepLimits
-
         keys = {}
         active = peak = 0
 

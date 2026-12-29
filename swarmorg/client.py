@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
@@ -16,6 +17,7 @@ import httpx
 
 from swarmorg import prompt_cache
 from swarmorg.identity import ModelIdentityError
+from swarmorg.pilot_timing import record_admission, waiting
 from swarmorg.telemetry import AttemptTiming, count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
@@ -80,6 +82,8 @@ class RequestWindow:
         self.cooldown = 0.0
         self.generation = self._successes = 0
         self._faults = 0
+        self._wave_peak = 0
+        self._probe_recovery = False
         self._saturated = False
         self._recover_to = self.limit
         self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0,
@@ -134,6 +138,7 @@ class RequestWindow:
 
     def start(self, estimate: int):
         self._sending += 1
+        self._wave_peak = 1 if self._sending == 1 else max(self._wave_peak, self._sending)
         if self._sending == self.limit:
             self._saturated = True
         self.stats["inflight"] = self._sending
@@ -208,7 +213,13 @@ class RequestWindow:
         self._successes = 0
         self._saturated = False
         self._recover_to = max(self._recover_to, self.limit)
-        self.limit = max(1, self.limit // 2)
+        # A pool of 256 with 64 overlapping sends must actually slow down.
+        # Keep the wave's peak through late replies. An isolated send gives
+        # no measurement of simultaneous capacity.
+        width = min(self.limit, self._wave_peak) if self._wave_peak > 1 else self.limit
+        self.limit = max(1, width // 2)
+        self._wave_peak = 0
+        self._probe_recovery = False
         self.stats.update(current_limit=self.limit, backoffs=self.generation)
 
     def transport_failure(self, generation: int, delay: float):
@@ -222,6 +233,7 @@ class RequestWindow:
             # immediately, and an old in-flight success cannot close it.
             self.overload(generation, max(3.0, delay))
             self.limit = self.stats["current_limit"] = 1
+            self._probe_recovery = True
             self.stats["transport_pauses"] += 1
 
     async def success(self, generation: int):
@@ -235,11 +247,12 @@ class RequestWindow:
             return
         self._successes += 1
         if self._successes >= self.limit:
-            # Double after each clean startup window. After congestion, probe
-            # more gradually to avoid repeatedly saturating a smaller gateway.
+            # A broken connection can recover at startup speed. Explicit
+            # congestion still calls for smaller increases.
             self._successes = 0
-            growth = self.limit if not self.generation else (self.limit + 3) // 4
+            growth = self.limit if not self.generation or self._probe_recovery else (self.limit + 3) // 4
             self.limit = min(target, self.limit + growth)
+            self._wave_peak = self._sending
             self._saturated = False
             self.stats["current_limit"] = self.limit
             self._grant_slots()
@@ -605,11 +618,12 @@ class ChatClient:
         request_timeout: float = 300.0,
         max_run_cost_usd: float = 0.0,
         budget: RunBudget | None = None,
+        pacing: RequestWindow | None = None,
         cache_mode: str = "auto",
     ):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
-        self.pacing = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm_limit, tpm_limit=tpm_limit)
+        self.pacing = pacing or RequestWindow(max_inflight=max_inflight, rpm_limit=rpm_limit, tpm_limit=tpm_limit)
         if type(max_retries) is not int or max_retries < 1:
             raise ValueError("max_retries must be a positive integer")
         self.max_retries = max_retries
@@ -689,6 +703,7 @@ class ChatClient:
             self.stats["retries"] += 1
         saw_200 = False
         try:
+            record_admission(self.pacing, self.gateway)
             options = {"headers": routing} if routing else {}
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
@@ -790,7 +805,8 @@ class ChatClient:
                     # Sleeping callers hold neither model nor gateway slots.
                     delay = max(self.pacing.delay(est), self.gateway.delay(est))
                     if delay:
-                        await self.budget._wait(delay)
+                        with waiting("rpm_ms"):
+                            await self.budget._wait(delay)
                         continue
                     if self.pacing.reserved(est):
                         await self.pacing.wait_for_reservation()
@@ -798,7 +814,11 @@ class ChatClient:
                     if self.gateway.reserved(est):
                         await self.gateway.wait_for_reservation()
                         continue
-                    async with self.pacing as generation, self.gateway as shared_generation:
+                    async with AsyncExitStack() as slots:
+                        with waiting("model_slot_ms"):
+                            generation = await slots.enter_async_context(self.pacing)
+                        with waiting("shared_slot_ms"):
+                            shared_generation = await slots.enter_async_context(self.gateway)
                         self.budget.check()
                         # Recheck after queuing: another actor may have changed the wire
                         # format, consumed the last RPM slot, or reduced the model window.

@@ -13,6 +13,22 @@ def success():
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_pause_reopens_with_one_probe_and_clean_doubling(self):
+        model = RequestWindow(max_inflight=256)
+        for _ in range(3):
+            model.transport_failure(0, 0)
+        self.assertEqual(model.limit, 1)
+        self.assertGreater(model.delay(0), 0)
+        model.cooldown = 0
+        for size in (1, 2, 4, 8, 16, 32, 64, 128):
+            for _ in range(size):
+                await model.success(model.generation)
+            self.assertEqual(model.limit, 2 * size)
+        model.overload(model.generation, 0)
+        for _ in range(128):
+            await model.success(model.generation)
+        self.assertEqual(model.limit, 160)
+
     def client(self, budget, **options):
         client = ChatClient(api_base="https://gateway.invalid/v1", api_key="test", model_id="test",
                             budget=budget, **options)

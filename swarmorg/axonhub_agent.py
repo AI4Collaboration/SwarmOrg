@@ -1,5 +1,6 @@
 """Built-in OpenAI-compatible / AxonHub adapter with provider-reported reasoning and tool calls (`--agent swarmorg.axonhub_agent`)."""
 import asyncio
+from functools import partial
 from hashlib import sha256
 import json
 import math
@@ -35,7 +36,7 @@ def _default_models() -> dict[str, str]:
 
 DEFAULT_MODELS: dict[str, str] = _default_models()
 _THINKING_MODES = ("high", "medium", "low", "none")
-_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], ChatClient]] = (
+_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str, RequestWindow | None], ChatClient]] = (
     weakref.WeakKeyDictionary()
 )
 _ANTHROPIC_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = (
@@ -126,19 +127,32 @@ def pilot_profile(model: str) -> dict:
                 thinking_level=resolve_thinking_level(), prompt_cache=cache, max_output_tokens=max_tokens)
 
 
-def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int, request_timeout: float) -> ChatClient:
+def client_limit(default=256):
+    value = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", default))
+    if value < 1:
+        raise ValueError("SWARMORG_CLIENT_MAX_INFLIGHT must be positive")
+    return value
+
+
+def bind_chat(limits, cell):
+    """Use the pilot windows on each HTTP send, leaving both free during backoff."""
+    return partial(make_agent, model=cell["model"], seed=cell["seed"], bundle=cell["bundle"],
+                   budget=limits.budget, pacing=limits.local[cell["model"]])
+
+
+def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int, request_timeout: float,
+                budget: RunBudget | None = None, pacing: RequestWindow | None = None) -> ChatClient:
     loop = asyncio.get_running_loop()
     pool = _CLIENTS.setdefault(loop, {})
-    key = (api_base, model_id)
+    key = (api_base, model_id, pacing)
     client = pool.get(key)
     if client is None:
-        max_inflight = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", "256"))
-        budget = RunBudget(0, 0, gateway=RequestWindow(max_inflight=max_inflight, initial_inflight=max_inflight))
+        max_inflight = pacing.ceiling if pacing is not None else client_limit()
         cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
         client = ChatClient(
             api_base=api_base, api_key=api_key, model_id=model_id,
             max_retries=max_retries, request_timeout=request_timeout,
-            budget=budget, cache_mode=cache_mode, max_inflight=max_inflight,
+            budget=budget, pacing=pacing, cache_mode=cache_mode, max_inflight=max_inflight,
         )
         pool[key] = client
     return client
@@ -149,7 +163,7 @@ def _anthropic_http_for(api_base: str, api_key: str, *, request_timeout: float) 
     pool = _ANTHROPIC_CLIENTS.setdefault(loop, {})
     http = pool.get(api_base)
     if http is None:
-        max_inflight = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", "256"))
+        max_inflight = client_limit()
         http = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(request_timeout, connect=30.0),
@@ -481,7 +495,8 @@ def _make_anthropic_step(
     return step
 
 
-def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, seed: int, bundle: int):
+def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, seed: int, bundle: int,
+               budget: RunBudget | None = None, pacing: RequestWindow | None = None):
     """Create a stateful per-member step coroutine with provider-reported reasoning and tool calls."""
     del seed, bundle
     api_base = _gateway()
@@ -544,7 +559,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             pending_ids = []
 
         client = _client_for(api_base, api_key, model_id,
-                             max_retries=max_retries, request_timeout=request_timeout)
+                             max_retries=max_retries, request_timeout=request_timeout, budget=budget, pacing=pacing)
         attempts.clear()
         try:
             data = await client.chat_completion(req)

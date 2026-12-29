@@ -8,7 +8,7 @@ import os
 import re
 
 from swarmorg import run
-from swarmorg.client import RequestWindow
+from swarmorg.client import RequestWindow, RunBudget
 from swarmorg.pilot_timing import waiting
 
 
@@ -37,18 +37,22 @@ def host_options(parser):
 class StepLimits:
     """One rolling window per model plus a shared window across all active teams."""
 
-    def __init__(self, models, max_inflight, rpm, overrides):
+    def __init__(self, models, max_inflight, rpm, overrides, *, client_limit=None):
         self.shared = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm)
-        self.local = {}
+        self.budget = RunBudget(gateway=self.shared)
+        settings = {}
         for value in overrides:
             name, _, limits = value.partition("=")
             match = re.fullmatch(r"([1-9][0-9]*)(?:,([1-9][0-9]*))?", limits)
-            if not match or name not in models or name in self.local:
+            if not match or name not in models or name in settings:
                 raise ValueError("Use --model-limit MODEL=INFLIGHT[,RPM] once per registered model")
-            self.local[name] = RequestWindow(max_inflight=int(match[1]), rpm_limit=int(match[2] or 0))
+            settings[name] = int(match[1]), int(match[2] or 0)
+        self.local = {}
         for name in models:
-            if name not in self.local:
-                self.local[name] = RequestWindow(max_inflight=max_inflight)
+            ceiling, rate = settings.get(name, (max_inflight, 0))
+            if client_limit is not None:
+                ceiling = min(ceiling, max_inflight, client_limit)
+            self.local[name] = RequestWindow(max_inflight=ceiling, rpm_limit=rate)
 
     def settings(self, model):
         local = self.local[model]
@@ -93,7 +97,7 @@ class StepLimits:
 
 
 class TeamQueue:
-    """Rotate between models. Preserve each model's registered order and the serial schedule."""
+    """Rotate between models. Auto can fill free capacity behind a blocked team."""
 
     def __init__(self, cells, configs, *, parallel=None, memory_gib=None, max_active_members=None):
         cells = list(cells)
@@ -126,15 +130,40 @@ class TeamQueue:
         largest = max(self.cost, key=self.cost.get)
         if self.cost[largest] > self.pool:
             raise ValueError(f"{largest} needs {self.cost[largest]} MiB, above the {self.pool} MiB pool")
-        if parallel is None:
+        self.auto = parallel is None
+        self.serial = parallel == 1
+        if self.auto:
             min_cost = min(self.cost.values(), default=self.pool)
-            cpu_slots = max(1, (os.cpu_count() or 4) // 2)
+            cpu_slots = os.cpu_count() or 1
             mem_slots = max(1, self.pool // max(1, min_cost))
-            parallel = min(len(cells) or 1, 16, max(1, min(cpu_slots, mem_slots)))
+            parallel = min(len(cells), cpu_slots, mem_slots)
         self.parallel = parallel
+        # Equal-duration waves can miss overlapping large teams. Provision enough
+        # slots for any overlap, without allocating connections ahead of demand.
+        self.member_ceiling = self._max_members(cells)
+        self.auto_inflight = max(128, self.member_ceiling)
         for cell in cells:
-            key = cell["model"] if self.parallel > 1 else None
+            key = None if self.serial else cell["model"]
             self.queues.setdefault(key, deque()).append(cell)
+
+    def _max_members(self, cells):
+        """Minimum memory for each reachable (team count, member count)."""
+        slots = min(self.parallel, len(cells), self.pool // max(1, min(self.cost.values())))
+        costs = [{0: 0}] + [{} for _ in range(slots)]
+        for i, cell in enumerate(cells):
+            for count in range(min(slots, i + 1), 0, -1):
+                for members, mib in costs[count - 1].items():
+                    size = members + cell["population"]
+                    if self.max_active_members is not None and size > self.max_active_members:
+                        continue
+                    total = mib + self.cost[cell["id"]]
+                    if total < costs[count].get(size, self.pool + 1):
+                        costs[count][size] = total
+        return max(size for row in costs for size in row)
+
+    def retry(self, cell):
+        key = None if self.serial else cell["model"]
+        self.queues.setdefault(key, deque()).appendleft(cell)
 
     def take(self, active, delay):
         if len(active) >= self.parallel:
@@ -145,16 +174,19 @@ class TeamQueue:
         counts = Counter(c["model"] for c in active)
         wake = None
         for key in sorted(self.queues, key=lambda k: counts[k]):
-            cell = self.queues[key][0]
-            if self.cost[cell["id"]] > free:
+            queue = self.queues[key]
+            choices = queue if self.auto else (queue[0],)
+            index = next((i for i, c in enumerate(choices)
+                          if self.cost[c["id"]] <= free
+                          and (free_members is None or c["population"] <= free_members)), None)
+            if index is None:
                 continue
-            if free_members is not None and cell["population"] > free_members:
-                continue
+            cell = queue[index]
             if wait := delay(cell["model"]):
                 wake = min(wake, wait) if wake is not None else wait
                 continue
-            queue = self.queues.pop(key)
-            queue.popleft()
+            self.queues.pop(key)
+            del queue[index]
             if queue:
                 self.queues[key] = queue
             return cell, None
@@ -183,25 +215,36 @@ class TeamQueue:
 
 
 async def dispatch(queue, worker, delay):
-    """Refill on completion. A failed attempt stops admission and lets active siblings finish."""
+    """A worker may return a retry delay. Cooling teams occupy no host resources."""
     active = {}
+    cooling = {}
     try:
-        while queue.queues or active:
-            while True:
+        while queue.queues or active or cooling:
+            wake = None
+            # An explicitly serial run preserves the full schedule, including retries.
+            while not (cooling and queue.serial):
                 cell, wake = queue.take(active.values(), delay)
                 if cell is None:
                     break
                 active[asyncio.create_task(worker(cell))] = cell
-            if not active:
+            if not active and not cooling:
                 await asyncio.sleep(wake)
                 continue
-            done, _ = await asyncio.wait(active, timeout=wake, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(active.keys() | cooling.keys(), timeout=wake,
+                                         return_when=asyncio.FIRST_COMPLETED)
             for task in done:
-                active.pop(task)
-                task.result()
+                if task in cooling:
+                    task.result()
+                    queue.retry(cooling.pop(task))
+                else:
+                    cell = active.pop(task)
+                    if (pause := task.result()) is not None:
+                        cooling[asyncio.create_task(asyncio.sleep(pause))] = cell
     except asyncio.CancelledError:
         for task in active:
             task.cancel()
         raise
     finally:
-        await asyncio.gather(*active, return_exceptions=True)
+        for task in cooling:
+            task.cancel()
+        await asyncio.gather(*active, *cooling, return_exceptions=True)

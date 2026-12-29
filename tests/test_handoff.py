@@ -310,26 +310,28 @@ class HandoffTests(unittest.TestCase):
             meta = dict(image_id="fixture", public_sha256="public")
             reg = run._registration(inputs, cfg, run.select_models(cfg)[0], meta, run.cohort_tools(cfg), 1)
             (folder / "registration.json").write_text(json.dumps(reg))
-            if cid == first_id and attempts[cid] == 1:
+            if cid in (first_id, second_id) and attempts[cid] == 1:
                 (folder / "summary.json").write_text(json.dumps({
-                    "complete": False, "reason": "transient_error", "retry_after_seconds": 0.01, "population": n,
+                    "complete": False, "reason": "transient_error", "retry_after_seconds": 125, "population": n,
                 }))
                 return
             (folder / "summary.json").write_text(json.dumps({"complete": True, "population": n}))
 
         self.dispatch.side_effect = stub
         self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
-        with patch("swarmorg.portfolio_pilot.asyncio.sleep", new=AsyncMock()):
+        with patch("swarmorg.portfolio_pilot.asyncio.sleep", new=AsyncMock()) as pause:
             self.cli("--agent", "example", "--out", str(self.out),
                      "--parallel", "auto", "--execute", "--allow-paid")
+        self.assertEqual([c.args[0] for c in pause.await_args_list], [125, 125])
         report = json.loads(self.cli("--check", str(self.out)))
         self.assertTrue(report["ready"])
         self.assertEqual(len(report["complete"]), 60)
         self.assertEqual(attempts[first_id], 2)
-        self.assertEqual(attempts[second_id], 1)
+        self.assertEqual(attempts[second_id], 2)
         self.assertTrue((self.out / f"{first_id}-attempt-01").is_dir())
         self.assertTrue((self.out / f"{second_id}-attempt-01").is_dir())
-        # 16 CPUs -> cpu_slots=8, 96 GiB / 12 GiB -> mem_slots=8 => auto parallel=8, auto max_inflight >= 128.
+        self.assertTrue((self.out / f"{second_id}-attempt-02").is_dir())
+        # 96 GiB / 12 GiB limits this host to eight teams.
         self.assertEqual(observed_caps[first_id]["parallel"], 8)
         self.assertGreaterEqual(observed_caps[first_id]["max_inflight"], 128)
 
