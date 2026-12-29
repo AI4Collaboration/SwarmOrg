@@ -94,20 +94,24 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 `swarmorg.axonhub_agent` connects `portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The default reasoning level is `high`. Claude uses `/v1/messages` with summarized thinking. OpenAI models use `/v1/chat/completions`. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
 
-All 10 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
+### Model lineup and run owners
 
-| Group | Alias | Default `model_id` | Usage |
+**Ayush** runs all Claude and OpenAI models (5). **Rishit** runs Gemini, DeepSeek, Kimi and both Nemotron models (5).
+
+The table lists all ten aliases from [`config.json`](config.json). The [default size pilot](examples/size-pilot.json) schedules only `opus`, `sonnet` and `astra`. Ayush runs all three.
+
+| Run owner | Alias | Default `model_id` | Usage |
 |---|---|---|---|
-| **Big-Run pilot (`size-pilot.json`)** | `opus` | `anthropic/claude-opus-5.6` | Default pilot schedule |
-| **Big-Run pilot (`size-pilot.json`)** | `sonnet` | `anthropic/claude-sonnet-5.6` | Default pilot schedule |
-| **Big-Run pilot (`size-pilot.json`)** | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
-| Extended portfolio / ablation | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](docs/experiments.md) |
-| Extended portfolio / ablation | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
-| Focused catalog | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |
-| Focused catalog | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](config.json) focused suite |
-| Focused catalog | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |
-| Focused catalog | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
-| Focused catalog | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
+| Ayush | `opus` | `anthropic/claude-opus-5.6` | Default pilot schedule |
+| Ayush | `sonnet` | `anthropic/claude-sonnet-5.6` | Default pilot schedule |
+| Ayush | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
+| Ayush | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](docs/experiments.md) |
+| Ayush | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
+| Rishit | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |
+| Rishit | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](config.json) focused suite |
+| Rishit | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |
+| Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
+| Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
 
 ### Environment variables
 
