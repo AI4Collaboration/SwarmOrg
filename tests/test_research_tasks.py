@@ -32,6 +32,26 @@ def score(task, obj):
 
 
 class ExactTasks(unittest.TestCase):
+    def test_quoted_bin_values_preserve_exact_constructions(self):
+        for task, field, extra in (
+            ("open-erdos-autocorrelation", "weights", {}),
+            ("open-erdos-minimum-overlap", "heights", {}),
+            ("barnard-steinerberger", "weights", {"per_unit": 2}),
+        ):
+            plain = json.dumps({field: [1, 2, 3], **extra})
+            self.assertEqual(score(task, {field: ["1e-3", "0.002", .003], **extra}),
+                             parse_candidate(task, plain).key)
+            digits = "0." + "1"*49 + "2"
+            source = json.dumps({field: [digits, 1, 1], **extra})
+            self.assertEqual(parse_candidate(task, source).key,
+                             parse_candidate(task, source.replace(f'"{digits}"', digits)).key)
+            for bad in ("", ".", "00", "-0.2", "1/3", "1_2", "nan", "Infinity",
+                        "e40", "1e-81", "1e81", digits+"3", True, None):
+                with self.subTest(task=task, bad=bad), self.assertRaises(ValueError):
+                    score(task, {field: [bad, 1, 1], **extra})
+        with self.assertRaises(ValueError):
+            score("barnard-steinerberger", dict(weights=["1", "2"], per_unit="1"))
+
     def test_every_task_distinguishes_three_verified_levels(self):
         fields = []
         for t in (3, 2, 1):

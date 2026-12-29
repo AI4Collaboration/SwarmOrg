@@ -6,6 +6,7 @@ from functools import cache
 from fractions import Fraction
 import json
 from math import gcd, sqrt, sumprod
+import re
 
 from swarmorg.research_tasks import MAX_BINS, MAX_CANDIDATE_BYTES, OBJECTIVES
 from swarmorg.scoring import _number, _packed_convolution, _scaled, unique_fields
@@ -70,8 +71,20 @@ def _kato(v, w):
     return Candidate(Fraction(numerator**2, v2 * w2**2), square_root=True)
 
 
+_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?")
+
+
+def _mass(x):
+    # Quoting a decimal preserves precision in tools that only emit binary floats.
+    if isinstance(x, str):
+        if not _DECIMAL.fullmatch(x):
+            raise ValueError("Expected a decimal string in JSON number syntax")
+        return _number(x)
+    return _number(str(x)) if type(x) is int else x
+
+
 def _steps(values):
-    w, _ = _scaled(_array(values, MAX_BINS))
+    w, _ = _scaled([_mass(x) for x in _array(values, MAX_BINS)])
     if len(w) < 2 or not sum(w):
         raise ValueError("Need at least two bins and positive mass")
     return w, len(w), sum(w)
@@ -310,9 +323,6 @@ def parse_candidate(task, text):
         data = json.loads(text, parse_float=_number, parse_constant=_number, object_pairs_hook=unique_fields)
         if not isinstance(data, dict) or data.keys() != set(fields):
             raise ValueError(f"Expected only {', '.join(fields)}")
-        if checker in (_autoconvolution, _overlap, _barnard):
-            key = fields[0]
-            data[key] = [_number(str(x)) if type(x) is int else x for x in _array(data[key], MAX_BINS)]
         result = checker(**data)
     except (ArithmeticError, RecursionError) as exc:
         raise ValueError("Invalid number or nesting") from exc

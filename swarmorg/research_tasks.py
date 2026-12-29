@@ -38,6 +38,7 @@ The verifier recomputes the score from the data. Only verified results count.
 _STEPS = f"""
 Choose any number of bins from 2 to {MAX_BINS}. Use nonnegative finite decimal entries with positive sum
 (up to 50 significant digits, reduced decimal exponent between -80 and 80).
+Each bin may be a JSON number or a string in the same numeric syntax. Both are read exactly.
 Extend by zero outside the interval. No wraparound. The convolution or correlation
 of two such step functions is piecewise linear, so testing the knots is exact.
 """
