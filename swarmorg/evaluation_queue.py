@@ -241,6 +241,7 @@ class EvaluationQueue:
         self.max_turns = registration["max_turns_per_agent"] if self.history.shared else None
         self.wake = {a: asyncio.Event() for a in bus.actors}
         self.waiting = set()
+        self._wait_target = {}
         self.shell_running, self.shell_ready = set(), set()
         self.active = set(bus.actors)
         self.idle_wakeups = set()
@@ -258,7 +259,7 @@ class EvaluationQueue:
         self.shell_running.remove(actor)
         self.shell_ready.add(actor)
         self.last_activity = time.monotonic()
-        if actor in self.waiting:
+        if actor in self.waiting and actor not in self._wait_target:
             self.wake[actor].set()
         self._release_idle_waiters()
 
@@ -282,7 +283,14 @@ class EvaluationQueue:
 
     def notify_messages(self):
         for actor in self.waiting:
-            if self.bus.unread_badge(actor):
+            if actor not in self._wait_target and not self.wake[actor].is_set() and self.bus.unread_badge(actor):
+                self.wake[actor].set()
+
+    def _notify_result(self, jid, actors):
+        # Keep a pending signal for general waits. A specific wait only needs
+        # its own result, even when many members follow the same job.
+        for actor in actors:
+            if self._wait_target.get(actor, jid) == jid:
                 self.wake[actor].set()
 
     def _remaining_seconds(self, now):
@@ -541,8 +549,7 @@ class EvaluationQueue:
             self._delivered[actor].append(jid)
             for follower in self._followers.get(jid, ()):
                 self._delivered[follower].append(jid)
-            for a in self.active:
-                self.wake[a].set()
+            self._notify_result(jid, self.active)
         finally:
             # A delivery can happen between the watchdog's final two samples
             # even when all participants have already exited.
@@ -555,8 +562,7 @@ class EvaluationQueue:
                 job["state"] = "cancelled"
                 self.progress.event("cancelled", job_id=jid)
                 self._release_idle_waiters()
-                for a in self.waiting:
-                    self.wake[a].set()
+                self._notify_result(jid, self.waiting)
 
     async def dispatch(self, actor, turn, name, args):
         if name == "submit_evaluation":
@@ -591,6 +597,8 @@ class EvaluationQueue:
                      if p["release_seconds"] > elapsed), default=math.inf)
         opening = not jid and delay <= seconds
         self.waiting.add(actor)
+        if jid:
+            self._wait_target[actor] = jid
         try:
             async with asyncio.timeout(delay if opening else seconds):
                 while True:
@@ -617,4 +625,5 @@ class EvaluationQueue:
         finally:
             self.last_activity = time.monotonic()
             self.waiting.discard(actor)
+            self._wait_target.pop(actor, None)
             self.idle_wakeups.discard(actor)

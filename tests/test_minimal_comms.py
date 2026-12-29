@@ -335,6 +335,25 @@ class MinimalSettings(unittest.TestCase):
 
 
 class MinimalWakeup(unittest.IsolatedAsyncioTestCase):
+    async def test_specific_wait_ignores_unrelated_notifications_without_losing_mail(self):
+        cfg = settings.load_config("examples/portfolio-main.json")
+        cfg["objective"] = portfolio.manifest(list(TASKS[:2]), cfg["portfolio"])
+        bus = MessageBus(ACTORS, minimal=True)
+        queue = EvaluationQueue(cfg, None, Mock(start=time.monotonic()), bus)
+        queue.jobs["j1"] = {"state": "running"}
+        async with asyncio.TaskGroup() as tg:
+            waits = [tg.create_task(queue._wait(a, 2, "j1")) for a in (B, C)]
+            await asyncio.sleep(0)
+            bus.minimal_call(A, "send", {"to": "r2", "body": "update"})
+            queue.notify_messages()
+            queue._notify_result("j2", queue.active)
+            self.assertFalse(any(queue.wake[a].is_set() for a in (B, C)))
+            queue.jobs["j1"]["state"] = "delivered"
+            queue._notify_result("j1", queue.active)
+        self.assertEqual([w.result() for w in waits], ["result", "result"])
+        self.assertEqual(await queue._wait(B, 2, None), "message")
+        self.assertEqual(bus.minimal_call(B, "read", {})["messages"][0]["body"], "update")
+
     async def test_only_addressed_inboxes_wake_and_get_badges(self):
         cfg = settings.load_config("examples/portfolio-main.json")
         cfg["objective"] = portfolio.manifest(list(TASKS[:2]), cfg["portfolio"])

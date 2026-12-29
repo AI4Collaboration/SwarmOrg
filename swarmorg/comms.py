@@ -216,6 +216,8 @@ class MessageBus:
                 visible = _visible_post(entry) if self.minimal else entry
                 msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj,
                        "body_truncated": False, "_entry": entry,
+                       # This immutable receipt is identical for every reader.
+                       "_receipt": {"id": mid, "seq": seq, "sender": sender, "scope": scope, "channel": ch},
                        "_recipient_set": frozenset(recs) if scope == "direct" else None,
                        "_len": len(json.dumps(visible, ensure_ascii=False))}
                 self._messages.append(msg)
@@ -292,7 +294,7 @@ class MessageBus:
             else:
                 matched = len(src) - start
 
-            out, used = [], 0
+            out, receipts, used = [], [], 0
             resume = start
             for idx in range(start, len(src)):
                 if not scan_tail and (len(out) == matched or len(out) == limit):
@@ -310,6 +312,7 @@ class MessageBus:
                     limit = len(out)
                     continue
                 out.append(m["_entry"])
+                receipts.append(m["_receipt"])
                 used += m["_len"]
                 resume = idx + 1
                 if m["seq"] not in seen:
@@ -326,7 +329,7 @@ class MessageBus:
                 positions[sc] = len(src) if len(out) == matched else resume
             now_s = round(time.monotonic() - self._t0, 3)
             self._receipts.append(
-                {"op": "read", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only, "messages": [{"id": x["id"], "seq": x["seq"], "sender": x["sender"], "scope": x["scope"], "channel": x.get("channel")} for x in out]}
+                {"op": "read", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only, "messages": receipts}
                 if out else {"op": "read_empty", "t_s": now_s, "actor": reader, "scope": sc, "unread_only": unread_only}
             )
             return {"ok": True, "messages": out, "returned": len(out), "remaining_unread": matched - len(out), "next_after_seq": out[-1]["seq"] if out else min_seq, "active_channels": sorted(self._channels)}

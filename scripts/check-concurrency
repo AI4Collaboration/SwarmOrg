@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Stress Docker workspaces, messaging and public graders with local scripted members."""
+
+import argparse
+import asyncio
+import json
+import tempfile
+import time
+from pathlib import Path
+
+from swarmorg import environment, portfolio_pilot, run
+from swarmorg.analyze import analyze_cohort
+from swarmorg.comms import MAX_BODY_CHARS
+from swarmorg.pilot_scheduler import StepLimits, TeamQueue
+
+
+def check(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
+def fixture(i, versions):
+    # Repeated versions test queue reuse. Every member also owns one distinct exact job.
+    program = f"""// fixture {i % versions}
+#include <iostream>
+#include <string>
+int main(){{for(int i=0;i<20;++i) std::cout << std::string(20, '.') << '\\n';}}"""
+    word = "".join(str(i // 3**j % 3) for j in range(8))
+    return f"""printf '%s' '{i}' > local-id
+cat > ale-ahc004.cpp <<'CPP'
+{program}
+CPP
+echo '{{"vectors":["{word}"]}}' > open-cap-set.json
+sleep 0.15
+cat local-id"""
+
+
+async def exercise(design, out, size=None, rounds=1):
+    plan, configs = portfolio_pilot._build(design)
+    n = size if size is not None else max(plan["populations"])
+    if n not in plan["populations"] or n < 2 or not 1 <= rounds <= (plan["turns"] - 2) // 2:
+        raise ValueError("Select a registered swarm size and 1 to 24 batches")
+    cell = next(c for c in plan["cells"] if c["population"] == n and "ale-ahc004" in c["tasks"])
+    if "open-cap-set" not in cell["tasks"]:
+        raise ValueError("The concurrency fixture needs AHC004 and cap-set in one bundle")
+    queue = TeamQueue([cell], configs, parallel=1)
+    cfg = configs[cell["id"]].copy()
+    cfg["portfolio"] = dict(cfg["portfolio"], stagger_seconds=0)
+    # Keep diagnostic output distinct from study cells, even if its directory is retained.
+    cfg["size_cell"] = dict(cfg["size_cell"], phase="fixture", model="fixture", id=f"fixture-n{n}")
+    limits = StepLimits(["fixture"], n, 0, [])
+    cfg["pilot_limits"] = limits.settings("fixture")
+    actors = run.portfolio_inputs(cfg, run._portfolio(cfg), n)["actors"]
+    versions = min(n, 2 * cell["graders"])
+    barrier = asyncio.Barrier(n)
+    phases = []
+    start = time.monotonic()
+    pages = (n + 29) // 30
+
+    async def synchronize():
+        # Only the fixture uses barriers. All senders finish before the read
+        # burst, and every reader finishes before the next burst.
+        if await barrier.wait() == 0:
+            phases.append(time.monotonic())
+
+    def direct(batch, actor):
+        return f"{batch}-{actor}".ljust(MAX_BODY_CHARS, "图")
+
+    def make_agent(actor, prompt, tools, **metadata):
+        i = actors.index(actor)
+        turn = 0
+
+        async def step(replies):
+            nonlocal turn
+            turn += 1
+            if turn == 2 * rounds + 2:
+                check(
+                    all(r["job"]["state"] == "delivered" and r["job"]["valid"] for r in replies),
+                    "job wait or evaluation",
+                )
+                return "Done."
+            if turn % 2 == 0:
+                check(
+                    replies[0]["ok"] and replies[1]["ok"] and replies[2].get("stdout") == str(i), "send/shell"
+                )
+                await synchronize()
+                calls = [("read", {}) for _ in range(pages)]
+                if turn == 2 * rounds:
+                    calls.extend(("submit_evaluation", {"task": t}) for t in ("ale-ahc004", "open-cap-set"))
+                return calls
+            batch = turn // 2
+            if batch:
+                mail = []
+                for page in replies[:pages]:
+                    mail.extend(page["messages"])
+                    check(page["remaining_unread"] == n - len(mail), "unread count")
+                expected = {(a, ("all",), f"{batch}-{a}") for a in actors if a != actor}
+                prev = actors[i - 1]
+                expected.add((prev, (actor,), direct(batch, prev)))
+                check(
+                    len(mail) == n
+                    and {(m["sender"], tuple(m["recipients"]), m["body"]) for m in mail} == expected,
+                    "wrong, missing, duplicate or clipped mail",
+                )
+            await synchronize()
+            if batch == rounds:
+                check(all(r["ok"] for r in replies[pages:]), "submission")
+                return [("wait", {"job_id": r["job_id"], "seconds": 120}) for r in replies[pages:]]
+            command = fixture(i, versions) if batch == 0 else "cat local-id"
+            return [
+                ("send", {"to": "all", "body": f"{batch + 1}-{actor}"}),
+                ("send", {"to": actors[(i + 1) % n], "body": direct(batch + 1, actor)}),
+                ("bash", {"command": command}),
+            ]
+
+        return step
+
+    wrapped = limits.bind(make_agent, cfg["size_cell"])
+    summary = await environment._run(wrapped, cfg, n, out, sandbox_budget=queue.sandbox_budget)
+    elapsed = time.monotonic() - start
+    check(summary["complete"], (summary["reason"], summary["errors"]))
+    report = analyze_cohort(out, audit_turns=True)
+    delivery = report["turn_budget"]["message_delivery"]
+    check(
+        delivery
+        == dict(
+            published=2 * n * rounds,
+            truncated=0,
+            peer_first_reads=n * n * rounds,
+            with_next_response=n * n * rounds,
+        ),
+        delivery,
+    )
+    check(not any(sum(e["unread_at_exit"].values()) for e in summary["exit_details"].values()), "unread")
+    grades = summary["timing"]["grading"]
+    check(grades["program"]["jobs"] == versions and grades["exact"]["jobs"] == n, grades)
+    running = set()
+    peak = slot = high = 0
+    for event in map(json.loads, (out / "timeline.jsonl").read_bytes().splitlines()):
+        if event["event"] == "tool_start" and event["tool"] == "bash":
+            running.add(event["seq"])
+            peak = max(peak, len(running))
+        elif event["event"] == "tool_end":
+            running.discard(event["start_seq"])
+    programs = set()
+    for event in map(json.loads, (out / "progress.jsonl").read_bytes().splitlines()):
+        if event.get("project") == "ale-ahc004":
+            programs.add(event["job_id"])
+        if event.get("job_id") in programs:
+            slot += int(event.get("phase") == "started") - int(event.get("phase") == "computed")
+            high = max(slot, high)
+    check(0 < high <= cell["graders"] and slot == 0 and not running, "concurrency leak")
+    check(len(phases) == 2 * rounds + 1, "missing phases")
+    times = [end - begin for begin, end in zip(phases, phases[1:])]
+    return dict(
+        population=n,
+        batches=rounds,
+        responses=sum(a["responses"] for a in summary["usage"].values()),
+        model_calls=0,
+        total_seconds=round(elapsed, 3),
+        peak_pending_shells=peak,
+        graders=cell["graders"],
+        peak_program_jobs=high,
+        grader_queue_p90_ms=grades["program"]["queue_ms"]["p90"],
+        grader_compute_p90_ms=grades["program"]["compute_ms"]["p90"],
+        program_jobs=versions,
+        exact_jobs=n,
+        submitted=2 * n,
+        inbox_copies=delivery["peer_first_reads"],
+        read_pages=pages * n * rounds,
+        workspace_and_send_seconds=round(sum(times[::2]), 3),
+        read_and_submit_seconds=round(sum(times[1::2]), 3),
+        delivery=delivery,
+        capacity=queue.forecast(),
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
+    parser.add_argument("--population", type=int, help="Registered team size (default largest)")
+    parser.add_argument("--out", type=Path, help="Optional fresh evidence directory outside Git")
+    parser.add_argument("--rounds", type=int, default=1, help="Synchronized batches, 24 exercises all 50 turns")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            result = asyncio.run(exercise(args.design, args.out or Path(tmp) / "fixture",
+                                          args.population, args.rounds))
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))

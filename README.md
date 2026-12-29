@@ -43,6 +43,20 @@ Each program grader reserves **4 GiB**. The pool defaults to 75% of the smallest
 - At a 64 GiB ceiling, N64 reserves 38 GiB from a 48 GiB pool. Other teams can start only if they also fit. A machine with 64 GiB available to Docker and at least 16 vCPUs is a reasonable starting point for a single N64 probe. Benchmark grader delay on the actual host before increasing concurrency.
 - On smaller hosts, pass `--max-population` (for example `--max-population 16`) to collect smaller sizes first and resume `N = 64` later on a larger host against the exact same `--out` directory.
 
+### Full-team concurrency check
+
+For a full screen, run `python3.12 scripts/check-concurrency --rounds 24` after setup on a host that fits the registered grader count. Use the same design for capacity checks, load tests and collection. Set per-model and shared limits in line with gateway quotas. An eight-slot limit serializes a 64-member burst into at least eight waves. Compare admission and queue times by size before attributing an effect to team organization.
+
+For a smaller Docker host, exercise the largest team locally with a separate diagnostic design. The [Terra four-grader design](examples/size-pilot-terra-4graders.json) caps program graders at four for N = 16 and N = 64. It preserves the per-grader memory limit and the separate exact queue. Use a separate output directory for this design. Grader count can affect feedback timing, so keep its results separate from the default schedule.
+
+```sh
+DESIGN=examples/size-pilot-terra-4graders.json
+python3.12 scripts/check-pilot --design "$DESIGN" --parallel 2
+python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
+```
+
+The second command uses scripted members, real shells and public graders, with no provider calls. Each burst synchronizes broadcasts, maximum-length direct messages and private file checks, then drains every inbox. The last burst submits repeated programs and distinct exact candidates concurrently. The report checks message bodies, recipients, page counts, subsequent responses, job reuse and delivery. Use `--rounds 1` for a quick check. These timings exclude model inference and use small grading fixtures. In live collection, the normal arrival stagger applies and members never wait for a test barrier.
+
 ### Install, build image, and preflight probe
 
 Previewing and unit CI require no API credentials or running Docker daemon:
@@ -145,7 +159,7 @@ SWARMORG_THINKING_LEVEL=high \
 python3.12 -m swarmorg.portfolio_pilot \
   --agent swarmorg.axonhub_agent \
   --out ../pilot-results \
-  --model-limit astra=8,60 \
+  --max-inflight 64 \
   --execute --allow-paid
 
 # Offline completeness & timing audit (exits 0 once all 60 runs are verified)

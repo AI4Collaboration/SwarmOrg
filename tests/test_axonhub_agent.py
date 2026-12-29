@@ -11,10 +11,10 @@ from swarmorg.client import ActorRequest, RequestRejected
 from swarmorg.identity import ModelIdentityError
 
 
-def completion(*, tier=None, tool=False, model="openai/gpt-6.1-terra"):
+def completion(*, tier=None, tool=False, call_id="abc", model="openai/gpt-6.1-terra"):
     delta = {"content": "done"}
     if tool:
-        delta = {"tool_calls": [{"index": 0, "id": "abc", "type": "function",
+        delta = {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
                                  "function": {"name": "read", "arguments": "{}"}}]}
     chunks = [
         {"model": model, "choices": [{"delta": delta, "finish_reason": "tool_calls" if tool else "stop"}]},
@@ -41,6 +41,7 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
 
         client = agent._client_for(os.environ["OPENAI_BASE_URL"], "test-only", agent.resolve_model_id("terra"),
                                    max_retries=10, request_timeout=600)
+        self.client = client
         await client._client.aclose()
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
 
@@ -137,3 +138,44 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         for malformed in ('{"to":', 'null', '[]', '{"body":"a","body":"b"}'):
             self.assertNotEqual(agent._tool_input(malformed), {})
         self.assertEqual(agent._tool_input('{}'), {})
+
+    async def test_64_conversations_share_http_pool_without_crossing_replies(self):
+        import asyncio
+        from swarmorg.pilot_scheduler import StepLimits
+
+        keys = {}
+        active = peak = 0
+
+        async def respond(request):
+            nonlocal active, peak
+            data = json.loads(request.content)
+            msgs = data["messages"]
+            member = msgs[0]["content"]
+            self.assertEqual(data["service_tier"], "priority")
+            self.assertEqual(keys.setdefault(member, data["prompt_cache_key"]), data["prompt_cache_key"])
+            active += 1
+            peak = max(active, peak)
+            await asyncio.sleep(0)
+            active -= 1
+            if len(msgs) == 1:
+                return completion(tool=True, call_id=member)
+            self.assertEqual(len(msgs), 3)
+            self.assertEqual(msgs[-1]["tool_call_id"], member)
+            self.assertEqual(json.loads(msgs[-1]["content"]), {"for": member})
+            return completion()
+
+        await self.client._client.aclose()
+        self.client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        limits = StepLimits(["terra"], 16, 0, ["terra=8"])
+        factory = limits.bind(agent.make_agent, dict(model="terra", seed=7281, bundle=1))
+
+        async def converse(member):
+            step = factory(member, member, {})
+            await step([])
+            await step([{"for": member}])
+
+        await asyncio.gather(*(converse(f"Research{i:02}") for i in range(1, 65)))
+        self.assertEqual(len(set(keys.values())), 64)
+        self.assertEqual((peak, active), (8, 0))
+        for window in [limits.shared, limits.local["terra"], self.client.pacing]:
+            self.assertEqual((window.stats["inflight"], window.stats["queued"]), (0, 0))
