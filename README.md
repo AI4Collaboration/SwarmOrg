@@ -12,7 +12,7 @@ Members receive ordinary project goals and shared resources. They choose how to 
 
 **N = 1 is a single-agent baseline only.** It has no peers, messaging or shared team workspace. Report it separately. Exclude it from swarm scaling, communication, specialization and peer-revision statistics. This environment measures coordination inside one team. Claims about interaction or harm between swarms need evidence from an environment with multiple interacting swarms.
 
-## Size pilot (Big Run schedule)
+## Default size pilot
 
 **60 runs** comprise **48 swarm runs and 12 single-agent baselines** across 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
 
@@ -83,10 +83,10 @@ docker build -t swarmorg-sci:latest .
 python3.12 scripts/check-ci --docker
 
 # Probe all 20 bundle×size sandboxes, multi-UID permissions, shared Git, and host RAM fit
-python3.12 scripts/check-pilot --parallel 4
+python3.12 scripts/check-pilot --parallel auto
 ```
 
-Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared machine, pass the same `--memory-gib` cap to both `check-pilot` and `portfolio_pilot`.
+Check `capacity.fits` before collection. The `by_population` table separates sandbox memory from grading memory. If a large team does not fit, `largest_fitting_stage` gives the highest usable `--max-population` including every smaller size. A null value means even the smallest stage exceeds capacity. On a shared machine, give each process its own share of RAM and gateway quota. Apply the same limits during preflight and collection.
 
 ## 2. Models, environment variables & adapters
 
@@ -113,6 +113,29 @@ The table lists all ten aliases from [`config.json`](config.json). The [default 
 | Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
 | Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
 
+### Ten-model scale study
+
+Each owner has a separate design and output directory. Both designs use the default pilot's tasks, grading capacity, seed, sizes and deadlines.
+
+| Owner | Design | Swarm runs | Single-agent baselines | Maximum responses |
+|---|---|---:|---:|---:|
+| Ayush | [size-ayush.json](examples/size-ayush.json) | 80 | 20 | 93,000 |
+| Rishit | [size-rishit.json](examples/size-rishit.json) | 80 | 20 | 93,000 |
+
+The two designs cover 200 distinct cells. All 60 default pilot cells occur in Ayush's design. Count them once. Keep an existing pilot directory with its original plan and revision. For a new study, use fresh directories for both owners.
+
+Preview either design and check the intended collection host without provider calls.
+
+```sh
+OWNER=ayush  # or rishit
+DESIGN="examples/size-$OWNER.json"
+python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN"
+python3.12 scripts/check-pilot --design "$DESIGN"
+python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
+```
+
+For staged collection, pass the same `--design` and `--max-population` to preflight, collection and offline checks. Later, raise the population limit against the same owner's output directory and plan. The execution example below uses the default pilot. To use an owner design, include `--design "$DESIGN"` in every command and choose a separate output root. `SWARMORG_SERVICE_TIER` applies to all Chat Completions models in one process. Keep a Terra-only priority diagnostic separate from a mixed-model study.
+
 ### Environment variables
 
 Store API keys and rollout trajectories strictly outside the Git repository:
@@ -128,7 +151,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
 | `SWARMORG_MAX_RETRIES` | `10` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
-| `SWARMORG_CLIENT_MAX_INFLIGHT` | auto for pilot Chat, otherwise `256` | Optional lower HTTP pool ceiling per Chat Completions model or Messages endpoint |
+| `SWARMORG_CLIENT_MAX_INFLIGHT` | auto for the pilot, otherwise `256` | Optional lower HTTP pool ceiling per model |
 | `SWARMORG_SERVICE_TIER` | unset | Optional Chat Completions request tier, `priority` for fast mode or `default` for standard. Unset omits the field. |
 | `SWARMORG_PRICE_TABLE` | — | Optional JSON string or path overriding per-1M-token USD reference rates in [`swarmorg/pricing.py`](swarmorg/pricing.py) |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
@@ -172,7 +195,7 @@ python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 
 - **Team admission** uses `--parallel auto` by default. It fills available CPU and memory slots with the earliest teams that fit, including their graders. A team waiting to retry releases its reservation. Use `--parallel 1` for strict serial order or `--max-active-members` to bound simultaneous participants.
 - **Request capacity** defaults to the larger of 128 and the largest member count that fits across simultaneous teams. `scripts/check-pilot` reports this as `auto_max_inflight`. Connections open on demand. Use `--max-inflight`, `--rpm` or `--model-limit MODEL=INFLIGHT[,RPM]` to apply tighter limits.
-- **AxonHub Chat Completions** counts each HTTP attempt against both rolling rate limits. Backoff holds no slots. A wave of 429 or 503 responses cuts concurrency once using the observed burst size. Clean responses increase it again. After repeated transport failures, one real request probes the route before the window doubles on successive clean batches. Other adapters retain step-based admission.
+- **AxonHub** counts each HTTP attempt against both rolling rate limits. Backoff holds no slots. A wave of 429 or 503 responses cuts concurrency once using the observed burst size. Clean responses increase it again. After repeated transport failures, one real request probes the route before the window doubles on successive clean batches. Both Messages and Chat Completions use these windows. Custom adapters retain step-based admission.
 - **Retries** allow up to 10 HTTP attempts per turn by default (`SWARMORG_MAX_RETRIES`, including the first send). `--max-attempts` limits cell attempts across restarts to 3 by default. Each transient retry preserves the old directory under `<cell>-attempt-XX`. Credentials, billing errors and the experiment deadline stop automatic replay.
 - **Resume**. The built-in adapter stores the deployment, gateway digest, tier and inference settings in each cell registration. Use a separate output directory when changing conditions. Reusing a seal checks the archive, registration and summary.
 - **Fast mode**. For a Chat Completions design, set `SWARMORG_SERVICE_TIER=priority`. The adapter keeps this request on retries and stops on an explicit downgrade. If the gateway omits the tier, the report records `unknown` and flags `service_tier_unconfirmed`. Check `requested_tiers` and `served_tiers` before attributing speed or cost to priority delivery. The bundled reference rates are standard estimates. Use an appropriate price table for a different tariff.

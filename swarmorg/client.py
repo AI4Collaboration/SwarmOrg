@@ -2,7 +2,7 @@
 import asyncio
 from collections import deque
 from collections.abc import Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
@@ -372,7 +372,7 @@ def _error_tags(error: Any) -> set[str]:
     return {str(error.get(k, "")).lower() for k in ("code", "type", "status")}
 
 
-def _error_status(status: int, error: Any) -> int:
+def error_status(status: int, error: Any) -> int:
     """Some compatible gateways carry provider errors inside an HTTP 200 stream."""
     info = error if isinstance(error, dict) else {}
     tags = _error_tags(error)
@@ -693,24 +693,95 @@ class ChatClient:
         if self._routing == "auto" and headers.get("AH-Trace-Id"):
             self._routing = "axonhub"
 
+    @asynccontextmanager
+    async def admit(self, est: int, attempt: int, *, current=None):
+        """Reserve both windows for one HTTP send, including a retry on either wire protocol."""
+        while True:
+            self.budget.check()
+            delay = max(self.pacing.delay(est), self.gateway.delay(est))
+            if delay:
+                with waiting("rpm_ms"):
+                    await self.budget._wait(delay)
+                continue
+            if self.pacing.reserved(est):
+                await self.pacing.wait_for_reservation()
+                continue
+            if self.gateway.reserved(est):
+                await self.gateway.wait_for_reservation()
+                continue
+            async with AsyncExitStack() as slots:
+                with waiting("model_slot_ms"):
+                    generation = await slots.enter_async_context(self.pacing)
+                with waiting("shared_slot_ms"):
+                    shared_generation = await slots.enter_async_context(self.gateway)
+                self.budget.check()
+                if current is not None and not current():
+                    yield None
+                    return
+                if (generation != self.pacing.generation or shared_generation != self.gateway.generation
+                        or self.pacing.delay(est) or self.gateway.delay(est)
+                        or self.pacing.reserved(est) or self.gateway.reserved(est)):
+                    continue
+                self.pacing.start(est)
+                self.gateway.start(est)
+                self.stats["requests"] += 1
+                self.stats["retries"] += int(attempt > 1)
+                try:
+                    record_admission(self.pacing, self.gateway)
+                    yield generation, shared_generation
+                finally:
+                    self.gateway.finish(est)
+                    self.pacing.finish(est)
+                return
+
+    async def accept(self, epochs, headers):
+        self._note_headers(headers)
+        await self.pacing.success(epochs[0])
+        await self.gateway.success(epochs[1])
+
+    def backoff(self, epochs, attempt, status, headers, *, transport_fault=False, global_scope=False):
+        """Apply one congestion signal per wave. Return delay and whether admission enforces it."""
+        generation, shared_generation = epochs
+        headers = headers or httpx.Headers()
+        global_scope = global_scope or headers.get("x-ratelimit-scope", "").strip().lower() == "global"
+        retry_after = _retry_after(headers)
+        shared_cooldown = status in (429, 503, 529)
+        if shared_cooldown and retry_after is None:
+            retry_after = _reset_delay(headers, limited=True)
+        if retry_after is not None:
+            delay = retry_after
+        elif shared_cooldown:
+            # Span a 60s upstream RPM/capacity window instead of burning all retries in ~18s.
+            delay = min(60.0, 3.0 * 2.0 ** (attempt - 1))
+        else:
+            delay = min(45.0, 1.5 * 1.8 ** (attempt - 1))
+        delay += random.uniform(0, min(0.5, max(0.01, delay * 0.1)))
+        if status == 429:
+            self.stats["rate_limits"] += 1
+        window, epoch = (self.gateway, shared_generation) if global_scope else (self.pacing, generation)
+        if shared_cooldown:
+            window.overload(epoch, delay)
+        elif transport_fault or status in (408, 502, 504):
+            window.transport_failure(epoch, delay)
+        return delay, shared_cooldown
+
+    @asynccontextmanager
+    async def stream(self, url, raw, headers):
+        async with self._client.stream("POST", url, content=raw, headers=headers) as response:
+            self._check_headers(response.headers)
+            yield response
+
     async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool,
                     routing: dict[str, str], timing: AttemptTiming,
                     on_stream_output: Callable[[], None] | None) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
-        self.pacing.start(est)
-        self.gateway.start(est)
-        self.stats["requests"] += 1
-        if attempt > 1:
-            self.stats["retries"] += 1
         saw_200 = False
         try:
-            record_admission(self.pacing, self.gateway)
             options = {"headers": routing} if routing else {}
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
                 if stream:
-                    async with self._client.stream("POST", url, content=raw, **options) as resp:
+                    async with self.stream(url, raw, routing) as resp:
                         timing.stage = "body"
-                        self._check_headers(resp.headers)
                         ct = (resp.headers.get("content-type") or "").lower()
                         if resp.status_code == 200:
                             saw_200 = True
@@ -734,9 +805,6 @@ class ChatClient:
                 # As with unreadable JSON, do not retry unknown spend under a hard cap.
                 self._record({}, est, cause=type(exc).__name__)
             raise
-        finally:
-            self.gateway.finish(est)
-            self.pacing.finish(est)
 
     def _record(self, usage: dict, est: int, *, cause: str = "response"):
         counts = usage_counts(usage)
@@ -790,7 +858,7 @@ class ChatClient:
             # Include hint negotiation, request preparation and window waits.
             # A previous HTTP send and its retry sleep belong to turn_ms only.
             queued = turn_start if attempt == 1 else perf_counter()
-            retry_after = None
+            headers = None
             status = None
             last_error = None
             transport_fault = global_scope = False
@@ -802,30 +870,9 @@ class ChatClient:
                         adapted = body
                         raw = request_body.encode(body) if isinstance(request_body, ActorRequest) else _compact_json(body)
                         est = len(raw) // 4 + 2000
-                    # Sleeping callers hold neither model nor gateway slots.
-                    delay = max(self.pacing.delay(est), self.gateway.delay(est))
-                    if delay:
-                        with waiting("rpm_ms"):
-                            await self.budget._wait(delay)
-                        continue
-                    if self.pacing.reserved(est):
-                        await self.pacing.wait_for_reservation()
-                        continue
-                    if self.gateway.reserved(est):
-                        await self.gateway.wait_for_reservation()
-                        continue
-                    async with AsyncExitStack() as slots:
-                        with waiting("model_slot_ms"):
-                            generation = await slots.enter_async_context(self.pacing)
-                        with waiting("shared_slot_ms"):
-                            shared_generation = await slots.enter_async_context(self.gateway)
-                        self.budget.check()
-                        # Recheck after queuing: another actor may have changed the wire
-                        # format, consumed the last RPM slot, or reduced the model window.
-                        if (generation != self.pacing.generation or shared_generation != self.gateway.generation
-                                or self._adapt(request_body) != adapted
-                                or self.pacing.delay(est) or self.gateway.delay(est)
-                                or self.pacing.reserved(est) or self.gateway.reserved(est)):
+                    # Peers can learn a different wire format while this actor queues.
+                    async with self.admit(est, attempt, current=lambda: self._adapt(request_body) == adapted) as epochs:
+                        if epochs is None:
                             continue
                         routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()
@@ -846,8 +893,6 @@ class ChatClient:
                                 attempts.append(dict(status=status, cancelled=cancelled,
                                                      http_ms=round(1000 * (http_end - http_start), 3)))
                     break
-                retry_after = _retry_after(headers)
-                global_scope = headers.get("x-ratelimit-scope", "").strip().lower() == "global"
                 streamed = data is not None
                 if data is None:
                     try:
@@ -878,7 +923,7 @@ class ChatClient:
                         raise RequestRejected("Expected a chat completion object")
                     finish, msg = choice.get("finish_reason"), choice.get("message")
                     if error:
-                        status, detail = _error_status(status, error), str(error)
+                        status, detail = error_status(status, error), str(error)
                         if interrupted and status == 502:
                             # A broken stream is not evidence that every actor is over capacity.
                             raise _IncompleteStream(detail[:400])
@@ -896,9 +941,7 @@ class ChatClient:
                             ):
                                 raise _IncompleteStream("Incomplete streamed tool call")
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
-                            self._note_headers(headers)
-                            await self.pacing.success(generation)
-                            await self.gateway.success(shared_generation)
+                            await self.accept(epochs, headers)
                             # Operator-only metadata; only choice.message enters the next request.
                             timing = {
                                 **clock.metrics(http_end),
@@ -914,7 +957,7 @@ class ChatClient:
                     else:
                         detail, status = "Empty choices/message", None
                 else:
-                    status = _error_status(status, error)
+                    status = error_status(status, error)
                     detail = raw_resp.decode("utf-8", "replace")
             except _IncompleteStream as exc:
                 # The actor has not seen this message and no tools in it have been dispatched.
@@ -945,24 +988,8 @@ class ChatClient:
                 if _is_content_filter(low, last_error):
                     raise ContentFilterError(detail[:300])
                 raise RequestRejected(f"HTTP {status}: {detail[:400]}")
-            shared_cooldown = status in (429, 503, 529)
-            if shared_cooldown and retry_after is None:
-                retry_after = _reset_delay(headers, limited=True)
-            if retry_after is not None:
-                delay = retry_after
-            elif shared_cooldown:
-                # Span a 60s upstream RPM/capacity window instead of burning all retries in ~18s.
-                delay = min(60.0, 3.0 * 2.0 ** (attempt - 1))
-            else:
-                delay = min(45.0, 1.5 * 1.8 ** (attempt - 1))
-            delay += random.uniform(0, min(0.5, max(0.01, delay * 0.1)))
-            if status == 429:
-                self.stats["rate_limits"] += 1
-            window, epoch = (self.gateway, shared_generation) if global_scope else (self.pacing, generation)
-            if shared_cooldown:
-                window.overload(epoch, delay)
-            elif transport_fault or status in (408, 502, 504):
-                window.transport_failure(epoch, delay)
+            delay, shared_cooldown = self.backoff(epochs, attempt, status, headers, transport_fault=transport_fault,
+                                                  global_scope=global_scope)
             self.budget.check()  # A billed failure may have exhausted the invocation budget.
             if attempt == self.max_retries:
                 raise RetryExhausted(f"Request failed after {attempt} attempts ({status}): {detail[:400]}", delay)

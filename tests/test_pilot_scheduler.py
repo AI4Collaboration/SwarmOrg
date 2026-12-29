@@ -21,6 +21,18 @@ def no_delay(model):
 
 
 class TeamTests(unittest.IsolatedAsyncioTestCase):
+    def test_stage_capacity_reserves_graders_and_only_suggests_complete_prefixes(self):
+        from swarmorg.portfolio_pilot import _build, DEFAULT
+
+        plan, configs = _build(DEFAULT)
+        capacity = scheduler.stage_capacity(plan["cells"], configs, 31530, 31530)
+        self.assertEqual(capacity["largest_fitting_stage"], 16)
+        self.assertEqual(capacity["by_population"][64], dict(required_mib=36864, workspace_mib=4096,
+                                                             grading_mib=32768, graders=8, fits=False))
+        for pool, members, expected in [(49152, None, 64), (49152, 12, 8), (9000, None, None)]:
+            cap = scheduler.stage_capacity(plan["cells"], configs, 49152, pool, members)
+            self.assertEqual(cap["largest_fitting_stage"], expected)
+
     def test_auto_fills_gaps_and_sizes_steps_for_uneven_completion(self):
         cells = [dict(model="terra", population=n, bundle=1, graders=2, id=str(i))
                  for i, n in enumerate((128, 64, 128, 8))]

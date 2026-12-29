@@ -11,7 +11,7 @@ import time
 
 from swarmorg import portfolio, portfolio_pilot, run
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options
+from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options, stage_capacity
 from swarmorg.sandbox import SwarmOrgSandbox
 
 
@@ -67,11 +67,10 @@ async def main():
         unique.setdefault((cell["population"], cell["bundle"]), cell)
     budget = run.sandbox_budget_mb(next(iter(configs.values())), docker=True)
     pool = min(budget, args.memory_gib * 1024) if args.memory_gib else budget
-    required = max(run.cohort_memory_mb(configs[c["id"]], c["population"], budget) for c in unique.values())
+    stages = stage_capacity(unique.values(), configs, budget, pool, args.max_active_members)
     widest = max(populations)
-    member_fits = args.max_active_members is None or widest <= args.max_active_members
-    fits = required <= pool and member_fits
-    forecast = dict(fits=fits, required_mib=required, pool_mib=pool, host_cpus=os.cpu_count() or 1)
+    fits = stages["largest_fitting_stage"] == widest
+    forecast = dict(fits=fits, pool_mib=pool, host_cpus=os.cpu_count() or 1, **stages)
     if args.max_population is not None:
         forecast["max_population"] = args.max_population
     if args.max_active_members is not None:
@@ -83,7 +82,8 @@ async def main():
     else:
         # Fixed workspace checks use no graders. Never pass an underfunded launch.
         forecast.update(error=("Insufficient memory for at least one team with its graders"
-                               if required > pool else f"N={widest} exceeds --max-active-members {args.max_active_members}"))
+                               if stages["required_mib"] > pool
+                               else f"N={widest} exceeds --max-active-members {args.max_active_members}"))
         if any(run.compute_container_memory_mb(configs[c["id"]], c["population"], budget_mb=budget) > pool
                for c in unique.values()):
             parser.error("Insufficient memory even for a single workspace probe")

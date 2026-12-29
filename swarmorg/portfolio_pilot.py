@@ -433,8 +433,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                         **({"max_population": max_population} if max_population is not None else {}))
             if axonhub:
                 caps["gateway"] = mod.pilot_profile(cell["model"])
-                caps["admission"] = ("http_attempt" if caps["gateway"]["protocol"] == "chat/completions"
-                                     else "step")
+                caps["admission"] = "http_attempt"
             cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
             if cell["id"] in retry:
@@ -445,8 +444,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                 raise FileExistsError(folder)
             used[cell["id"]] += 1
             attempt = used[cell["id"]]
-            make_agent = (mod.bind_chat(limits, cell) if caps.get("admission") == "http_attempt"
-                          else limits.bind(factory, cell))
+            make_agent = mod.bind_chat(limits, cell) if axonhub else limits.bind(factory, cell)
             label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
             print(f"Starting {label}", flush=True)
             await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
@@ -482,7 +480,7 @@ def main():
     parser.add_argument("--max-inflight", type=positive, default=None,
                         help="Shared concurrency ceiling (default: auto for any active team overlap)")
     parser.add_argument("--rpm", type=positive, default=0,
-                        help="Starts per rolling minute, per HTTP attempt for AxonHub Chat, per step otherwise")
+                        help="Starts per rolling minute, per HTTP attempt for AxonHub, per step otherwise")
     parser.add_argument("--model-limit", action="append", default=[], metavar="MODEL=INFLIGHT[,RPM]",
                         help="Extra per-model ceiling, repeat for distinct models")
     parser.add_argument("--max-attempts", type=positive, default=3,

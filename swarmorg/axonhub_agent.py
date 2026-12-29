@@ -6,7 +6,6 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 from time import perf_counter
 from typing import Any
 from urllib.parse import urlparse
@@ -17,7 +16,7 @@ import httpx
 from swarmorg import pilot_timing, prompt_cache, settings, telemetry
 from swarmorg.client import (
     AUTH_FATAL, RESPONSE_ERRORS, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
-    RequestRejected, RetryExhausted, RequestWindow, RunBudget,
+    RequestRejected, RetryExhausted, RequestWindow, RunBudget, error_status,
 )
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.scoring import unique_fields
@@ -37,9 +36,6 @@ def _default_models() -> dict[str, str]:
 DEFAULT_MODELS: dict[str, str] = _default_models()
 _THINKING_MODES = ("high", "medium", "low", "none")
 _CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str, RequestWindow | None], ChatClient]] = (
-    weakref.WeakKeyDictionary()
-)
-_ANTHROPIC_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -158,36 +154,10 @@ def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int,
     return client
 
 
-def _anthropic_http_for(api_base: str, api_key: str, *, request_timeout: float) -> httpx.AsyncClient:
-    loop = asyncio.get_running_loop()
-    pool = _ANTHROPIC_CLIENTS.setdefault(loop, {})
-    http = pool.get(api_base)
-    if http is None:
-        max_inflight = client_limit()
-        http = httpx.AsyncClient(
-            http2=False,
-            timeout=httpx.Timeout(request_timeout, connect=30.0),
-            limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight,
-                                keepalive_expiry=120.0),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "anthropic-beta": "interleaved-thinking-2025-05-14",
-                "Content-Type": "application/json",
-                "User-Agent": "SwarmOrg/1.0",
-            },
-        )
-        pool[api_base] = http
-    return http
-
-
 async def close_clients() -> None:
     loop = asyncio.get_running_loop()
     for client in (_CLIENTS.pop(loop, None) or {}).values():
         await client.close()
-    for http in (_ANTHROPIC_CLIENTS.pop(loop, None) or {}).values():
-        await http.aclose()
 
 
 def _record_step_telemetry(data: dict[str, Any], *, requested_tier=None) -> None:
@@ -239,159 +209,167 @@ def _tool_input(raw):
     return value if isinstance(value, dict) else {"_invalid_arguments": True}
 
 
-async def _stream_anthropic_turn(
-    http: httpx.AsyncClient,
-    url: str,
-    payload: dict[str, Any],
-    *,
-    expected_ids: set[str],
-    model_alias: str,
-    model_id: str,
-    max_retries: int,
-    request_timeout: float,
-) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], str, float]:
-    """Stream `/v1/messages` with provider-supplied thinking summaries and signatures."""
+async def _parse_messages(resp, usage):
+    blocks: dict[int, dict[str, Any]] = {}
+    stop_reason: str | None = None
+    served_model: str | None = None
+    saw_message_stop = False
+    stream_err: Any = None
+    async for line in resp.aiter_lines():
+        if not line or not line.startswith("data:"):
+            continue
+        raw = line[5:].strip()
+        if not raw or raw == "[DONE]":
+            continue
+        ev = json.loads(raw)
+        etype = ev.get("type")
+        if etype == "error":
+            stream_err = ev.get("error") or ev
+            break
+        if etype == "message_start":
+            m = ev.get("message") or {}
+            served_model = m.get("model")
+            for k, v in (m.get("usage") or {}).items():
+                if v is not None:
+                    usage[k] = v
+        elif etype == "content_block_start":
+            idx = int(ev["index"])
+            cb = ev["content_block"]
+            btype = cb["type"]
+            if btype == "thinking":
+                blocks[idx] = {"type": "thinking", "thinking": [cb.get("thinking", "")],
+                               "signature": [cb.get("signature", "")]}
+            elif btype == "redacted_thinking":
+                blocks[idx] = {"type": "redacted_thinking", "data": cb.get("data", "")}
+            elif btype == "text":
+                blocks[idx] = {"type": "text", "text": [cb.get("text", "")]}
+            elif btype == "tool_use":
+                blocks[idx] = {**cb, "_json": []}
+            pilot_timing.heartbeat()
+        elif etype == "content_block_delta":
+            idx = int(ev["index"])
+            dl = ev["delta"]
+            dtype = dl.get("type")
+            cur = blocks.get(idx)
+            if cur is not None:
+                if dtype == "thinking_delta":
+                    cur["thinking"].append(dl.get("thinking", ""))
+                elif dtype == "signature_delta":
+                    cur["signature"].append(dl.get("signature", ""))
+                elif dtype == "text_delta":
+                    cur["text"].append(dl.get("text", ""))
+                elif dtype == "input_json_delta":
+                    cur["_json"].append(dl.get("partial_json", ""))
+            pilot_timing.heartbeat()
+        elif etype == "message_delta":
+            stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
+            for k, v in (ev.get("usage") or {}).items():
+                if v is not None:
+                    usage[k] = v
+        elif etype == "message_stop":
+            saw_message_stop = True
+
+    if stream_err is not None:
+        return None, [], served_model, stream_err
+    if not saw_message_stop or stop_reason is None:
+        return None, [], served_model, None
+    ordered = [blocks[idx] for idx in sorted(blocks)]
+    for b in ordered:
+        if b["type"] == "text":
+            b["text"] = "".join(b["text"])
+        elif b["type"] == "thinking":
+            b["thinking"] = "".join(b["thinking"])
+            b["signature"] = "".join(b["signature"])
+    calls = [b for b in ordered if b["type"] == "tool_use"]
+    if stop_reason == "tool_use" and not calls:
+        return None, [], served_model, None
+    for b in calls:
+        if stop_reason not in ("max_tokens", "refusal") and (not b.get("id") or not b.get("name")):
+            return None, [], served_model, None
+        raw_json = "".join(b.pop("_json"))
+        b["input"] = _tool_input(raw_json or b.get("input", {}))
+    return stop_reason, ordered, served_model, None
+
+
+async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, expected_ids, model_alias):
+    """Share per-send rate limits, backoff and recovery with Chat Completions."""
     use_budget_fallback = False
-    last_detail = "Anthropic stream failed"
-
-    for attempt in range(1, max_retries + 1):
-        req_body = dict(payload)
-        if use_budget_fallback and "thinking" in req_body:
-            budget_tok = max(1024, min(16384, req_body["max_tokens"] // 2))
-            req_body["thinking"] = {"type": "enabled", "budget_tokens": budget_tok}
-            req_body.pop("output_config", None)
-
-        t0 = perf_counter()
-        status: int | None = None
-        retry_after: float | None = None
-        try:
-            async with asyncio.timeout(request_timeout):
-                async with http.stream("POST", url, content=json.dumps(req_body, ensure_ascii=False).encode("utf-8")) as resp:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    for attempt in range(1, client.max_retries + 1):
+        status = response_headers = None
+        usage = {}
+        global_scope = False
+        async with client.admit(len(raw) // 4 + 2000, attempt) as epochs:
+            t0 = perf_counter()
+            try:
+                async with asyncio.timeout(client.request_timeout), client.stream(url, raw, headers) as resp:
+                    response_headers = resp.headers
                     status = resp.status_code
-                    if ra := resp.headers.get("retry-after"):
-                        try:
-                            retry_after = max(0.0, float(ra))
-                        except ValueError:
-                            retry_after = None
                     if status != 200:
-                        err_bytes = await resp.aread()
-                        last_detail = err_bytes.decode("utf-8", "replace")
+                        detail = (await resp.aread()).decode("utf-8", "replace")
+                        try:
+                            data = json.loads(detail)
+                        except ValueError:
+                            data = None
+                        if isinstance(data, dict):
+                            status = error_status(status, data.get("error") or data)
                     else:
-                        blocks: dict[int, dict[str, Any]] = {}
-                        usage: dict[str, Any] = {}
-                        stop_reason: str | None = None
-                        served_model: str | None = None
-                        saw_message_stop = False
-                        stream_err: Any = None
-                        async for line in resp.aiter_lines():
-                            if not line or not line.startswith("data:"):
-                                continue
-                            raw = line[5:].strip()
-                            if not raw or raw == "[DONE]":
-                                continue
-                            ev = json.loads(raw)
-                            etype = ev.get("type")
-                            if etype == "error":
-                                stream_err = ev.get("error") or ev
-                                break
-                            if etype == "message_start":
-                                m = ev.get("message") or {}
-                                served_model = m.get("model")
-                                for k, v in (m.get("usage") or {}).items():
-                                    if v is not None:
-                                        usage[k] = v
-                            elif etype == "content_block_start":
-                                idx = int(ev["index"])
-                                cb = ev["content_block"]
-                                btype = cb["type"]
-                                if btype == "thinking":
-                                    blocks[idx] = {"type": "thinking", "thinking": cb.get("thinking", ""),
-                                                   "signature": cb.get("signature", "")}
-                                elif btype == "redacted_thinking":
-                                    blocks[idx] = {"type": "redacted_thinking", "data": cb.get("data", "")}
-                                elif btype == "text":
-                                    blocks[idx] = {"type": "text", "text": cb.get("text", "")}
-                                elif btype == "tool_use":
-                                    blocks[idx] = {**cb, "_json": []}
-                                pilot_timing.heartbeat()
-                            elif etype == "content_block_delta":
-                                idx = int(ev["index"])
-                                dl = ev["delta"]
-                                dtype = dl.get("type")
-                                cur = blocks.get(idx)
-                                if cur is not None:
-                                    if dtype == "thinking_delta":
-                                        cur["thinking"] += dl.get("thinking", "")
-                                    elif dtype == "signature_delta":
-                                        cur["signature"] += dl.get("signature", "")
-                                    elif dtype == "text_delta":
-                                        cur["text"] += dl.get("text", "")
-                                    elif dtype == "input_json_delta":
-                                        cur["_json"].append(dl.get("partial_json", ""))
-                                pilot_timing.heartbeat()
-                            elif etype == "message_delta":
-                                stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
-                                for k, v in (ev.get("usage") or {}).items():
-                                    if v is not None:
-                                        usage[k] = v
-                            elif etype == "message_stop":
-                                saw_message_stop = True
-
-                        if stream_err is not None:
-                            last_detail = json.dumps(stream_err)
-                            status = 502
-                        elif not saw_message_stop or stop_reason is None:
-                            last_detail = "Incomplete Anthropic SSE stream without message_stop or stop_reason"
-                            status = None
+                        stop, blocks, served, error = await _parse_messages(resp, usage)
+                        if error:
+                            detail = json.dumps(error)
+                            status = error_status(200, error)
+                        elif not stop:
+                            status, detail = None, "Incomplete Anthropic message or tool call"
+                            client.stats["incomplete_streams"] += 1
+                        elif not isinstance(served, str) or served not in expected_ids:
+                            raise ModelIdentityError(
+                                f"Expected {client.model_id!r} response for {model_alias!r}, got {served!r}"
+                            )
                         else:
-                            if not isinstance(served_model, str) or served_model not in expected_ids:
-                                raise ModelIdentityError(
-                                    f"Expected {model_id!r} response for {model_alias!r}, got {served_model!r}"
-                                )
-                            ordered: list[dict[str, Any]] = []
-                            for idx in sorted(blocks):
-                                b = blocks[idx]
-                                if b["type"] == "tool_use":
-                                    raw_json = "".join(b.pop("_json"))
-                                    b["input"] = _tool_input(raw_json or b.get("input", {}))
-                                ordered.append(b)
                             if "input_tokens" in usage and "prompt_tokens" not in usage:
                                 usage.setdefault("cache_read_input_tokens", 0)
                                 usage.setdefault("cache_creation_input_tokens", 0)
-                            http_ms = round(1000.0 * (perf_counter() - t0), 3)
-                            return stop_reason, ordered, usage, served_model, http_ms
-        except asyncio.CancelledError:
-            pilot_timing.record_api(round(1000 * (perf_counter() - t0), 3), status=None, cancelled=True)
-            raise
-        except RESPONSE_ERRORS as exc:
-            last_detail = f"{type(exc).__name__}: {exc}"
-            status = None
+                            await client.accept(epochs, response_headers)
+                            return stop, blocks, usage, served, round(1000 * (perf_counter() - t0), 3)
+            except asyncio.CancelledError:
+                _record_step_telemetry(dict(http_ms=1000 * (perf_counter() - t0), status=None,
+                                            usage=usage, cancelled=True))
+                raise
+            except RESPONSE_ERRORS as exc:
+                detail, status = f"{type(exc).__name__}: {exc}", None
+                global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
-        low = last_detail.lower()
-        elapsed_ms = round(1000.0 * (perf_counter() - t0), 3)
-        retry = status is None or status in RETRYABLE
-        if not retry or attempt == max_retries:
-            pilot_timing.record_api(elapsed_ms, status=status)
-        if status in AUTH_FATAL:
-            raise RequestRejected(f"Anthropic gateway rejected credentials (HTTP {status}): {last_detail[:300]}")
-        if "context length" in low or "prompt is too long" in low or "too many tokens" in low:
-            raise ContextLengthError(last_detail[:300])
-        if status in (400, 422) and not use_budget_fallback and ("adaptive" in low or "output_config" in low or "display" in low):
-            use_budget_fallback = True
+        timing = dict(http_ms=round(1000 * (perf_counter() - t0), 3), status=status, usage=usage)
+        low = detail.lower()
+        if status is None or status in RETRYABLE:
+            delay, shared = client.backoff(epochs, attempt, status, response_headers,
+                                           transport_fault=status is None, global_scope=global_scope)
+            if attempt < client.max_retries:
+                timing["backoff_ms"] = round(1000 * delay, 3)
+            _record_step_telemetry(timing)
+            if attempt == client.max_retries:
+                raise RetryExhausted(f"Messages failed after {attempt} attempts: {detail[:300]}", delay)
+            if not shared:
+                await client.budget._wait(delay)
             continue
-        if status is not None and status not in RETRYABLE:
-            if any(w in low for w in ("content_filter", "usage policy", "safety", "blocked")):
-                raise ContentFilterError(last_detail[:300])
-            raise RequestRejected(f"HTTP {status}: {last_detail[:400]}")
-        if attempt >= max_retries:
-            break
-        delay = retry_after if retry_after is not None else min(45.0, 2.0 * (1.8 ** (attempt - 1)))
-        delay += random.uniform(0.0, min(0.5, delay * 0.1))
-        pilot_timing.record_api(elapsed_ms, status=status, throttle_ms=round(1000.0 * delay, 3))
-        await asyncio.sleep(delay)
 
-    raise RetryExhausted(f"Anthropic /v1/messages exhausted {max_retries} attempts: {last_detail[:300]}",
-                         retry_after or 0.0)
+        _record_step_telemetry(timing)
+        if status in AUTH_FATAL:
+            client.budget.stop(f"Provider rejected credentials or billing (HTTP {status})")
+            client.budget.check()
+        if "context length" in low or "prompt is too long" in low or "too many tokens" in low:
+            raise ContextLengthError(detail[:300])
+        if (status in (400, 422) and "thinking" in payload and not use_budget_fallback
+                and attempt < client.max_retries and any(k in low for k in ("adaptive", "output_config", "display"))):
+            use_budget_fallback = True
+            budget_tok = max(1024, min(16384, payload["max_tokens"] // 2))
+            fallback = dict(payload, thinking={"type": "enabled", "budget_tokens": budget_tok})
+            fallback.pop("output_config", None)
+            raw = json.dumps(fallback, ensure_ascii=False, separators=(",", ":")).encode()
+            continue
+        if any(w in low for w in ("content_filter", "usage policy", "safety", "blocked")):
+            raise ContentFilterError(detail[:300])
+        raise RequestRejected(f"HTTP {status}: {detail[:400]}")
 
 
 def _make_anthropic_step(
@@ -407,10 +385,14 @@ def _make_anthropic_step(
     max_tokens: int,
     max_retries: int,
     request_timeout: float,
+    budget: RunBudget | None,
+    pacing: RequestWindow | None,
 ):
     del member
     url = _anthropic_messages_url(api_base)
     expected_ids = _expected_anthropic_ids(model_id)
+    headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01",
+               "anthropic-beta": "interleaved-thinking-2025-05-14"}
     use_cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip() != "off"
 
     anth_tools = [
@@ -431,12 +413,9 @@ def _make_anthropic_step(
         if results:
             if len(results) != len(pending_ids):
                 raise ValueError("Mismatched tool result count in axonhub_agent")
-            # Keep Anthropic cache_control breakpoints <= 3 by clearing earlier user tool_result cache markers.
-            for msg_entry in history[1:]:
-                if msg_entry["role"] == "user" and isinstance(msg_entry["content"], list):
-                    for blk in msg_entry["content"]:
-                        if isinstance(blk, dict):
-                            blk.pop("cache_control", None)
+            # Only the latest tool result has a movable cache breakpoint.
+            if use_cache and len(history) > 2:
+                history[-2]["content"][-1].pop("cache_control", None)
             tool_blocks: list[dict[str, Any]] = []
             for tc_id, res in zip(pending_ids, results, strict=True):
                 tool_blocks.append({
@@ -460,11 +439,10 @@ def _make_anthropic_step(
             payload["thinking"] = {"type": "adaptive", "display": "summarized"}
             payload["output_config"] = {"effort": effort}
 
-        http = _anthropic_http_for(api_base, api_key, request_timeout=request_timeout)
+        client = _client_for(api_base, api_key, model_id, max_retries=max_retries, request_timeout=request_timeout,
+                             budget=budget, pacing=pacing)
         stop_reason, blocks, usage, served_model, http_ms = await _stream_anthropic_turn(
-            http, url, payload,
-            expected_ids=expected_ids, model_alias=model_alias, model_id=model_id,
-            max_retries=max_retries, request_timeout=request_timeout,
+            client, url, payload, headers, expected_ids=expected_ids, model_alias=model_alias,
         )
         _record_step_telemetry({"usage": usage, "http_ms": http_ms})
 
@@ -516,6 +494,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             member, prompt, tools,
             api_base=api_base, api_key=api_key, model_alias=model, model_id=model_id,
             effort=effort, max_tokens=max_tokens, max_retries=max_retries, request_timeout=request_timeout,
+            budget=budget, pacing=pacing,
         )
 
     expected = profile["response_ids"]

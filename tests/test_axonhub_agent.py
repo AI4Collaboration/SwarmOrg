@@ -27,6 +27,18 @@ def completion(*, tier=None, tool=False, call_id="abc", model="openai/gpt-6.1-te
                           content="".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n")
 
 
+def messages(*blocks, reason="end_turn", error=None):
+    events = [{"type": "message_start", "message": {"model": "claude-opus-5-6", "usage": {"input_tokens": 12}}}]
+    events.extend(blocks)
+    if error:
+        events.append({"type": "error", "error": {"type": error}})
+    else:
+        events.extend([{"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 3}},
+                       {"type": "message_stop"}])
+    return httpx.Response(200, headers={"content-type": "text/event-stream", "retry-after-ms": "0"},
+                          content="".join(f"data: {json.dumps(e)}\n\n" for e in events))
+
+
 class AxonHubTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch.dict(os.environ, {
@@ -51,14 +63,76 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
     def make(self, member="A", prompt="test", tools=None):
         return agent.make_agent(member, prompt, tools or {}, model="terra", seed=7281, bundle=1)
 
-    async def pilot(self, limits, respond):
-        cell = dict(model="terra", seed=7281, bundle=1)
-        client = agent._client_for(os.environ["OPENAI_BASE_URL"], "test-only", agent.resolve_model_id("terra"),
+    async def pilot(self, limits, respond, model="terra"):
+        cell = dict(model=model, seed=7281, bundle=1)
+        client = agent._client_for(os.environ["OPENAI_BASE_URL"], "test-only", agent.resolve_model_id(model),
                                    max_retries=10, request_timeout=600,
-                                   budget=limits.budget, pacing=limits.local["terra"])
+                                   budget=limits.budget, pacing=limits.local[model])
         await client._client.aclose()
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         return agent.bind_chat(limits, cell), client
+
+    async def test_messages_retry_releases_shared_slot_to_chat_and_preserves_tool_body(self):
+        limits = StepLimits(["opus", "terra"], 1, 3, ["opus=1,2"])
+        sleeping, resume = asyncio.Event(), asyncio.Event()
+        body = "材料🧪" * 2500
+        args = json.dumps(dict(to="B", body=body), ensure_ascii=False)
+
+        async def pause(seconds):
+            sleeping.set()
+            await resume.wait()
+
+        async def respond(request):
+            self.sent.append(request.content)
+            if request.url.path == "/v1/chat/completions":
+                return completion(tier="priority")
+            self.assertEqual(request.url.path, "/v1/messages")
+            self.assertEqual(request.headers["x-api-key"], "test-only")
+            if len(self.sent) == 1:
+                # A stop marker alone cannot turn a missing tool block into a final answer.
+                return messages(reason="tool_use")
+            return messages(
+                dict(type="content_block_start", index=0, content_block=dict(type="tool_use", name="send", id="a")),
+                *(dict(type="content_block_delta", index=0,
+                       delta=dict(type="input_json_delta", partial_json=args[i:i+51])) for i in range(0, len(args), 51)),
+                reason="tool_use",
+            )
+
+        opus, native = await self.pilot(limits, respond, "opus")
+        terra, _ = await self.pilot(limits, respond)
+        limits.budget._wait = pause
+        async with asyncio.timeout(3):
+            with self.clock.step("A", 1):
+                first = asyncio.create_task(opus("A", "first", {})([]))
+                await sleeping.wait()
+                self.assertEqual(limits.shared.stats["inflight"], 0)
+                with self.clock.step("B", 1):
+                    self.assertEqual((await terra("B", "second", {})([]))["final"], "done")
+                resume.set()
+                self.assertEqual((await first)["actions"], [("send", dict(to="B", body=body))])
+        self.assertEqual(self.sent[0], self.sent[2])
+        self.assertEqual(native.stats["incomplete_streams"], 1)
+        for window in (limits.shared, limits.local["opus"]):
+            self.assertGreater(window.delay(0), 0)
+            self.assertEqual((window.stats["inflight"], window._leased), (0, 0))
+        api = self.clock.report({"A": 1, "B": 1})["api"]
+        self.assertEqual((api["reported_attempts"], api["transport_errors"], api["peak_shared_inflight"]), (3, 1, 1))
+
+    async def test_messages_rate_limits_apply_to_correct_window_and_recover(self):
+        limits = StepLimits(["opus"], 8, 0, [])
+        text = dict(type="content_block_start", index=0, content_block=dict(type="text", text="Done"))
+        self.replies = [
+            messages(error="rate_limit_error"),
+            httpx.Response(503, headers={"retry-after-ms": "0", "x-ratelimit-scope": "global"}),
+            *[messages(text) for _ in range(30)],
+        ]
+        make, client = await self.pilot(limits, lambda request: self.replies.pop(0), "opus")
+        with self.clock.step("A", 1):
+            self.assertEqual((await make("A", "brief", {})([]))["final"], "Done")
+        self.assertEqual((client.pacing.limit, client.gateway.limit), (4, 4))
+        self.assertEqual(self.clock.report({"A": 1})["api"]["http_429"], 1)
+        await asyncio.gather(*(make(str(i), "brief", {})([]) for i in range(29)))
+        self.assertEqual((client.pacing.limit, client.gateway.limit, client.stats["retries"]), (8, 8, 2))
 
     async def test_backoff_frees_only_slot_and_retries_count_against_both_rates(self):
         sleeping, resume = asyncio.Event(), asyncio.Event()

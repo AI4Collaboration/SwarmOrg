@@ -1,0 +1,8 @@
+{
+  "config": "portfolio-main.json",
+  "bundles": "portfolio-bundles.json",
+  "models": ["neon", "ds-v4.1-flash", "kimi-k3.1-pro", "ultra", "lightning"],
+  "populations": [1, 4, 8, 16, 64],
+  "pilot_seed": 7281,
+  "graders": {"1": 2, "4": 3, "8": 4, "16": 5, "64": 8}
+}

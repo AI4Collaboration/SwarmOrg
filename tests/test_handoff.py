@@ -63,6 +63,28 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("unrecognized arguments", err.getvalue())
             execute.assert_not_called()
 
+    def test_owner_designs_partition_all_aliases_and_preserve_default_inputs(self):
+        from swarmorg.axonhub_agent import DEFAULT_MODELS
+
+        default = pilot.plan()
+        owners = {"ayush": {a for a, m in DEFAULT_MODELS.items() if m.startswith(("openai/", "anthropic/"))}}
+        owners["rishit"] = set(DEFAULT_MODELS) - owners["ayush"]
+        seen = {}
+        matched = {}
+        for name, aliases in owners.items():
+            plan = pilot.plan(ROOT / f"examples/size-{name}.json")
+            self.assertEqual(set(plan["models"]), aliases)
+            self.assertEqual((len(aliases), len(plan["cells"]), plan["max_member_responses"]), (5, 100, 93000))
+            for key in ("seeds", "turns", "seconds", "populations", "population_roles", "graders", "bundles"):
+                self.assertEqual(plan[key], default[key])
+            for c in plan["cells"]:
+                self.assertNotIn(c["id"], seen)
+                seen[c["id"]] = c
+                inputs = tuple(c[k] for k in ("prompt_sha256", "tools_sha256", "opening_sha256", "objective_sha256"))
+                self.assertEqual(matched.setdefault((c["bundle"], c["population"]), inputs), inputs)
+        self.assertEqual([seen[c["id"]] for c in default["cells"]], default["cells"])
+        self.assertEqual(Counter(c["arm"] for c in seen.values()), {"interactive": 160, "solo": 40})
+
     def test_no_import_or_writes_without_explicit_consent(self):
         output = ["--out", str(self.out)]
         agent = ["--agent", "my_adapter"]

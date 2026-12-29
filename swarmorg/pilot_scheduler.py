@@ -34,6 +34,28 @@ def host_options(parser):
                         help="Highest team size to probe, execute or require in --check")
 
 
+def stage_capacity(cells, configs, budget, pool, max_active_members=None):
+    """Find the largest --max-population prefix that fits without changing any team."""
+    sizes = {}
+    for cell in cells:
+        n = cell["population"]
+        cfg = configs[cell["id"]]
+        total = run.cohort_memory_mb(cfg, n, budget)
+        if n in sizes and total <= sizes[n]["required_mib"]:
+            continue
+        workspace = run.compute_container_memory_mb(cfg, n, budget_mb=budget)
+        fits = total <= pool and (max_active_members is None or n <= max_active_members)
+        sizes[n] = dict(required_mib=total, workspace_mib=workspace, grading_mib=total - workspace,
+                        graders=cell["graders"], fits=fits)
+    stage = None
+    for n in sorted(sizes):
+        if not sizes[n]["fits"]:
+            break
+        stage = n
+    return dict(by_population=dict(sorted(sizes.items())), largest_fitting_stage=stage,
+                required_mib=max(r["required_mib"] for r in sizes.values()))
+
+
 class StepLimits:
     """One rolling window per model plus a shared window across all active teams."""
 
