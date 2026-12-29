@@ -4,8 +4,8 @@ from hashlib import sha256
 
 from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES as STANDARD_BYTES
 
-# Large explicit constructions are still data, not executable submissions.
-MAX_CANDIDATE_BYTES = 8 * 1024 * 1024
+# 64 bytes per bin at full resolution, including quotes and delimiters.
+MAX_CANDIDATE_BYTES = 16 * 1024 * 1024
 MAX_BINS = 262144
 
 

@@ -556,7 +556,7 @@ def capture_candidate(msg):
             if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
                 return {"candidate_error": "Expected a private regular file"}
             if st.st_size > limit:
-                return {"candidate_error": "Oversized candidate"}
+                return {"candidate_error": f"Oversized candidate ({st.st_size} bytes, limit {limit})"}
             data = os.read(fd, limit + 1)
             end = os.fstat(fd)
             if len(data) != st.st_size or end.st_ctime_ns != st.st_ctime_ns:

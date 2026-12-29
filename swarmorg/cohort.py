@@ -140,6 +140,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if not service:
                 progress.observe(actor, usage[actor]["responses"], res)
             pay = {"exit_code": res["exit_code"]}
+            if research and res.get("candidate_error"):
+                # Report a failed capture to its author without exposing a score.
+                pay["candidate_error"] = res["candidate_error"]
             for flag in ("timed_out", "output_flood"):
                 if res.get(flag):
                     pay[flag] = True

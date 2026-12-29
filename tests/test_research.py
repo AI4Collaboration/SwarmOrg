@@ -6,11 +6,13 @@ from hashlib import sha256
 import io
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
-from swarmorg import portfolio_pilot, research, research_report, run
+from swarmorg import environment, portfolio_pilot, research, research_report, run
 from swarmorg.axonhub_agent import DEFAULT_MODELS
 from swarmorg.progress import PROTOCOL, score_progress
 from swarmorg.research_scoring import Candidate
@@ -118,6 +120,45 @@ class ResearchPlan(unittest.TestCase):
         self.assertEqual(report["delivery"]["truncated"], 0)
         self.assertEqual(report["inbox_copies"], 16)
         self.assertEqual((report["shared_tool_users"], report["submitted"], report["best"]), (4, 12, "2"))
+
+
+@unittest.skipUnless(os.getenv("SWARMORG_DOCKER_TESTS"), "Docker required")
+class ResearchCapture(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_capture_is_visible_and_full_precision_grid_survives(self):
+        task = "open-erdos-autocorrelation"
+        plan, cfgs = research.build("ayush", terra_fast=True)
+        cell = next(c for c in plan["cells"] if c["tasks"] == [task] and c["population"] == 1)
+        cfg = cfgs[cell["id"]]
+        cfg["sandbox"]["image"] = run.load_config()["sandbox"]["image"]
+        limit = OBJECTIVES[task].candidate_bytes
+        seen = []
+
+        def make_agent(member, prompt, tools):
+            async def step(results):
+                if not seen:
+                    seen.append(None)
+                    return [("bash", {"command": f"truncate -s {limit+1} candidate.json"})]
+                seen.append(results[0])
+                if len(seen) == 2:
+                    return [("bash", {"command": "python3 -c 'import json; "
+                                      "json.dump(dict(weights=[\"1.\"+\"7\"*49+\"e-12\"]*262144), "
+                                      "open(\"candidate.json\",\"w\"))'"})]
+                return "done"
+
+            return step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            summary = await environment._run(make_agent, cfg, 1, out)
+            self.assertTrue(summary["complete"], summary)
+            self.assertIn(str(limit), seen[1]["candidate_error"])
+            self.assertNotIn("candidate_error", seen[2])
+            self.assertNotIn("candidate", seen[2])
+            self.assertNotIn("score", seen[2])
+            with (out / "progress.jsonl").open("rb") as f:
+                result = score_progress(f)
+            self.assertEqual(result["counts"], {"invalid": 1, "computed": 1})
+            self.assertEqual(result["best"]["value"], 2)
 
 
 class ResearchMeasures(unittest.TestCase):
