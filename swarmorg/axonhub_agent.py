@@ -307,7 +307,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
             t0 = perf_counter()
             provider = traces.begin("messages", payload)
             try:
-                async with asyncio.timeout(client.request_timeout), client.stream(url, raw, headers) as resp:
+                response = client.stream(url, raw, headers, shared_generation=epochs[1])
+                async with asyncio.timeout(client.request_timeout), response as resp:
                     response_headers = resp.headers
                     status = resp.status_code
                     if status != 200:

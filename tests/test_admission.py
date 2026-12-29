@@ -13,6 +13,60 @@ def success():
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_probe_does_not_serialize_peers_behind_a_long_stream(self):
+        shared = RequestWindow(max_inflight=4)
+        client = self.client(RunBudget(gateway=shared), max_inflight=4)
+        entered, release = asyncio.Queue(), asyncio.Event()
+
+        class SlowBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                entered.put_nowait(True)
+                await release.wait()
+                yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+
+        def send(request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=SlowBody())
+
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(send))
+        for _ in range(3):
+            shared.transport_failure(0, 0)
+        shared.cooldown = 0
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(4):
+                tasks.create_task(client.chat_completion({"stream": True}))
+            try:
+                async with asyncio.timeout(3):
+                    await entered.get()
+                    await entered.get()
+                self.assertEqual((shared.limit, shared.stats["inflight"]), (2, 2))
+                self.assertEqual(client.stats["usage_records"], 0)
+            finally:
+                release.set()
+        self.assertEqual((shared.limit, shared.stats["inflight"], client.stats["usage_records"]), (4, 0, 4))
+
+    async def test_stream_headers_respect_probe_generation_model_pause_and_explicit_throttle(self):
+        shared = RequestWindow(max_inflight=4)
+        client = self.client(RunBudget(gateway=shared), max_inflight=4)
+        await client._client.aclose()
+        status = 200
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(status)))
+
+        async def check(generation):
+            async with client.stream("https://gateway.invalid/", b"", {}, shared_generation=generation):
+                self.assertEqual((shared.limit, client.pacing.limit), (1, 1))
+
+        for _ in range(3):
+            shared.transport_failure(0, 0)
+            client.pacing.transport_failure(0, 0)
+        shared.cooldown = client.pacing.cooldown = 0
+        await check(0)
+        status = 429
+        await check(shared.generation)
+        shared.overload(shared.generation, 0)
+        status = 200
+        await check(shared.generation)
+
     async def test_transport_probe_can_run_while_old_http_sends_drain(self):
         for shared in (False, True):
             gateway = RequestWindow(max_inflight=4)

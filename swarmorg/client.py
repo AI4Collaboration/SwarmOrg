@@ -803,14 +803,22 @@ class ChatClient:
         return delay, shared_cooldown
 
     @asynccontextmanager
-    async def stream(self, url, raw, headers):
+    async def stream(self, url, raw, headers, *, shared_generation):
         async with self._client.stream("POST", url, content=raw, headers=headers) as response:
             traces.response_headers(response)
             self._check_headers(response.headers)
+            # A connection probe can spend minutes streaming after a successful
+            # handshake. Open one more shared slot, then require full replies
+            # for further growth. A model pause or an explicit 429 stays intact.
+            shared = self.gateway
+            if (response.status_code == 200 and shared._probe_recovery
+                    and shared.limit == 1 and shared_generation == shared.generation):
+                self._note_headers(response.headers)
+                await shared.success(shared_generation)
             yield response
 
     async def _post(self, url: str, raw: bytes, est: int, attempt: int, *, stream: bool,
-                    routing: dict[str, str], timing: AttemptTiming,
+                    routing: dict[str, str], timing: AttemptTiming, shared_generation: int,
                     on_stream_output: Callable[[], None] | None) -> tuple[int, httpx.Headers, dict[str, Any] | None, bytes]:
         saw_200 = False
         try:
@@ -818,7 +826,7 @@ class ChatClient:
             # HTTPX read timeouts alone do not bound a response that drips bytes.
             async with asyncio.timeout(self.request_timeout):
                 if stream:
-                    async with self.stream(url, raw, routing) as resp:
+                    async with self.stream(url, raw, routing, shared_generation=shared_generation) as resp:
                         timing.stage = "body"
                         ct = (resp.headers.get("content-type") or "").lower()
                         if resp.status_code == 200:
@@ -925,7 +933,7 @@ class ChatClient:
                         try:
                             status, headers, data, raw_resp = await self._post(
                                 url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing,
-                                timing=clock, on_stream_output=on_output)
+                                timing=clock, on_stream_output=on_output, shared_generation=epochs[1])
                         except asyncio.CancelledError:
                             cancelled = True
                             raise
