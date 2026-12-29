@@ -146,7 +146,8 @@ def _grades(rows):
 
 class PilotTiming:
     def __init__(self, objective):
-        self.exact = {t for t, p in objective["projects"].items() if separate_check(p)}
+        self.exact = {t for t, p in objective.get("projects", {}).items() if separate_check(p)}
+        self.has_programs = any(t not in self.exact for t in objective.get("projects", {}))
         self.steps = []
         self.jobs = {}
         self.inbox = defaultdict(list)
@@ -245,7 +246,7 @@ class PilotTiming:
         if (not steps or covered < len(steps)
                 or any(not any(a["status"] is not None for a in r["attempts"]) for r in steps)):
             flags.append("provider_coverage_unknown")
-        if not grades["program"]["jobs"]:
+        if self.has_programs and not grades["program"]["jobs"]:
             flags.append("no_program_jobs")
         if any((g["queue_ms"]["p90"] or 0) > 10000 for g in (*grades.values(), *project_stats.values())):
             flags.append("grader_queue")

@@ -1008,7 +1008,8 @@ class SwarmOrgSandbox:
         except (OSError, ValueError):
             pass
         t0, sb = time.monotonic(), self.cfg["sandbox"]
-        arm = ("solo" if self.population == 1 else "interactive") if self._portfolio else None
+        isolated = self._portfolio or "research_task" in self.cfg
+        arm = ("solo" if self.population == 1 else "interactive") if isolated else None
         mode = "solo" if arm == "solo" else "native"
         if (self.cfg.get("interaction_arm", arm) != arm or self.inputs["comms_mode"] != mode
                 or self.cfg["comms"]["mode"] != mode

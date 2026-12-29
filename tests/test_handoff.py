@@ -42,8 +42,9 @@ class HandoffTests(unittest.TestCase):
                                       cwd=self.root, env={"PYTHONPATH": str(ROOT)})
         schedule = json.loads(raw)
         self.assertEqual(schedule, pilot.plan(ROOT / "examples/size-pilot.json"))
-        self.assertIn(f"**{len(schedule['cells'])} runs**", README)
-        self.assertIn(f"{schedule['max_member_responses']:,}", README)
+        legacy = (ROOT / "docs/collection.md").read_text()
+        self.assertIn(f"**{len(schedule['cells'])} runs**", legacy)
+        self.assertIn(f"{schedule['max_member_responses']:,}", legacy)
         self.assertIn(str(schedule["seeds"][0]), README)
         self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 12, "interactive": 48})
         for model in schedule["models"]:

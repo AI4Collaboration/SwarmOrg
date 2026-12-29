@@ -1,4 +1,6 @@
-# Portfolio environment
+# Legacy portfolio environment
+
+For the current single-problem experiment see [Research tasks and scoring](research.md).
 
 [Quickstart](../README.md) · [Schedule](../examples/size-pilot.json) · [Budget](../examples/portfolio-main.json)
 

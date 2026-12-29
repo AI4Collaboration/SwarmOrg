@@ -3,6 +3,30 @@
   "prompt_cache": "auto",
   "default_suite": "focused",
   "repeats": 3,
+  "research": {
+    "owners": {
+      "ayush": ["opus", "sonnet", "astra", "sol", "terra"],
+      "rishit": ["neon", "ds-v4.1-flash", "kimi-k3.1-pro", "ultra", "lightning"]
+    },
+    "populations": [1, 4, 8, 16, 64],
+    "seed": 7281,
+    "stagger_seconds": 25,
+    "response_bash_seconds": 45,
+    "image": "swarmorg-research:latest",
+    "account_memory_min_mb": 192,
+    "tasks": [
+      "navier-stokes-kato-3d",
+      "open-erdos-autocorrelation",
+      "open-erdos-minimum-overlap",
+      "barnard-steinerberger",
+      "kakeya-sums-differences",
+      "shannon-c7",
+      "kissing-11",
+      "schur-7",
+      "ramsey-6-6",
+      "van-der-waerden-2-7"
+    ]
+  },
   "portfolio": {
     "workers": 1,
     "delivery_delay_seconds": 15,

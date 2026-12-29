@@ -115,6 +115,6 @@ async def _run(make_agent, cfg, population, out, *, sandbox_budget=None):
     if sandbox_budget is None:
         sandbox_budget = runner._memory_plan(cfg, [population], docker=True)["budget_mb"]
     model, = settings.select_models(cfg)
-    return await runner.run_cohort(task_id=portfolio.KEY, population=population, cfg=cfg, model_cfg=model,
+    return await runner.run_cohort(task_id=cfg.get("research_task", portfolio.KEY), population=population, cfg=cfg, model_cfg=model,
                                    client=_Adapter(make_agent), api_key="", out_dir=path,
                                    sandbox_budget=sandbox_budget)

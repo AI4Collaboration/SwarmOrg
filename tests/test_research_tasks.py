@@ -1,0 +1,180 @@
+"""Independent small-instance checks of all ten mathematical verifiers."""
+from fractions import Fraction
+from itertools import combinations, product
+import json
+from random import Random
+import unittest
+
+from swarmorg.research_tasks import CANDIDATE_PATH, MAX_CANDIDATE_BYTES, OBJECTIVES
+from swarmorg.research_scoring import parse_candidate
+
+
+def constructions():
+    return {
+        "navier-stokes-kato-3d": {
+            "v": [[1,0,0, 0,0,0, 0,1,0]],
+            "w": [[0,1,0, 0,0,1, 0,0,0], [1,1,0, 0,0,1, 0,0,0]]},
+        "open-erdos-autocorrelation": {"weights": [1]*200},
+        "open-erdos-minimum-overlap": {"heights": [1]*200},
+        "barnard-steinerberger": {"weights": [1]*200, "per_unit": 100},
+        "kakeya-sums-differences": {"A": [1,2], "B": [1,2], "S": [2,3,4]},
+        "shannon-c7": {"words": ["0000000","2222222","4444444"]},
+        "kissing-11": {"vectors": [[1,1,0]+[0]*8, [1,0,1]+[0]*8, [-1,-1,0]+[0]*8]},
+        "schur-7": {"colors": "0110"},
+        "ramsey-6-6": {"rows": ["0"*5]*5},
+        "van-der-waerden-2-7": {"colors": "000000111111"},
+    }
+
+
+def score(task, obj):
+    return parse_candidate(task, json.dumps(obj)).key
+
+
+class ExactTasks(unittest.TestCase):
+    def test_every_task_distinguishes_three_verified_levels(self):
+        fields = []
+        for t in (3, 2, 1):
+            witness = constructions()["navier-stokes-kato-3d"]
+            witness["w"][1][5] = t
+            fields.append(witness)
+        ladder = {
+            "navier-stokes-kato-3d": fields,
+            "open-erdos-autocorrelation": [dict(weights=[1,k]) for k in (5,3,1)],
+            "open-erdos-minimum-overlap": [dict(heights=w) for w in ([1]*4+[0]*4, [1,1,1,0,1,0,0,0], [1]*8)],
+            "barnard-steinerberger": [dict(weights=[1]*8, per_unit=q) for q in (1,2,4)],
+            "kakeya-sums-differences": [dict(A=list(range(n)), B=[0], S=list(range(n))) for n in (2,4,8)],
+            "shannon-c7": [dict(words=[c*7 for c in "024"[:n]]) for n in (1,2,3)],
+            "kissing-11": [dict(vectors=constructions()["kissing-11"]["vectors"][:n]) for n in (1,2,3)],
+            "schur-7": [dict(colors="0110"[:n]) for n in (2,3,4)],
+            "ramsey-6-6": [dict(rows=["0"*n]*n) for n in (3,4,5)],
+            "van-der-waerden-2-7": [dict(colors="000000111111"[:n]) for n in (6,9,12)],
+        }
+        self.assertEqual(set(ladder), set(OBJECTIVES))
+        for task, values in ladder.items():
+            with self.subTest(task=task):
+                results = [score(task, data) for data in values]
+                self.assertEqual(results, sorted(set(results), reverse=OBJECTIVES[task].direction == "minimize"))
+
+    def test_all_ten_have_one_verifiable_witness_and_direction(self):
+        self.assertEqual(set(OBJECTIVES), set(constructions()))
+        expected = [Fraction(49,162), 2, Fraction(1,2), Fraction(1,4), 3, 3, 3, 4, 6, 13]
+        for (task, data), value in zip(constructions().items(), expected, strict=True):
+            with self.subTest(task=task):
+                spec = OBJECTIVES[task]
+                self.assertIn(CANDIDATE_PATH, spec.task)
+                self.assertIn(spec.direction, spec.task.lower())
+                self.assertEqual(spec.metadata()["verification"], "exact_construction")
+                self.assertEqual(score(task, data), value)
+                for bad in (dict(data, score=999), {"proof": "claimed", "bound": 42},
+                            {k: None for k in data}, {k: [] for k in data}):
+                    with self.assertRaises(ValueError):
+                        score(task, bad)
+
+    def test_integer_triads_against_direct_complex_fourier_convolution(self):
+        task = "navier-stokes-kato-3d"
+        rng = Random(10)
+
+        def dot(x, y):
+            return sum(a*b for a,b in zip(x,y))
+
+        def field():
+            modes, rows = {}, []
+            for k in product((-1,0,1), repeat=3):
+                if k <= (0,0,0):
+                    continue
+                x,y,z = k
+                while True:
+                    a,b,c = (complex(rng.randrange(-4,5), rng.randrange(-4,5)) for _ in range(3))
+                    u = [y*c-z*b, z*a-x*c, x*b-y*a]
+                    if any(u):
+                        break
+                modes[k] = u
+                modes[tuple(-v for v in k)] = [v.conjugate() for v in u]
+                rows.append([*k, *(int(z.real) for z in u), *(int(z.imag) for z in u)])
+            energy = sum(dot(k,k)**3 * sum((z*z.conjugate()).real for z in u) for k,u in modes.items())
+            return modes, rows, int(energy)
+
+        v, vv, V = field()
+        w, ww, W = field()
+        total = 0
+        for k,wk in w.items():
+            for h,vh in v.items():
+                ell = tuple(x-y for x,y in zip(k,h))
+                if ell in w:
+                    total += dot(k,k)**3 * 1j * dot(vh,ell) * dot(w[ell],[z.conjugate() for z in wk])
+        self.assertEqual(total.imag, 0)
+        self.assertEqual(score(task, dict(v=vv, w=ww)), Fraction(int(total.real)**2, V*W**2))
+        for bad in ([vv[0]]*2, [[1,0,0,1,0,0,0,0,0]], [[0]*9], [[-1,0,0,0,1,0,0,0,0]]):
+            with self.assertRaises(ValueError):
+                score(task, dict(v=bad, w=ww))
+
+    def test_all_continuous_shift_extrema_against_direct_nonperiodic_sums(self):
+        rng = Random(23)
+        for m in (2, 7, 67, 200):
+            w = [rng.randrange(100, 200) for _ in range(m)]
+            total = sum(w)
+            conv, overlap, corr = ([0]*(2*m-1) for _ in range(3))
+            for i,a in enumerate(w):
+                for j,b in enumerate(w):
+                    conv[i+j] += a*b
+                    corr[i-j+m-1] += a*b
+                    overlap[i-j+m-1] += a * (2*total - m*b)
+            self.assertEqual(score("open-erdos-autocorrelation", dict(weights=w)), Fraction(2*m*max(conv), total**2))
+            self.assertEqual(score("open-erdos-minimum-overlap", dict(heights=w)), Fraction(max(overlap), 2*total**2))
+            q = m//2
+            self.assertEqual(score("barnard-steinerberger", dict(weights=w, per_unit=q)),
+                             Fraction(q*min(corr[m-1:m+q]), total**2))
+        self.assertEqual(score("open-erdos-autocorrelation", dict(weights=[.002]*4096)), 2)
+        for w in ([0,0], [-1,2], [3,0,0], [True,1], [1]*4097):
+            with self.assertRaises(ValueError):
+                score("open-erdos-minimum-overlap", dict(heights=w))
+
+    def test_ramsey_checks_both_colors_against_enumeration(self):
+        rng = Random(4)
+        for n in (6,7,12):
+            for p in (0,.2,.5,.8,1):
+                matrix = [["0"]*n for _ in range(n)]
+                for i,j in combinations(range(n),2):
+                    matrix[i][j] = matrix[j][i] = str(int(rng.random() < p))
+                rows = ["".join(row) for row in matrix]
+                bad = any(len({rows[i][j] for i,j in combinations(c,2)}) == 1
+                          for c in combinations(range(n),6))
+                if bad:
+                    with self.assertRaises(ValueError):
+                        score("ramsey-6-6", dict(rows=rows))
+                else:
+                    self.assertEqual(score("ramsey-6-6", dict(rows=rows)), n+1)
+
+    def test_colorings_against_all_differences_including_equal_summands(self):
+        rng = Random(9)
+        for n in range(1,50):
+            colors = "".join(str(rng.randrange(7)) for _ in range(n))
+            bits = "".join(str(rng.randrange(2)) for _ in range(n))
+            schur = any(colors[x-1] == colors[y-1] == colors[x+y-1]
+                        for x in range(1,n) for y in range(1,n+1-x))
+            ap = any(len(set(bits[i:i+7*d:d])) == 1 for d in range(1,n) for i in range(n-6*d))
+            for task, text, invalid in (("schur-7",colors,schur), ("van-der-waerden-2-7",bits,ap)):
+                if invalid:
+                    with self.assertRaises(ValueError):
+                        score(task, dict(colors=text))
+                else:
+                    self.assertEqual(score(task, dict(colors=text)), n + (task != "schur-7"))
+
+    def test_witness_edge_cases(self):
+        for task, data in [
+            ("shannon-c7", dict(words=["0000000","6666666"])),
+            ("shannon-c7", dict(words=["0000000"]*2)),
+            ("kissing-11", dict(vectors=[[1]+[0]*10, [9]+[0]*10])),
+            ("kissing-11", dict(vectors=[[0]*11])),
+            ("ramsey-6-6", dict(rows=["01","00"])),
+            ("schur-7", dict(colors="00")),
+            ("van-der-waerden-2-7", dict(colors="01"*7)),
+            ("kakeya-sums-differences", dict(A=[1,1],B=[2],S=[3])),
+            ("kakeya-sums-differences", dict(A=[1],B=[2],S=[4])),
+            ("barnard-steinerberger", dict(weights=[1,2],per_unit=2))]:
+            with self.subTest(task=task), self.assertRaises(ValueError):
+                score(task, data)
+        for bad in ('{"weights":[1,NaN]}','{"weights":[1,1e-10000000]}',
+                    '{"weights":[1,2],"weights":[1,2]}', " "* (MAX_CANDIDATE_BYTES+1)):
+            with self.assertRaises(ValueError):
+                parse_candidate("open-erdos-autocorrelation",bad)

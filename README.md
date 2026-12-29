@@ -2,51 +2,52 @@
 
 ## Run requirements
 
-1. **Keep all traces from every attempt.** Preserve the entire raw directory and sealed archives outside Git, including [provider-returned CoT, tools, messages and results](docs/collection.md#trace-files). Keep failed, retried and partial runs.
-2. **Maximize sustained throughput.** Each owner must [tune concurrency](docs/collection.md#maximize-throughput-on-your-host) on their host. Start with `--parallel auto` and measure completed member responses per minute.
-3. **Use reasoning effort = high, N = 1, 4, 8, 16, 64 and seed 7281.** N = 1 is the single-agent baseline. Keep prompts, graders and budgets fixed.
-4. **Verify all 100 runs per owner.** Seal completed runs and report missing reasoning text. Token counts alone do not establish text coverage.
+1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
+2. **One swarm works on one hard problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 64**, scheduling seed **7281**, 50 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
+3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
+4. **Verify all 250 runs per owner.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
-## Ten-model scale study
+| Owner | Assigned models | Set in your shell |
+|---|---|---|
+| **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` |
+| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), Kimi (`kimi-k3.1-pro`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
 
-| Owner | Models | Shell setting | Design |
-|---|---|---|---|
-| **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` | [size-ayush.json](examples/size-ayush.json) |
-| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), Kimi (`kimi-k3.1-pro`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` | [size-rishit.json](examples/size-rishit.json) |
+[500 runs](config.json) cover 10 models × 10 problems × 5 sizes. Each owner has 50 baseline runs and 200 swarm runs, up to 232,500 member responses. [Model IDs](docs/collection.md#model-lineup-and-run-owners)
 
-Each owner runs 5 models × 4 [task bundles](examples/portfolio-bundles.json) × 5 sizes = **100 runs** and up to 93,000 member responses. The combined 200 runs include the [default pilot](examples/size-pilot.json) of **60 runs** (up to 55,800 responses) in Ayush's assignment. Count those once.
+## Tasks and progress
 
-Each run gives **one swarm three projects at the same time**. The [team score](swarmorg/portfolio.py) averages the three project scores. Members choose what to work on and can switch projects. This lets us measure [specialization](docs/project-patterns.md) and [code reuse](docs/peer-revisions.md). The three projects share one budget of 50 turns per member and 7,200 seconds per run.
+Each run has one metric. The [ten problems](docs/research.md#ten-research-problems) cover 3D Euler and Navier–Stokes, sharp convolution inequalities, Kakeya sums and differences, Shannon capacity, sphere contacts and Ramsey theory. Every result is a construction with an [automatic verifier](swarmorg/research_scoring.py). We measure the strongest verified bound reached over time. There is no pass score or manual grading.
 
-## Run and tune your assignment
+Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Teammates can share and reuse them through files and Git.
 
-Complete [host setup](docs/collection.md#environment-and-docker-setup) and set `OWNER` from the table above. From the repository root, preview your schedule and test the largest team without provider calls.
+## Run your assignment
+
+Follow [setup](docs/research.md#setup), set `OWNER` from the table, then preview and test without inference.
 
 ```sh
 export SWARMORG_THINKING_LEVEL=high
-DESIGN="examples/size-${OWNER:?Set OWNER to ayush or rishit}.json"
-OUT="../results-$OWNER"
-python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN"
-python3.12 scripts/check-pilot --design "$DESIGN" --parallel auto &&
-  python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
+OUT="../research-${OWNER:?Set OWNER to ayush or rishit}"
+python3.12 -m swarmorg.research --owner "$OWNER"
+python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
+  python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 24
 ```
 
-Check `capacity.fits` and the [gateway settings](docs/collection.md#environment-variables). Once collection is authorized, run in the same shell. Use a fresh directory for a changed prompt or revision. Resume unchanged runs in place. Keep Terra-only priority diagnostics separate.
+Check `capacity.fits` and [gateway credentials](docs/collection.md#environment-variables). After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep the [Terra fast diagnostic](docs/research.md#terra-fast-diagnostic) separate.
 
 ```sh
-python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN" \
-  --agent swarmorg.axonhub_agent --out "$OUT" --parallel auto \
-  --execute --allow-paid
+python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
+  --agent swarmorg.axonhub_agent --out "$OUT" --execute --allow-paid
 ```
 
 ## Verify and retain traces
 
-Keep `$OUT`, `$OUT-sealed` and both reports. Sealing covers completed runs. Earlier attempts remain under `$OUT`. Inspect `missing_cot_cells` and `partial_cot_cells` before interpreting reasoning.
+Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Compare each size with its matching N = 1 result at [full and matched budgets](docs/research.md#measuring-uplift).
 
 ```sh
-python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN" --check "$OUT" --seal "$OUT-sealed" &&
+python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sealed" &&
   python3.12 -m swarmorg.cot_monitor "$OUT-sealed" \
-    --out "$OUT-coverage.json" --export-turns "$OUT-turns.jsonl"
+    --out "$OUT-coverage.json" --export-turns "$OUT-turns.jsonl" &&
+  python3.12 -m swarmorg.research_report "$OUT-sealed" --owner "$OWNER" --out "$OUT-progress.json"
 ```
 
-[Trace files](docs/collection.md#trace-files) · [Environment and tasks](docs/environment.md) · [Model IDs](docs/collection.md#model-lineup-and-run-owners) · [Scoring and analysis](docs/analysis.md) · [Findings](findings.md)
+[Problem statements](swarmorg/research_tasks.py) · [Scoring and calibration](docs/research.md) · [Retries and resume](docs/collection.md#scheduling-retries-and-resuming-for-all-designs) · [Legacy portfolio replication](docs/collection.md#other-schedules)

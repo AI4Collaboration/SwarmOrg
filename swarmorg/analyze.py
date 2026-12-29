@@ -456,7 +456,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     tot = sum(svec)
     proj = final.get("project", {})
     joint = reg["task"] == "portfolio"
-    nfiles = sorted(f for f in proj if f not in seeds and not (joint and f.startswith("shared.git/")))
+    research = (reg.get("objective") or {}).get("suite") == "research-v1"
+    nfiles = sorted(f for f in proj if f not in seeds and not ((joint or research) and f.startswith("shared.git/")))
     ushas = len({proj[f].get("sha256") for f in nfiles if isinstance(proj[f], dict) and proj[f].get("sha256")})
     owners = Counter(proj[f].get("owner") for f in nfiles)
     uvals = list(summ.get("usage", {}).values())
@@ -479,7 +480,8 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if audit and budget and summ.get("complete"):
             progress["feedback"] = audit.feedback.timing(progress, budget)
     if include_scores and (not progress or progress["task"] != reg["task"]
-                           or (not joint and reg.get("objective") != OBJECTIVES[reg["task"]].metadata())
+                           or (research and reg["objective"] != progress.get("objective"))
+                           or (not joint and not research and reg.get("objective") != OBJECTIVES[reg["task"]].metadata())
                            or progress["responses"] != tresp
                            or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
         raise ValueError(f"Missing or inconsistent progress evidence: {path}")
@@ -524,6 +526,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **({"size_cell": reg["size_cell"]} if "size_cell" in reg else {}),
         **({"portfolio": summ["portfolio"], "population_role": population_role(N)} if joint else {}),
+        **({"population_role": population_role(N), "interaction_arm": reg["interaction_arm"]} if research else {}),
         **({"subscores": subscores} if subscores else {}),
         **({"eval_details": eval_details} if eval_details else {}),
         **({"ownership": ownership} if ownership else {}),
@@ -687,7 +690,11 @@ def main() -> None:
             p = r["progress"]
             best_val = p["best"]["value"] if p["best"] else p.get("team_score")
             value = best_val if best_val is not None else "—"
-            summary = p["incremental"]
+            summary = p.get("incremental")
+            if summary is None and p.get("suite") == "research-v1":
+                curve = p["best_so_far"]
+                summary = dict(first_feasible=curve[0] if curve else None,
+                               selection_improvements=len(curve) - 1 if curve else None)
             gains = summary["selection_improvements"]
             counts = summary.get("outcome", {}).get("changes")
             first = (summary["first_feasible"] or {}).get("tokens")

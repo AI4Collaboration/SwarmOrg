@@ -14,7 +14,7 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, run
+from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, research, run
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
@@ -98,6 +98,8 @@ def _inputs(cfg, n):
 
 def _check_matrix(manifest):
     """Reconstruct the full product independently of launch order."""
+    if manifest.get("schema") == research.SCHEMA:
+        return research.check_matrix(manifest)
     portfolio.check_bundles(manifest["bundles"])
     expected = set(product(manifest["seeds"], manifest["models"], range(1, len(manifest["bundles"]) + 1),
                            manifest["populations"]))
@@ -200,8 +202,11 @@ def _registered(root, manifest):
 async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits=None):
     """Run one cell. bind(model, seed, bundle) returns a fresh make_agent factory."""
     confirm = manifest.get("phase") == "confirmation"
-    expected, configs = _build(design, manifest["populations"] if confirm else None,
-                               manifest["seeds"] if confirm else None)
+    if manifest.get("schema") == research.SCHEMA:
+        expected, configs = research.build(manifest["owner"], terra_fast=manifest["terra_fast"])
+    else:
+        expected, configs = _build(design, manifest["populations"] if confirm else None,
+                                   manifest["seeds"] if confirm else None)
     if evidence.json_digest(expected) != evidence.json_digest(manifest) or cell_id not in configs:
         raise ValueError("Unregistered or changed size cell")
     root = _root(out)
@@ -217,6 +222,29 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits
     return await environment._run(make_agent, cfg, cell["population"], folder)
 
 
+def validate_inputs(manifest, cell, reg, summary):
+    single = manifest.get("schema") == research.SCHEMA
+    if (reg.get("size_cell") != {k: cell[k] for k in _TAG}
+            or reg.get("population") != cell["population"] or reg.get("interaction_arm") != cell["arm"]
+            or not reg.get("external_agent") or reg.get("max_turns_per_agent") != manifest["turns"]
+            or reg.get("cohort_seconds") != manifest["seconds"] or summary.get("population") != cell["population"]
+            or reg.get("task") != (cell["tasks"][0] if single else "portfolio")
+            or reg.get("model_alias") != "external-agent"
+            or reg.get("command_timeout_seconds") != 30 or reg.get("response_bash_seconds") != 45
+            or reg["comms"]["mode"] != ("native" if cell["population"] > 1 else "solo")
+            or reg["comms"].get("unread_badge") != (cell["population"] > 1)
+            or reg["comms"].get("minimal") != (cell["population"] > 1)
+            or (single and reg.get("thinking_level") != "high")
+            or (manifest.get("terra_fast")
+                and reg.get("pilot_limits", {}).get("gateway", {}).get("requested_tier") != "priority")
+            or (not single and (list(reg["objective"]["projects"]) != cell["tasks"]
+                                or reg["objective"]["settings"]["workers"] != cell["graders"]
+                                or _shared_objective(reg["objective"]) != cell["shared_objective_sha256"]))
+            or evidence.json_digest(reg["objective"]) != cell["objective_sha256"]
+            or any(reg.get(k) != cell[k] for k in ("matrix_sha256", "tools_sha256", "prompt_sha256", "opening_sha256"))):
+        raise ValueError(f"Wrong inputs for {cell['id']}")
+
+
 def _status(root, manifest, cell, images, timings=None):
     folder = root / cell["id"]
     if not folder.exists() and not folder.is_symlink():
@@ -228,22 +256,9 @@ def _status(root, manifest, cell, images, timings=None):
     if not all((folder / f).is_file() for f in ("registration.json", "summary.json")):
         return "incomplete"
     reg, summary = _read(folder / "registration.json"), _read(folder / "summary.json")
-    if (reg.get("size_cell") != {k: cell[k] for k in _TAG}
-            or reg.get("population") != cell["population"] or reg.get("interaction_arm") != cell["arm"]
-            or not reg.get("external_agent") or reg.get("max_turns_per_agent") != manifest["turns"]
-            or reg.get("cohort_seconds") != manifest["seconds"] or summary.get("population") != cell["population"]
-            or reg.get("task") != "portfolio" or reg.get("model_alias") != "external-agent"
-            or reg.get("command_timeout_seconds") != 30 or reg.get("response_bash_seconds") != 45
-            or reg["comms"]["mode"] != ("native" if cell["population"] > 1 else "solo")
-            or reg["comms"].get("unread_badge") != (cell["population"] > 1)
-            or reg["comms"].get("minimal") != (cell["population"] > 1)
-            or list(reg["objective"]["projects"]) != cell["tasks"]
-            or reg["objective"]["settings"]["workers"] != cell["graders"]
-            or _shared_objective(reg["objective"]) != cell["shared_objective_sha256"]
-            or evidence.json_digest(reg["objective"]) != cell["objective_sha256"]
-            or any(reg.get(k) != cell[k] for k in ("matrix_sha256", "tools_sha256", "prompt_sha256", "opening_sha256"))):
-        raise ValueError(f"Wrong inputs for {cell['id']}")
-    images.add((reg["sandbox"]["image_id"], reg["sandbox"]["public_sha256"]))
+    validate_inputs(manifest, cell, reg, summary)
+    public = None if manifest.get("schema") == research.SCHEMA else reg["sandbox"]["public_sha256"]
+    images.add((reg["sandbox"]["image_id"], public))
     if len(images) > 1:
         raise ValueError("Mixed sandbox images or public benchmarks")
     if timings is not None:
@@ -422,6 +437,10 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
             raise ValueError("Define a synchronous make_agent returning an async step function")
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
         axonhub = module == "swarmorg.axonhub_agent"
+        if axonhub and manifest.get("schema") == research.SCHEMA and mod.resolve_thinking_level() != "high":
+            raise ValueError("Set SWARMORG_THINKING_LEVEL=high for research runs")
+        if manifest.get("terra_fast") and (not axonhub or mod.resolve_service_tier() != "priority"):
+            raise ValueError("The Terra diagnostic requires swarmorg.axonhub_agent and SWARMORG_SERVICE_TIER=priority")
         limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit,
                             client_limit=mod.client_limit(eff_inflight) if axonhub else None)
 
@@ -467,11 +486,15 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
         return _audit(root, manifest, images, max_population=max_population)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--design", type=Path, default=DEFAULT)
-    parser.add_argument("--selected", type=int, nargs="+", help="Confirmation sizes only")
-    parser.add_argument("--seeds", type=int, nargs="+", help="Three fresh confirmation seeds")
+def main(*, research_mode=False):
+    parser = argparse.ArgumentParser(description=research.__doc__ if research_mode else __doc__, allow_abbrev=False)
+    if research_mode:
+        parser.add_argument("--owner", choices=("ayush", "rishit"), required=True)
+        parser.add_argument("--terra-fast", action="store_true", help="Separate Terra-only priority diagnostic")
+    else:
+        parser.add_argument("--design", type=Path, default=DEFAULT)
+        parser.add_argument("--selected", type=int, nargs="+", help="Confirmation sizes only")
+        parser.add_argument("--seeds", type=int, nargs="+", help="Three fresh confirmation seeds")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", type=Path, metavar="DIR", help="Validate existing outputs offline")
     mode.add_argument("--execute", action="store_true", help="Collect pending teams")
@@ -497,7 +520,8 @@ def main():
     if args.seal and not (args.check or args.execute):
         parser.error("--seal requires --check DIR or --execute")
     try:
-        manifest, configs = _build(args.design, args.selected, args.seeds)
+        manifest, configs = (research.build(args.owner, terra_fast=args.terra_fast) if research_mode
+                             else _build(args.design, args.selected, args.seeds))
         _check_max_population(manifest, args.max_population)
         StepLimits(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),
                    args.rpm, args.model_limit)

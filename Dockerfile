@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS research
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git gcc g++ make time procps util-linux coreutils ca-certificates bc \
@@ -17,12 +17,13 @@ RUN wrapper="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))
     && sed -i '/^    highs_options = _h\.HighsOptions()$/a\    highs_options.threads = 1' "$wrapper" \
     && grep -Fqx '    highs_options.threads = 1' "$wrapper"
 
-COPY .benchmarks/public /opt/swarmorg/benchmarks
-RUN chmod -R a-w /opt/swarmorg/benchmarks
-
 ENV OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
     NPY_DISABLE_CPU_FEATURES="X86_V3,X86_V4,AVX512_ICL,AVX512_SPR" \
     MPLBACKEND=Agg
+
+FROM research AS benchmarks
+COPY .benchmarks/public /opt/swarmorg/benchmarks
+RUN chmod -R a-w /opt/swarmorg/benchmarks

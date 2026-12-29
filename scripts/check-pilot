@@ -9,7 +9,7 @@ from pathlib import Path
 import shlex
 import time
 
-from swarmorg import portfolio, portfolio_pilot, run
+from swarmorg import portfolio, portfolio_pilot, research, run
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options, stage_capacity
 from swarmorg.sandbox import SwarmOrgSandbox
@@ -17,16 +17,21 @@ from swarmorg.sandbox import SwarmOrgSandbox
 
 async def probe(cell, cfg, budget_mb):
     n, b = cell["population"], cell["bundle"]
-    data = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
+    single = "research_task" in cfg
+    data = research.inputs_for(cfg, n) if single else run.portfolio_inputs(cfg, run._portfolio(cfg), n)
     sb = SwarmOrgSandbox(data, cfg, budget_mb=budget_mb)
     try:
         meta = await run.finish_io(asyncio.to_thread(sb.start))
-        sb.start_releases(time.monotonic())
         checks = ['set -e', 'test "$PWD" = /workspace']
-        for task in cell["tasks"]:
-            directory = OBJECTIVES[task].benchmark_dir
-            if directory:
-                checks.append("test -d " + shlex.quote(directory))
+        if single:
+            checks += ["command -v python3 g++ >/dev/null", "printf '#!/bin/sh\\nexit 0\\n' > local-tool",
+                       "chmod +x local-tool", "./local-tool"]
+        else:
+            sb.start_releases(time.monotonic())
+            for task in cell["tasks"]:
+                directory = OBJECTIVES[task].benchmark_dir
+                if directory:
+                    checks.append("test -d " + shlex.quote(directory))
         if n > 1:
             checks += ["test -w " + portfolio.PROJECT, "test -f " + portfolio.REPOSITORY + "/HEAD"]
         else:
@@ -44,7 +49,7 @@ async def probe(cell, cfg, budget_mb):
         if len(results) != n:
             raise RuntimeError("Member count mismatch")
         return dict(population=n, bundle=b, verified_workspaces=len(results), image=meta["image_id"],
-                    public_sha256=meta["public_sha256"], startup_seconds=meta["startup_seconds"],
+                    public_sha256=meta.get("public_sha256"), startup_seconds=meta["startup_seconds"],
                     graders=cell["graders"], reserved_mib=run.cohort_memory_mb(cfg, n, budget_mb),
                     budget_mib=budget_mb)
     finally:
@@ -54,9 +59,11 @@ async def probe(cell, cfg, budget_mb):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     host_options(parser)
-    parser.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
+    study = parser.add_mutually_exclusive_group()
+    study.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
+    study.add_argument("--owner", choices=("ayush", "rishit"), help="Single-problem research design")
     args = parser.parse_args()
-    plan, configs = portfolio_pilot._build(args.design)
+    plan, configs = research.build(args.owner) if args.owner else portfolio_pilot._build(args.design)
     portfolio_pilot._check_max_population(plan, args.max_population)
     cells = [c for c in plan["cells"] if args.max_population is None or c["population"] <= args.max_population]
     populations = [n for n in plan["populations"] if args.max_population is None or n <= args.max_population]
@@ -106,7 +113,7 @@ async def main():
             await check(cell)
     if len({(c["image"], c["public_sha256"]) for c in checks}) != 1:
         raise RuntimeError("Mixed sandbox images or public data")
-    if len(checks) != len(populations) * len(plan["bundles"]):
+    if len(checks) != len(populations) * len(plan["tasks" if args.owner else "bundles"]):
         raise RuntimeError("Incomplete size coverage")
     print(json.dumps(dict(cells=len(cells), settings=len(checks),
                           workspaces=sum(c["verified_workspaces"] for c in checks),

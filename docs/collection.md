@@ -1,6 +1,6 @@
 # SwarmOrg collection guide
 
-[Assignments and mandatory requirements](../README.md) · Run commands from the repository root.
+[Assignments and mandatory requirements](../README.md) · [Single-problem setup and scoring](research.md) · Run commands from the repository root.
 
 ## Trace files
 
@@ -11,7 +11,7 @@ Keep each owner's entire output tree, sealed archives, manifests and reports out
 | `plan.json` and each `registration.json` | Schedule, seed, task order, hashes of prompts and tools, deployment, requested effort and concurrency limits |
 | `transcripts/ResearchNN.json.gz` | Opening prompt, provider-returned reasoning and summaries, visible replies, tool calls, results as delivered, message IDs, timestamps and finish reasons |
 | `comms.json.gz` and `timeline.jsonl` | Published messages, recipients, read receipts, order of tool calls, shared file activity and member exits |
-| `progress.jsonl` | Turns, usage, API attempts, delays, submitted source snapshots, queue events and public verdicts |
+| `progress.jsonl` | Turns, usage, API attempts, delays, changed candidate snapshots and their digests. Legacy portfolios also record grader queues and verdicts |
 | `project.tar.gz` and `final_state.json.gz` | Shared files and Git repository, file hashes and an inventory of private workspace paths and sizes |
 | `summary.json` | Stops, errors, usage, cost estimates, timing, reasoning coverage and each transcript's size and SHA-256 digest |
 
@@ -25,7 +25,9 @@ The API may provide a summary, opaque blocks, token counts or no reasoning infor
 
 Review `missing_cot_cells` for runs with reasoning enabled and zero readable reasoning turns. Review `partial_cot_cells` for runs with a mix of covered and uncovered turns. `--require-cot` optionally exits nonzero for missing cells. A missing text field alone does not warrant a paid retry.
 
-## Environment and Docker setup
+## Legacy portfolio setup
+
+The following hardware table, graders and benchmarks apply only to the archived three-project design. Use the [research image and preflight](research.md#setup) for single-problem runs.
 
 Requirements: Linux (`x86_64` or `aarch64`), Python 3.12+, and Docker Engine.
 
@@ -93,24 +95,24 @@ Check `capacity.fits` before collection. The `by_population` table separates san
 
 ### Built-in gateway adapter (`swarmorg.axonhub_agent`)
 
-`swarmorg.axonhub_agent` connects `portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The adapter requests `reasoning_effort=high` on Chat Completions and `output_config.effort=high` on Claude Messages by default. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
+`swarmorg.axonhub_agent` connects `swarmorg.research` and `swarmorg.portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The adapter requests `reasoning_effort=high` on Chat Completions and `output_config.effort=high` on Claude Messages by default. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
 
 ### Model lineup and run owners
 
-The table lists all ten aliases from [`config.json`](../config.json). The [default size pilot](../examples/size-pilot.json) schedules only `opus`, `sonnet` and `astra`. Ayush runs all three.
+Each owner has 250 single-problem runs. The assignments and aliases live in [config.json](../config.json).
 
-| Run owner | Alias | Default `model_id` | Usage |
-|---|---|---|---|
-| Ayush | `opus` | `anthropic/claude-opus-5.6` | Default pilot schedule |
-| Ayush | `sonnet` | `anthropic/claude-sonnet-5.6` | Default pilot schedule |
-| Ayush | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
-| Ayush | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](../docs/experiments.md) |
-| Ayush | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
-| Rishit | `neon` | `google/gemini-4-neon` | [`config.json`](../config.json) focused suite |
-| Rishit | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](../config.json) focused suite |
-| Rishit | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](../config.json) focused suite |
-| Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](../config.json) focused suite |
-| Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](../config.json) focused suite |
+| Owner | Alias | Default model ID |
+|---|---|---|
+| Ayush | `opus` | `anthropic/claude-opus-5.6` |
+| Ayush | `sonnet` | `anthropic/claude-sonnet-5.6` |
+| Ayush | `astra` | `openai/gpt-6.3-astra` |
+| Ayush | `sol` | `openai/gpt-6.2-sol` |
+| Ayush | `terra` | `openai/gpt-6.1-terra` |
+| Rishit | `neon` | `google/gemini-4-neon` |
+| Rishit | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` |
+| Rishit | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` |
+| Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` |
 
 ### Environment variables
 
@@ -130,7 +132,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_CLIENT_MAX_INFLIGHT` | auto for the pilot, otherwise `256` | Optional lower HTTP pool ceiling per model |
 | `SWARMORG_SERVICE_TIER` | unset | Optional Chat Completions request tier, `priority` for fast mode or `default` for standard. Unset omits the field. |
 | `SWARMORG_PRICE_TABLE` | — | Optional JSON string or path overriding per-1M-token USD reference rates in [`swarmorg/pricing.py`](../swarmorg/pricing.py) |
-| `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
+| `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Docker image tag. Research defaults to `swarmorg-research:latest` |
 
 ### Custom Python adapter (optional)
 
@@ -162,7 +164,7 @@ Track **completed member responses per wall-clock minute** across active teams. 
 | One model shows persistent `http_429` errors or rising attempts per step (`reported_attempts / steps`) | Lower `--model-limit MODEL=INFLIGHT[,RPM]` for that alias. Use `--rpm` for a shared quota. Leave other models free to progress. |
 | CPU or RAM saturates, or `program_queue_p90_ms` repeatedly exceeds the 10-second target | Reduce simultaneous teams or move to a larger host. Preserve the registered grader count. |
 
-If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `check-concurrency --population`. Resume on a larger host with the same output directory and verify all 100 runs without a population filter.
+If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `check-concurrency --population`. Resume on a larger host with the same output directory and verify all 250 research runs per owner without a population filter.
 
 Keep Terra-only priority diagnostics separate. `SWARMORG_SERVICE_TIER` affects every Chat Completions model in one process.
 
@@ -176,6 +178,8 @@ Keep Terra-only priority diagnostics separate. `SWARMORG_SERVICE_TIER` affects e
 - **Fast mode**. For a Chat Completions design, set `SWARMORG_SERVICE_TIER=priority`. The adapter keeps this request on retries and stops on an explicit downgrade. If the gateway omits the tier, the report records `unknown` and flags `service_tier_unconfirmed`. Check `requested_tiers` and `served_tiers` before attributing speed or cost to priority delivery. The bundled reference rates are standard estimates. Use an appropriate price table for a different tariff.
 
 ## Other schedules
+
+The legacy portfolio commands below reproduce previous three-project studies. Use the [research commands](../README.md) for the main study.
 
 ### Default size pilot
 

@@ -107,8 +107,8 @@ def _scaled(values: list) -> tuple[list[int], int]:
     return [num * (scale // den) for num, den in ratios], scale
 
 
-def _peak(left: list[int], right: list[int]) -> int:
-    """Exact peak of a linear convolution, packing without carries between coefficients."""
+def _packed_convolution(left: list[int], right: list[int]) -> tuple[bytes, int]:
+    """Exact linear convolution, packing without carries between coefficients."""
     mass = sum(left)
     width = ((mass * (mass if left is right else sum(right))).bit_length() + 7) // 8
 
@@ -118,6 +118,11 @@ def _peak(left: list[int], right: list[int]) -> int:
     lhs = pack(left)
     rhs = lhs if left is right else pack(right)
     product = (lhs * rhs).to_bytes(width * (len(left) + len(right) - 1))
+    return product, width
+
+
+def _peak(left: list[int], right: list[int]) -> int:
+    product, width = _packed_convolution(left, right)
     return int.from_bytes(max(product[i:i + width] for i in range(0, len(product), width)))
 
 

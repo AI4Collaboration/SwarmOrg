@@ -1,0 +1,160 @@
+"""End-to-end invariants for one team researching one problem."""
+from collections import Counter
+from copy import deepcopy
+from fractions import Fraction
+from hashlib import sha256
+import io
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from swarmorg import portfolio_pilot, research, research_report, run
+from swarmorg.axonhub_agent import DEFAULT_MODELS
+from swarmorg.progress import PROTOCOL, score_progress
+from swarmorg.research_scoring import Candidate
+from swarmorg.research_tasks import OBJECTIVES
+
+
+def replay(task, rows, **kwargs):
+    events = [dict(schema=PROTOCOL, task=task, objective=OBJECTIVES[task].metadata())]
+    for turn, (ms, tokens, data) in enumerate(rows, 1):
+        events.append(dict(actor="Research01", turn=turn, elapsed_ms=ms, response_tokens=tokens))
+        if data is not None:
+            text = json.dumps(data)
+            events.append(dict(actor="Research01", turn=turn, elapsed_ms=ms + 1, error=None,
+                               candidate_sha256=sha256(text.encode()).hexdigest(), text=text))
+    return score_progress(io.BytesIO(b"\n".join(json.dumps(e).encode() for e in events)), **kwargs)
+
+
+class ResearchPlan(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.plan, cls.configs = research.build("ayush")
+
+    def test_one_problem_per_member_and_owner(self):
+        other, _ = research.build("rishit")
+        self.assertEqual(set(self.plan["models"]), {a for a, m in DEFAULT_MODELS.items()
+                                                   if m.startswith(("anthropic/", "openai/"))})
+        self.assertEqual(Counter(self.plan["models"] + other["models"]), Counter(DEFAULT_MODELS.keys()))
+        openings = {}
+        for plan in (self.plan, other):
+            self.assertEqual(plan["tasks"], list(OBJECTIVES))
+            self.assertEqual(plan["populations"], [1, 4, 8, 16, 64])
+            self.assertEqual(plan["population_roles"]["1"], "single-agent baseline")
+            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]), (250, 232500))
+            for c in plan["cells"]:
+                task, = c["tasks"]
+                self.assertEqual(c["graders"], 0)
+                n = c["population"]
+                hashes = (c["opening_sha256"], c["prompt_sha256"], c["tools_sha256"])
+                self.assertEqual(openings.setdefault((task, n), hashes), hashes)
+                if plan is not self.plan:
+                    continue
+                cfg = self.configs[c["id"]]
+                if n == 64:
+                    self.assertEqual(run.cohort_memory_mb(cfg, n, 31530), 12288)
+                data = research.inputs_for(cfg, n)
+                self.assertEqual(data["stagger_seconds"], 25)
+                self.assertEqual(data["objective"], OBJECTIVES[task].metadata())
+                self.assertEqual(data["opening_sha256"], c["opening_sha256"])
+                self.assertEqual(set(t["function"]["name"] for t in run.cohort_tools(cfg)),
+                                 {"bash"} if n == 1 else {"bash", "send", "read"})
+                self.assertEqual(bool(data["repository"]), n > 1)
+                for a, opening in data["prompts"].items():
+                    self.assertTrue(opening[0].startswith(f"You are {a},"))
+                    self.assertIn("build and run your own", opening[0])
+                    self.assertNotIn("equally", opening[0])
+                    self.assertEqual("send(" in opening[0], n > 1)
+                    files = data["startup"][a]
+                    self.assertEqual([k for k in files if k.endswith(".md")], ["/workspace/task.md"])
+                    self.assertEqual(files["/workspace/task.md"], OBJECTIVES[task].task)
+        self.assertEqual(len(openings), 50)
+
+    def test_multi_problem_and_missing_cells_are_rejected(self):
+        for change in ("multi", "missing", "mismatch"):
+            plan = deepcopy(self.plan)
+            if change == "multi":
+                plan["cells"][0]["tasks"].append(plan["tasks"][-1])
+            elif change == "missing":
+                plan["cells"].pop()
+            else:
+                plan["cells"][0]["objective_sha256"] = "altered"
+            with self.assertRaises(ValueError):
+                portfolio_pilot._check_matrix(plan)
+        cfg = next(iter(self.configs.values()))
+        with self.assertRaises(ValueError):
+            research.inputs_for(dict(cfg, portfolio_tasks=[]), cfg["size_cell"]["population"])
+
+    def test_dry_run_does_not_require_provider_or_docker(self):
+        result = subprocess.check_output([sys.executable, "-m", "swarmorg.research", "--owner", "ayush"])
+        self.assertEqual(json.loads(result), self.plan)
+
+    def test_priority_diagnostic_is_separate_and_terra_only(self):
+        fast, _ = research.build("ayush", terra_fast=True)
+        self.assertEqual(fast["models"], ["terra"])
+        self.assertEqual(len(fast["cells"]), 50)
+        self.assertTrue(set(c["id"] for c in fast["cells"]).isdisjoint(self.configs))
+        with self.assertRaises(ValueError):
+            research.build("rishit", terra_fast=True)
+
+    def test_flat_outcomes_are_reported_without_filtering(self):
+        task = self.plan["tasks"][0]
+        rows = {n: dict(task=task, model="terra", best=Candidate(Fraction(0), True).score(),
+                        best_so_far=[{}]) for n in self.plan["populations"]}
+        status = research_report.sensitivity([self.plan], rows, [dict(task=task, full=dict(outcome="tie"))])
+        self.assertEqual(status[task]["flat_models"], ["terra"])
+        self.assertEqual(status[task]["full_outcomes"], {"tie": 1})
+        rows[64]["best"] = Candidate(Fraction(1), True).score()
+        self.assertFalse(research_report.sensitivity([self.plan], rows, [])[task]["flat_models"])
+
+    @unittest.skipUnless(os.getenv("SWARMORG_DOCKER_TESTS"), "Docker required")
+    def test_shared_tool_mail_and_best_intermediate_candidate(self):
+        report = json.loads(subprocess.check_output([
+            sys.executable, "scripts/check-concurrency", "--owner", "rishit", "--population", "4"],
+            env=dict(os.environ, SWARMORG_DOCKER_IMAGE=run.load_config()["sandbox"]["image"])))
+        self.assertEqual(report["delivery"]["truncated"], 0)
+        self.assertEqual(report["inbox_copies"], 16)
+        self.assertEqual((report["shared_tool_users"], report["submitted"], report["best"]), (4, 12, "2"))
+
+
+class ResearchMeasures(unittest.TestCase):
+    def test_matched_budgets_exclude_late_progress(self):
+        task = "open-erdos-autocorrelation"
+        uniform, peak = {"weights": [1]*200}, {"weights": [1]*100 + [0]*100}
+
+        def row(n, data):
+            return dict(model="terra", seed=7281, population=n, gateway="test", image="test", **replay(task, data))
+
+        base = row(1, [(5, 10, peak), (25, 10, None)])
+        swarm = row(64, [(1, 10, peak), (8, 10, peak), (28, 10, uniform), (33, 10, peak)])
+        self.assertEqual(swarm["counts"], {"computed": 2, "duplicate": 2})
+        self.assertEqual([e["exact"] for e in swarm["best_so_far"]], ["4", "2"])
+        compare = research_report.compare
+        full = compare(base, swarm)
+        self.assertEqual((full["gain"], full["uplift_pct"], full["outcome"]), (2, 50, "win"))
+        for key in ("responses", "tokens", "elapsed_ms"):
+            self.assertEqual(compare(base, swarm, key)["outcome"], "tie")
+        self.assertEqual(compare(base, dict(swarm, tokens=None), "tokens")["outcome"], "missing_usage")
+        self.assertEqual(compare(base, row(4, [(1, 2, {})]))["outcome"], "baseline_only")
+        self.assertEqual(compare(None, swarm)["outcome"], "missing_run")
+        with self.assertRaisesRegex(ValueError, "Unmatched"):
+            compare(base, dict(swarm, seed=7282))
+
+    def test_zero_baseline_and_irrational_distance_ratio(self):
+        gain = research_report.gain
+        zero = gain(Candidate(Fraction(0)).score(), Candidate(Fraction(1, 50)).score(), "maximize")
+        self.assertEqual(zero["outcome"], "win")
+        self.assertIsNone(zero["uplift_pct"])
+        small = Candidate(Fraction(1, 16), square_root=True).score()
+        large = Candidate(Fraction(1, 4), square_root=True).score()
+        self.assertEqual(gain(small, large, "maximize")["uplift_pct"], 100)
+        self.assertEqual(gain(large, small, "maximize")["gain"], -.25)
+
+    def test_snapshot_tampering_is_rejected(self):
+        header = dict(schema=PROTOCOL, task="navier-stokes-kato-3d", objective=OBJECTIVES["navier-stokes-kato-3d"].metadata())
+        data = [header, dict(actor="A", turn=1, elapsed_ms=1, response_tokens=12),
+                dict(actor="A", turn=1, elapsed_ms=2, candidate_sha256=sha256(b"{}").hexdigest(), text="[]")]
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            score_progress(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in data)))

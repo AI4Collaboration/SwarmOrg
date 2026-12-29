@@ -80,7 +80,13 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None, history=None) -> 
     if task == "portfolio" and header.get("schema") == PROTOCOL:
         from swarmorg.portfolio import replay
         return replay(header["objective"], stream, evaluator, history=history)
-    spec = OBJECTIVES.get(task)
+    research = (header.get("objective") or {}).get("suite") == "research-v1"
+    if research:
+        from swarmorg.research_scoring import parse_candidate as parse
+        from swarmorg.research_tasks import OBJECTIVES as research_tasks
+        spec = research_tasks.get(task)
+    else:
+        spec, parse = OBJECTIVES.get(task), parse_candidate
     if not spec or header.get("schema") != PROTOCOL or header.get("objective") != spec.metadata():
         raise ValueError("Progress log does not match the current objective")
     turns = Counter()
@@ -125,13 +131,13 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None, history=None) -> 
         try:
             if row["error"]:
                 raise ValueError(row["error"])
-            candidate = parse_candidate(task, text)
+            candidate = parse(task, text)
         except ValueError as exc:
             event.update(status="invalid", reason=str(exc))
             counts["invalid"] += 1
             continue
 
-        if spec.verification == "exact_math":
+        if research or spec.verification == "exact_math":
             event.update(status="computed", **candidate.score())
             counts["computed"] += 1
             if best_key is None or (candidate.key > best_key if spec.direction == "maximize" else candidate.key < best_key):
@@ -162,6 +168,10 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None, history=None) -> 
                 event.update(value=None, held_out_valid=False, held_out_error=priv.get("error") or "Held-out evaluation failed")
             curve.append(event)
 
+    if research:
+        return dict(task=task, objective=spec.metadata(), **spec.metadata(), responses=responses, elapsed_ms=elapsed,
+                    tokens=tokens, known_tokens=known_tokens, missing_usage_responses=missing_usage,
+                    counts=dict(counts), candidates=events, best_so_far=curve, best=curve[-1] if curve else None)
     for before, after in zip(curve, curve[1:]):
         after["increment"] = record_change(before, after, spec.direction)
     reference = baseline_for(task, header["objective"]["task_sha256"])

@@ -44,7 +44,7 @@ BASH_TOOL = {
 
 def _interaction_arm(cfg):
     arm = cfg.get("interaction_arm")
-    if arm is not None and (arm not in ("interactive", "solo") or "portfolio_tasks" not in cfg
+    if arm is not None and (arm not in ("interactive", "solo") or not ("portfolio_tasks" in cfg or "research_task" in cfg)
                             or cfg.get("ablation_mode")):
         raise ValueError("Invalid portfolio population label")
     comms = cfg["comms"]
@@ -58,7 +58,7 @@ def _interaction_arm(cfg):
 
 def _portfolio(cfg):
     if "portfolio_tasks" not in cfg:
-        if "response_bash_seconds" in cfg:
+        if "response_bash_seconds" in cfg and "research_task" not in cfg:
             raise ValueError("response_bash_seconds requires a portfolio with sequential tool calls")
         return None
     _interaction_arm(cfg)
@@ -102,6 +102,13 @@ def _matrix_digest(cfg):
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
         "traces.py",
     )]
+    if "research_task" in cfg:
+        study_settings.update(research_task=cfg["research_task"], size_cell=cfg["size_cell"],
+                              stagger_seconds=cfg["research"]["stagger_seconds"], **settings.response_bash_override(cfg))
+        inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
+            "run.py", "research.py", "research_tasks.py", "research_scoring.py", "scoring.py", "progress.py",
+            "environment.py", "pilot_scheduler.py", "pilot_timing.py", "axonhub_agent.py",
+        ))
     if objective := _portfolio(cfg):
         if cfg.get("portfolio_inline_brief"):
             study_settings["portfolio_inline_brief"] = True
@@ -253,6 +260,8 @@ def cohort_tools(cfg):
     _interaction_arm(cfg)
     joint = _portfolio(cfg)
     bash = {**BASH_TOOL, "description": BASH_TOOL["description"].format(timeout=cfg["command_timeout_seconds"])}
+    if cfg.get("research_task"):
+        bash["description"] += " Discover installed tools and build or run your own in /workspace."
     if joint:
         bash["description"] = (f"Run bash for up to {cfg['command_timeout_seconds']:g} seconds in a separate /workspace. "
                                f"{portfolio.SHELL_INFO}")
@@ -306,7 +315,12 @@ async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any]
     joint = _portfolio(cfg)
     if (task_id == portfolio.KEY) != bool(joint):
         raise ValueError("Cohort does not match portfolio configuration")
-    if joint:
+    if "research_task" in cfg:
+        from swarmorg.research import inputs_for
+        if cfg["research_task"] != task_id or joint:
+            raise ValueError("Expected exactly one registered research problem")
+        inputs = inputs_for(cfg, population)
+    elif joint:
         inputs = portfolio_inputs(cfg, joint, population)
     else:
         inputs = build_cohort_inputs(

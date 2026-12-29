@@ -58,7 +58,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     """Use only the registered settings for this attempt."""
     ccfg = registration["comms"]
     population = registration["population"]
-    solo = population == 1 and inputs["task_id"] == "portfolio"
+    research = inputs["objective"].get("suite") == "research-v1"
+    solo = population == 1 and (inputs["task_id"] == "portfolio" or research)
     if ccfg["mode"] != ("solo" if solo else "native"):
         raise ValueError("Communication must match the cohort size")
     t0 = timeline.start_ns / 1e9
@@ -77,7 +78,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     idle_triggered = False
     joint = inputs["task_id"] == "portfolio"
     clock = PilotTiming(inputs["objective"]) if registration.get("size_cell") else None
-    progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint else None,
+    progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint or research else None,
                            timing=clock)
     if joint:
         sandbox.start_releases(t0)
@@ -211,7 +212,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         output = json.dumps(visible, ensure_ascii=False, separators=(",", ":"))
         return result, {"role": "tool", "tool_call_id": tc["id"], "content": output}, end
 
-    stagger = float((inputs.get("objective") or {}).get("settings", {}).get("stagger_seconds", 0) or 0)
+    stagger = float(inputs.get("stagger_seconds", inputs["objective"].get("settings", {}).get("stagger_seconds", 0)) or 0)
     arrival_delays = {
         actor: (stagger * idx / (population - 1) if population > 1 and stagger > 0 else 0.0)
         for idx, actor in enumerate(inputs["actors"])
@@ -324,7 +325,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 # written a file or delivered a message. Keep replies in call order.
                 turn_label = f"{counts['responses']}/{max_turns}"
                 paired = []
-                if len(calls) == 1 or service:
+                if len(calls) == 1 or service or research:
                     # The same response may write, submit, then overwrite a file.
                     # Different members and the evaluation service still run concurrently.
                     for i, call in enumerate(calls):
