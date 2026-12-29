@@ -26,6 +26,8 @@ The following commands assume a checkout with the archives in `../sealed-cohorts
 
 ## Project ownership
 
+For the released size pilot, [compare project submissions, local work and code reuse](project-patterns.md) across teammates. The measures below follow the same member over time.
+
 - `ownership.projects` includes every member, delivered distinct versions, valid submissions by half, first selection, subsequent strict gains, explicit tie replacements, repeat submitters and final selection. Submission credit identifies who submitted a version. Authors and collaborators can differ.
 - `submission_continuity` compares each member's early and late project shares by dot product. Average over members with valid submissions in both halves and subtract the exact mean over all permutations of late member profiles. At least three such members are required. This controls for common project popularity and gives each eligible member equal weight.
 - `work` counts successful local technical responses with exactly one identifiable project in the command or directly invoked script. It reports ambiguous and unattributed responses separately. A member needs three labeled responses per half. Compare late work on the unique early favorite with the same identity shuffle among eligible members. Flag persistence when a unique favorite recurs with at least two observations and a share at least 15 percentage points above pooled eligible peers in each half. Insufficient evidence and solo peer comparisons return null. Report label coverage by size.
