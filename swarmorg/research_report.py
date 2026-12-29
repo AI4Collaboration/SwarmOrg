@@ -115,18 +115,27 @@ def sensitivity(plans, runs, pairs):
         group = [r for r in runs.values() if r["task"] == task]
         verified = [r for r in group if r["best"] is not None]
         spreads, swarm_spreads = {}, {}
+        spans, swarm_spans = {}, {}
+        ties, swarm_ties = [], []
         for plan in plans:
             for model in plan["models"]:
                 endpoint = {r["population"]: r["best"] for r in verified if r["model"] == model}
-                for target, sizes in ((spreads, plan["populations"]),
-                                      (swarm_spreads, [n for n in plan["populations"] if n > 1])):
+                for target, span, tied, sizes in (
+                    (spreads, spans, ties, plan["populations"]),
+                    (swarm_spreads, swarm_spans, swarm_ties, [n for n in plan["populations"] if n > 1]),
+                ):
                     if len(sizes) < 2 or not set(sizes) <= endpoint.keys():
                         continue
                     scores = sorted((endpoint[n] for n in sizes), key=lambda r: Fraction(r["key"]))
                     change = gain(scores[-1], scores[0], "minimize")
                     target[model] = change["uplift_pct"] or 0
+                    span[model] = change["gain"]
+                    if change["outcome"] == "tie":
+                        tied.append(model)
         out[task] = dict(completed=len(group), verified=len(verified),
                          no_verified_result=len(group) - len(verified),
+                         tied_models=ties, tied_swarm_models=swarm_ties,
+                         spread_by_model=spans, swarm_spread_by_model=swarm_spans,
                          swarm_spread_pct_by_model=swarm_spreads,
                          flat_swarm_models=[m for m, spread in swarm_spreads.items() if spread <= 0.1],
                          distinct_scores=len({r["best"]["key"] for r in verified}),

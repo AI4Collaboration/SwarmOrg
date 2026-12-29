@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import anyio
 import httpx
 
+from swarmorg import traces
 from swarmorg.client import (
     ActorRequest, ChatClient, FatalProviderError, RequestRejected, RequestWindow, RetryExhausted, RunBudget, usage_counts,
 )
@@ -36,8 +37,10 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         await client._client.aclose()
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
         body = ActorRequest(messages=[], stream=True, service_tier="priority", attempts=attempts)
-        with patch.object(client.budget, "_wait", new=AsyncMock()):
+        with patch.object(client.budget, "_wait", new=AsyncMock()), traces.capture() as saved:
             data = await client.chat_completion(body)
+        self.assertEqual((saved[0]["failure_kind"], saved[0]["failure_stage"]), ("EndOfStream", "stream"))
+        self.assertNotIn("failure_kind", saved[1])
         self.assertEqual(data["choices"][0]["message"]["content"], "ok")
         self.assertEqual([a["status"] for a in attempts], [None, 200])
         self.assertGreater(attempts[0]["backoff_ms"], 0)

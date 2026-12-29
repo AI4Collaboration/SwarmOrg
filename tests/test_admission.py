@@ -13,6 +13,57 @@ def success():
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_probe_can_run_while_old_http_sends_drain(self):
+        for shared in (False, True):
+            gateway = RequestWindow(max_inflight=4)
+            client = self.client(RunBudget(gateway=gateway), max_inflight=4)
+            window = gateway if shared else client.pacing
+            entered, release = asyncio.Queue(), asyncio.Event()
+
+            async def send():
+                async with client.admit(5, 1) as epochs:
+                    entered.put_nowait(epochs)
+                    await release.wait()
+
+            # Two slow sends survive a wave of failed connections.
+            async with asyncio.TaskGroup() as group, client.admit(5, 1) as stale, client.admit(5, 1):
+                for _ in range(3):
+                    window.transport_failure(0, 0)
+                window.cooldown = 0
+                for _ in range(3):
+                    group.create_task(send())
+                try:
+                    await asyncio.sleep(0)
+                    self.assertEqual(entered.qsize(), 1)
+                    await client.accept(stale, {})
+                    self.assertEqual(window.limit, 1)
+                    await client.accept(entered.get_nowait(), {})
+                    await asyncio.sleep(0)
+                    self.assertEqual(entered.qsize(), 1)
+                    self.assertEqual(window.stats["inflight"], 4)
+                finally:
+                    release.set()
+            self.assertEqual((window.stats["inflight"], window._leased, window.inflight_estimate), (0, 0, 0))
+            self.assertEqual(window.stats["peak_inflight"], 4)
+            self.assertEqual(window._capacity(), window.limit)
+
+    async def test_explicit_overload_counts_old_sends_against_reduced_limit(self):
+        client = self.client(RunBudget(gateway=RequestWindow(max_inflight=4)), max_inflight=4)
+        route = client.pacing
+        entered = asyncio.Event()
+
+        async def send():
+            async with client.admit(5, 1):
+                entered.set()
+
+        async with client.admit(5, 1), client.admit(5, 1):
+            route.overload(route.generation, 0)
+            task = asyncio.create_task(send())
+            await asyncio.sleep(0)
+            self.assertFalse(entered.is_set())
+        await task
+        self.assertTrue(entered.is_set())
+
     async def test_transport_pause_reopens_with_one_probe_and_clean_doubling(self):
         model = RequestWindow(max_inflight=256)
         for _ in range(3):

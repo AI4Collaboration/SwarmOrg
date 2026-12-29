@@ -114,6 +114,8 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[0], self.sent[2])
         self.assertEqual([a["status"] for a in attempts], [None, 200])
         self.assertEqual(attempts[0]["partial"][0]["thinking"], "partial")
+        self.assertEqual((attempts[0]["failure_kind"], attempts[0]["failure_stage"]), ("incomplete_stream", "body"))
+        self.assertNotIn("failure_kind", attempts[1])
         self.assertEqual(attempts[1]["blocks"][0]["input"]["body"], body)
         self.assertEqual([a["protocol"] for a in other], ["chat/completions"])
         self.assertNotIn("test-only", json.dumps(attempts + other))

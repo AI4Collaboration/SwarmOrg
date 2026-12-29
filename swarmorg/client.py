@@ -84,16 +84,22 @@ class RequestWindow:
         self._faults = 0
         self._wave_peak = 0
         self._probe_recovery = False
+        self._draining = 0
         self._saturated = False
         self._recover_to = self.limit
         self.stats = {"inflight": 0, "peak_inflight": 0, "current_limit": self.limit, "backoffs": 0,
                       "queued": 0, "peak_queued": 0, "reservation_waits": 0,
                       "transport_failures": 0, "transport_pauses": 0}
 
+    def _capacity(self):
+        # A transport pause probes the new connection while older streams
+        # finish. All sends still occupy space under the operator's ceiling.
+        return min(self.ceiling, self.limit + self._draining)
+
     async def __aenter__(self):
         if self._stopped:
             raise FatalProviderError(self._stopped)
-        if self._leased < self.limit:
+        if self._leased < self._capacity():
             self._leased += 1
             return self.generation
         # All mutations run on one loop. Reserve a released slot *before*
@@ -115,7 +121,7 @@ class RequestWindow:
         return generation
 
     def _grant_slots(self):
-        while self._queued and self._leased < self.limit:
+        while self._queued and self._leased < self._capacity():
             waiter = self._queued.popleft()
             if not waiter.done():
                 self._leased += 1
@@ -139,7 +145,7 @@ class RequestWindow:
     def start(self, estimate: int):
         self._sending += 1
         self._wave_peak = 1 if self._sending == 1 else max(self._wave_peak, self._sending)
-        if self._sending == self.limit:
+        if self._sending == self._capacity():
             self._saturated = True
         self.stats["inflight"] = self._sending
         self.stats["peak_inflight"] = max(self.stats["peak_inflight"], self._sending)
@@ -147,8 +153,10 @@ class RequestWindow:
         if self.rpm_limit:
             self._requests.append(time.monotonic())
 
-    def finish(self, estimate: int):
+    def finish(self, estimate: int, generation: int | None = None):
         self._sending -= 1
+        if self._draining and generation is not None and generation != self.generation:
+            self._draining -= 1
         self.stats["inflight"] = self._sending
         self.inflight_estimate -= estimate
         self._wake_reservations()
@@ -220,6 +228,7 @@ class RequestWindow:
         self.limit = max(1, width // 2)
         self._wave_peak = 0
         self._probe_recovery = False
+        self._draining = 0
         self.stats.update(current_limit=self.limit, backoffs=self.generation)
 
     def transport_failure(self, generation: int, delay: float):
@@ -234,6 +243,7 @@ class RequestWindow:
             self.overload(generation, max(3.0, delay))
             self.limit = self.stats["current_limit"] = 1
             self._probe_recovery = True
+            self._draining = self._sending
             self.stats["transport_pauses"] += 1
 
     async def success(self, generation: int):
@@ -757,8 +767,8 @@ class ChatClient:
                     record_admission(self.pacing, self.gateway)
                     yield generation, shared_generation
                 finally:
-                    self.gateway.finish(est)
-                    self.pacing.finish(est)
+                    self.gateway.finish(est, shared_generation)
+                    self.pacing.finish(est, generation)
                 return
 
     async def accept(self, epochs, headers):
@@ -996,10 +1006,14 @@ class ChatClient:
                     detail = raw_resp.decode("utf-8", "replace")
             except _IncompleteStream as exc:
                 # The actor has not seen this message and no tools in it have been dispatched.
+                if provider is not None:
+                    provider.update(failure_kind="incomplete_stream", failure_stage=clock.stage)
                 self.stats["incomplete_streams"] += 1
                 transport_fault = True
                 detail, status = str(exc), None
             except RESPONSE_ERRORS as exc:
+                if provider is not None:
+                    provider.update(failure_kind=type(exc).__name__, failure_stage=clock.stage)
                 detail = f"{type(exc).__name__}: {exc}"
                 status = None
                 transport_fault = isinstance(exc, TRANSPORT_ERRORS)

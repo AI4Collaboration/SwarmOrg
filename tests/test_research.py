@@ -105,6 +105,7 @@ class ResearchPlan(unittest.TestCase):
                         best_so_far=[{}]) for n in self.plan["populations"]}
         status = research_report.sensitivity([self.plan], rows, [dict(task=task, full=dict(outcome="tie"))])
         self.assertEqual(status[task]["flat_models"], ["terra"])
+        self.assertEqual(status[task]["tied_models"], ["terra"])
         self.assertEqual(status[task]["full_outcomes"], {"tie": 1})
         rows[64]["best"] = Candidate(Fraction(1), True).score()
         self.assertFalse(research_report.sensitivity([self.plan], rows, [])[task]["flat_models"])
@@ -159,7 +160,14 @@ class ResearchMeasures(unittest.TestCase):
         plan = dict(tasks=[task], populations=[1,4,8,16,64], models=["terra"])
         stats = research_report.sensitivity([plan], panel, [])[task]
         self.assertEqual(stats["flat_swarm_models"], ["terra"])
+        self.assertEqual(stats["tied_swarm_models"], ["terra"])
         self.assertEqual(stats["flat_models"], [])
+        self.assertEqual(stats["tied_models"], [])
+        panel[64]["best"] = Candidate(Fraction(19999, 10000)).score()
+        stats = research_report.sensitivity([plan], panel, [])[task]
+        self.assertEqual(stats["flat_swarm_models"], ["terra"])
+        self.assertEqual(stats["tied_swarm_models"], [])
+        self.assertAlmostEqual(stats["swarm_spread_by_model"]["terra"], 0.0001)
 
     def test_zero_baseline_and_irrational_distance_ratio(self):
         gain = research_report.gain

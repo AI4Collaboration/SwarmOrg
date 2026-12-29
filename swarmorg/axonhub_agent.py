@@ -325,6 +325,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                             status = error_status(200, error)
                         elif not stop:
                             status, detail = None, "Incomplete Anthropic message or tool call"
+                            if provider is not None:
+                                provider.update(failure_kind="incomplete_stream", failure_stage="body")
                             client.stats["incomplete_streams"] += 1
                         elif not isinstance(served, str) or served not in expected_ids:
                             raise ModelIdentityError(
@@ -343,6 +345,9 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                                             usage=usage, cancelled=True))
                 raise
             except RESPONSE_ERRORS as exc:
+                if provider is not None:
+                    provider.update(failure_kind=type(exc).__name__,
+                                    failure_stage="request" if response_headers is None else "body")
                 detail, status = f"{type(exc).__name__}: {exc}", None
                 global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
             finally:
