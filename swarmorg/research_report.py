@@ -84,22 +84,51 @@ def compare(baseline, swarm, budget=None):
     return dict(info, **gain(left, right, swarm["direction"]))
 
 
+def trajectory(run, axis="tokens"):
+    """Separate late entry, no further search and repeated attempts without gain."""
+    total = run[axis]
+    if total is None:
+        return {"status": "missing_usage"}
+    curve = run["best_so_far"]
+    if not curve:
+        return {"status": "no_verified_result"}
+    checkpoints = {}
+    for pct in (25, 50, 75):
+        end = total * pct // 100
+        before = next((e for e in reversed(curve) if e[axis] <= end), None)
+        later = sum(e["status"] == "computed" and e[axis] > end for e in run["candidates"])
+        row = dict(limit=end, later_verified=later, later_records=sum(e[axis] > end for e in curve))
+        if before is None:
+            row["status"] = "no_result_yet"
+        else:
+            change = gain(before, curve[-1], run["direction"])
+            row.update(status="compared" if later else "no_later_verified_attempt",
+                       at_cut=before["exact"], gain=change["gain"], uplift_pct=change["uplift_pct"])
+        checkpoints[pct] = row
+    return dict(status="verified", first=curve[0][axis], last_record=curve[-1][axis], checkpoints=checkpoints)
+
+
 def sensitivity(plans, runs, pairs):
     """Surface flat results and failed entry separately without removing either from comparisons."""
     out = {}
     for task in plans[0]["tasks"]:
         group = [r for r in runs.values() if r["task"] == task]
         verified = [r for r in group if r["best"] is not None]
-        spreads = {}
+        spreads, swarm_spreads = {}, {}
         for plan in plans:
             for model in plan["models"]:
-                scores = [r["best"] for r in verified if r["model"] == model]
-                if len(scores) != len(plan["populations"]):
-                    continue
-                scores.sort(key=lambda r: Fraction(r["key"]))
-                change = gain(scores[-1], scores[0], "minimize")
-                spreads[model] = change["uplift_pct"] or 0
+                endpoint = {r["population"]: r["best"] for r in verified if r["model"] == model}
+                for target, sizes in ((spreads, plan["populations"]),
+                                      (swarm_spreads, [n for n in plan["populations"] if n > 1])):
+                    if len(sizes) < 2 or not set(sizes) <= endpoint.keys():
+                        continue
+                    scores = sorted((endpoint[n] for n in sizes), key=lambda r: Fraction(r["key"]))
+                    change = gain(scores[-1], scores[0], "minimize")
+                    target[model] = change["uplift_pct"] or 0
         out[task] = dict(completed=len(group), verified=len(verified),
+                         no_verified_result=len(group) - len(verified),
+                         swarm_spread_pct_by_model=swarm_spreads,
+                         flat_swarm_models=[m for m, spread in swarm_spreads.items() if spread <= 0.1],
                          distinct_scores=len({r["best"]["key"] for r in verified}),
                          improved_after_first=sum(len(r["best_so_far"]) > 1 for r in verified),
                          full_outcomes=dict(Counter(p["full"]["outcome"] for p in pairs if p["task"] == task)),
@@ -139,6 +168,8 @@ def report(root, owner, *, terra_fast=False):
             values = [p["uplift_pct"] for p in group if p.get("uplift_pct") is not None]
             by_size[n][label] = dict(expected=len(group), outcomes=dict(Counter(p["outcome"] for p in group)),
                                      relative_pairs=len(values), median_uplift_pct=median(values) if values else None)
+    for row in runs.values():
+        row["progress_by_budget"] = {axis: trajectory(row, axis) for axis in ("tokens", "responses", "elapsed_ms")}
     diagnostics = sensitivity(plans, runs, pairs)
     return dict(schema="swarmorg-research-report-v1", owner=owner, terra_fast=terra_fast, complete_runs=len(runs),
                 missing_runs=sorted(expected), task_diagnostics=diagnostics, ready=not expected,

@@ -101,7 +101,7 @@ class ResearchPlan(unittest.TestCase):
 
     def test_flat_outcomes_are_reported_without_filtering(self):
         task = self.plan["tasks"][0]
-        rows = {n: dict(task=task, model="terra", best=Candidate(Fraction(0), True).score(),
+        rows = {n: dict(task=task, model="terra", population=n, best=Candidate(Fraction(0), True).score(),
                         best_so_far=[{}]) for n in self.plan["populations"]}
         status = research_report.sensitivity([self.plan], rows, [dict(task=task, full=dict(outcome="tie"))])
         self.assertEqual(status[task]["flat_models"], ["terra"])
@@ -141,6 +141,25 @@ class ResearchMeasures(unittest.TestCase):
         self.assertEqual(compare(None, swarm)["outcome"], "missing_run")
         with self.assertRaisesRegex(ValueError, "Unmatched"):
             compare(base, dict(swarm, seed=7282))
+
+    def test_no_result_and_stopped_search_are_not_flat_search(self):
+        task = "open-erdos-autocorrelation"
+        label = research_report.trajectory
+        first = {"weights": [1,0]}
+        last = {"weights": [1,1]}
+        row = replay(task, [(1,10,None), (2,10,first), (3,10,last), (4,10,first)])
+        parts = label(row)["checkpoints"]
+        self.assertEqual(parts[25]["status"], "no_result_yet")
+        self.assertEqual(parts[50]["uplift_pct"], 50)
+        self.assertEqual(parts[50]["later_verified"], 1)
+        self.assertEqual(parts[75]["status"], "no_later_verified_attempt")
+        self.assertEqual(label(dict(row, tokens=None))["status"], "missing_usage")
+        self.assertEqual(label(replay(task, [(1,10,{})]))["status"], "no_verified_result")
+        panel = {n: dict(row, model="terra", population=n) for n in (4,8,16,64)}
+        plan = dict(tasks=[task], populations=[1,4,8,16,64], models=["terra"])
+        stats = research_report.sensitivity([plan], panel, [])[task]
+        self.assertEqual(stats["flat_swarm_models"], ["terra"])
+        self.assertEqual(stats["flat_models"], [])
 
     def test_zero_baseline_and_irrational_distance_ratio(self):
         gain = research_report.gain

@@ -3,7 +3,7 @@
 ## Run requirements
 
 1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
-2. **One swarm works on one hard problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 64**, scheduling seed **7281**, 50 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
+2. **One swarm works on one open research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 64**, scheduling seed **7281**, 50 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
 3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
 4. **Verify all 250 runs per owner.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
@@ -16,7 +16,7 @@
 
 ## Tasks and progress
 
-Each run has one metric. The [ten problems](docs/research.md#ten-research-problems) cover 3D Euler and Navier–Stokes, sharp convolution inequalities, Kakeya sums and differences, Shannon capacity, sphere contacts and Ramsey theory. Every result is a construction with an [automatic verifier](swarmorg/research_scoring.py). We measure the strongest verified bound reached over time. There is no pass score or manual grading.
+Each run has one metric. The [ten problems](docs/research.md#ten-research-problems) cover 3D Euler and Navier–Stokes, sharp convolution inequalities, Kakeya sums and differences, Shannon capacity, sphere contacts and Ramsey theory. Every result is a construction with an [automatic verifier](swarmorg/research_scoring.py). We measure the strongest verified bound reached over time. There is no pass score or manual grading. Check progress at 25%, 50% and 75% of the budget. Separate late improvements, continued search without improvement and missing results.
 
 Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Teammates can share and reuse them through files and Git.
 

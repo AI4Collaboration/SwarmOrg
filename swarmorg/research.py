@@ -41,7 +41,7 @@ def inputs_for(cfg, n):
     subject = "Your" if solo else "Your team's"
     common = (f"{spec.title}. {spec.direction.capitalize()} the {spec.metric.replace('_', ' ')}.\n"
               f"Read /workspace/task.md. Save each result in /workspace/candidate.json. "
-              f"{subject} best verified result by the deadline counts.\n"
+              f"{subject} best verified result by the deadline counts. Save an early valid construction and improve it.\n"
               f"{timing}\n{resources}\n{access} See /workspace/environment.txt.")
     objective = spec.metadata()
     opening = dict(startup=files, repository=remote, objective=objective, comms_mode=mode)

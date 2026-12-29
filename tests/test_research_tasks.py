@@ -1,4 +1,5 @@
 """Independent small-instance checks of all ten mathematical verifiers."""
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import combinations, product
 import json
@@ -17,8 +18,8 @@ def constructions():
         "open-erdos-autocorrelation": {"weights": [1]*200},
         "open-erdos-minimum-overlap": {"heights": [1]*200},
         "barnard-steinerberger": {"weights": [1]*200, "per_unit": 100},
-        "kakeya-sums-differences": {"A": [1,2], "B": [1,2], "S": [2,3,4]},
-        "shannon-c7": {"words": ["0000000","2222222","4444444"]},
+        "kakeya-sums-differences": {"pairs": [[0,0,1],[0,1,1]]},
+        "shannon-c7": {"words": ["0","2","4"]},
         "kissing-11": {"vectors": [[1,1,0]+[0]*8, [1,0,1]+[0]*8, [-1,-1,0]+[0]*8]},
         "schur-7": {"colors": "0110"},
         "ramsey-6-6": {"rows": ["0"*5]*5},
@@ -42,7 +43,7 @@ class ExactTasks(unittest.TestCase):
             "open-erdos-autocorrelation": [dict(weights=[1,k]) for k in (5,3,1)],
             "open-erdos-minimum-overlap": [dict(heights=w) for w in ([1]*4+[0]*4, [1,1,1,0,1,0,0,0], [1]*8)],
             "barnard-steinerberger": [dict(weights=[1]*8, per_unit=q) for q in (1,2,4)],
-            "kakeya-sums-differences": [dict(A=list(range(n)), B=[0], S=list(range(n))) for n in (2,4,8)],
+            "kakeya-sums-differences": [dict(pairs=[[0,0,1],[0,1,w],[1,0,1]]) for w in (4,2,1)],
             "shannon-c7": [dict(words=[c*7 for c in "024"[:n]]) for n in (1,2,3)],
             "kissing-11": [dict(vectors=constructions()["kissing-11"]["vectors"][:n]) for n in (1,2,3)],
             "schur-7": [dict(colors="0110"[:n]) for n in (2,3,4)],
@@ -57,7 +58,7 @@ class ExactTasks(unittest.TestCase):
 
     def test_all_ten_have_one_verifiable_witness_and_direction(self):
         self.assertEqual(set(OBJECTIVES), set(constructions()))
-        expected = [Fraction(49,162), 2, Fraction(1,2), Fraction(1,4), 3, 3, 3, 4, 6, 13]
+        expected = [Fraction(49,162), 2, Fraction(1,2), Fraction(1,4), 1, 3, 3, 4, 6, 13]
         for (task, data), value in zip(constructions().items(), expected, strict=True):
             with self.subTest(task=task):
                 spec = OBJECTIVES[task]
@@ -125,9 +126,50 @@ class ExactTasks(unittest.TestCase):
             self.assertEqual(score("barnard-steinerberger", dict(weights=w, per_unit=q)),
                              Fraction(q*min(corr[m-1:m+q]), total**2))
         self.assertEqual(score("open-erdos-autocorrelation", dict(weights=[.002]*4096)), 2)
-        for w in ([0,0], [-1,2], [3,0,0], [True,1], [1]*4097):
+        for w in ([0,0], [-1,2], [3,0,0], [True,1], [1]*262145):
             with self.assertRaises(ValueError):
                 score("open-erdos-minimum-overlap", dict(heights=w))
+
+    def test_kakeya_entropy_is_a_lower_endpoint_and_is_scale_invariant(self):
+        task = "kakeya-sums-differences"
+        triples = [[0,0,1], [0,1,1], [1,0,1]]
+        bound = score(task, dict(pairs=triples))
+        with localcontext() as ctx:
+            ctx.prec = 70
+            expected = Decimal(27).ln() / Decimal("6.75").ln()
+            err = expected - Decimal(bound.numerator)/bound.denominator
+            self.assertGreaterEqual(err, 0)
+            self.assertLess(err, Decimal("1.1e-40"))
+        self.assertEqual(score(task, dict(pairs=[[x+5,y-2,7*w] for x,y,w in triples])), bound)
+        self.assertEqual(score(task, dict(pairs=[[i,0,1] for i in range(257)])), 1)
+        for bad in (triples[:1], triples+[[1,1,1]], [[0,1,1],[1,0,0]], [[1,1,True],[1,0,1]]):
+            with self.assertRaises(ValueError):
+                score(task, dict(pairs=bad))
+
+    def test_shannon_changes_power_without_rewarding_repetition(self):
+        task = "shannon-c7"
+        code = ["".join(x) for x in product("024",repeat=4)]
+        self.assertEqual(score(task, dict(words=code)), 3)
+        self.assertEqual(score(task, dict(words=["00","22","44"])),
+                         score(task, dict(words=[a+b for a in ("00","22","44") for b in ("00","22","44")])))
+        root = score(task, dict(words=["00","22","44"]))
+        self.assertLess(root**2, 3)
+        self.assertGreater((root+Fraction(1,10**40))**2, 3)
+        for bad in ([""], ["0","00"], ["06","07"], code+["0006"], code+code[:1]):
+            with self.assertRaises(ValueError):
+                score(task, dict(words=bad))
+        self.assertEqual(score(task, dict(words=["".join(x) for x in product("024",repeat=9)])), 3)
+
+    def test_extended_grids_and_fourier_support(self):
+        m = 16384
+        z = [10**15] * m
+        # Unequal ends exercise zero padding of the decimal product.
+        self.assertEqual(score("open-erdos-autocorrelation", dict(weights=[0]+z)), Fraction(2*(m+1),m))
+        self.assertEqual(score("open-erdos-minimum-overlap", dict(heights=z)), Fraction(1,2))
+        self.assertEqual(score("barnard-steinerberger", dict(weights=z, per_unit=m//2)), Fraction(1,4))
+        task = "navier-stokes-kato-3d"
+        v = [[i,0,0,0,1,0,0,0,0] for i in range(1,258)]
+        self.assertEqual(score(task, dict(v=v, w=v[:1])), 0)
 
     def test_ramsey_checks_both_colors_against_enumeration(self):
         rng = Random(4)

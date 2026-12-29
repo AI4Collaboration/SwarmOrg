@@ -1206,7 +1206,8 @@ class SwarmOrgSandbox:
             "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
             "per_command_opens": self.cfg.get("portfolio", {}).get("history_trigger") == "shared_open",
             "cohort_elapsed": 0 if self._release_start is None else time.monotonic() - self._release_start,
-            "candidate_path": candidate_path, "candidate_bytes": MAX_CANDIDATE_BYTES,
+            "candidate_path": candidate_path,
+            "candidate_bytes": self.inputs.get("objective", {}).get("candidate_bytes", MAX_CANDIDATE_BYTES),
             "command_memory_limit_mb": sb["command_memory_limit_mb"],
             "command_nproc_limit": sb["command_nproc_limit"],
         }, timeout + max(60.0, timeout))
