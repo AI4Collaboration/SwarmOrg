@@ -37,8 +37,17 @@ def preview(*, tasks, config, population=8):
     return dict(member=member, prompt=inputs["prompts"][member][0], tools=_tools(runner.cohort_tools(cfg)))
 
 
+def _attach_cot(message: dict, payload: dict) -> None:
+    for key in ("reasoning", "reasoning_content"):
+        val = payload.get(key)
+        if isinstance(val, str) and val:
+            message[key] = val
+    if isinstance(payload.get("reasoning_details"), list) and payload["reasoning_details"]:
+        message["reasoning_details"] = payload["reasoning_details"]
+
+
 class _Adapter:
-    """Keep the runner's transcript format out of the public agent interface."""
+    """Keep the runner's transcript format out of the public agent interface while preserving full CoT."""
     def __init__(self, make_agent):
         self.make_agent = make_agent
         self.steps = {}
@@ -56,20 +65,31 @@ class _Adapter:
         with pilot_timing.step_scope(request.get("on_stream_output")):
             action = await self.steps[member](replies[::-1])
             usage = pilot_timing.current_usage()
+        meta = action if isinstance(action, dict) else {}
         if isinstance(action, dict) and action.get("finish_reason") in ("length", "content_filter"):
             message = {"role": "assistant", "content": action.get("content")}
+            _attach_cot(message, meta)
             finish = action["finish_reason"]
+        elif isinstance(action, dict) and isinstance(action.get("final"), str) and action["final"].strip():
+            message = {"role": "assistant", "content": action["final"]}
+            _attach_cot(message, meta)
+            finish = "stop"
         elif isinstance(action, str) and action.strip():
             message = {"role": "assistant", "content": action}
             finish = "stop"
-        elif isinstance(action, list) and action:
+        elif (isinstance(action, list) and action) or (
+            isinstance(action, dict) and isinstance(action.get("actions"), list) and action["actions"]
+        ):
+            raw_actions = action["actions"] if isinstance(action, dict) else action
+            text_content = action.get("content") if isinstance(action, dict) else None
             calls = []
-            for i, (name, args) in enumerate(action):
+            for i, (name, args) in enumerate(raw_actions):
                 if not isinstance(name, str) or not name or not isinstance(args, dict):
                     raise ValueError("Expected (tool name, argument dict)")
                 calls.append({"id": f"call-{len(messages)}-{i}", "type": "function", "function": {
                     "name": name, "arguments": json.dumps(args, allow_nan=False)}})
-            message = {"role": "assistant", "content": None, "tool_calls": calls}
+            message = {"role": "assistant", "content": text_content or None, "tool_calls": calls}
+            _attach_cot(message, meta)
             finish = "tool_calls"
         else:
             raise ValueError("Return a nonempty list of tool calls or a final answer string")

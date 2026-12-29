@@ -40,6 +40,12 @@ def usage_counts(usage: dict) -> dict:
                         u.get("prompt_cache_hit_tokens"), u.get("cache_read_input_tokens"))
     write = _first_count(chat.get("cache_write_tokens"), inputs.get("cache_write_tokens"),
                          u.get("cache_creation_input_tokens"))
+    comp_details = u.get("completion_tokens_details")
+    comp_details = comp_details if isinstance(comp_details, dict) else {}
+    out_details = u.get("output_tokens_details")
+    out_details = out_details if isinstance(out_details, dict) else {}
+    reasoning = _first_count(comp_details.get("reasoning_tokens"), out_details.get("thinking_tokens"),
+                             out_details.get("reasoning_tokens"), u.get("reasoning_tokens"))
     prompt = _first_count(u.get("prompt_tokens"), u.get("input_tokens"))
     completion = _first_count(u.get("completion_tokens"), u.get("output_tokens"))
     if "prompt_tokens" not in u and "input_tokens_details" not in u:
@@ -56,6 +62,8 @@ def usage_counts(usage: dict) -> dict:
             read = None
         if write is not None and write > prompt:
             write = None
+    if completion is not None and reasoning is not None and reasoning > completion:
+        reasoning = None
     total = count(u.get("total_tokens"))
     if u.get("total_tokens") is None and prompt is not None and completion is not None:
         total = prompt + completion
@@ -63,6 +71,7 @@ def usage_counts(usage: dict) -> dict:
     return {
         "prompt_tokens": prompt or 0, "prompt_reports": int(prompt is not None),
         "completion_tokens": completion or 0, "completion_reports": int(completion is not None),
+        "reasoning_tokens": reasoning or 0, "reasoning_reports": int(reasoning is not None),
         "tokens": total or 0,
         "cached_tokens": read or 0, "cache_read_reports": int(read is not None),
         "cache_hit_responses": int(bool(read)),
@@ -133,6 +142,7 @@ def response_metrics(delta: dict, timing: dict | None) -> dict:
         **(timing or {}),
         "prompt_tokens": delta["prompt_tokens"] if delta["prompt_reports"] else None,
         "completion_tokens": delta["completion_tokens"] if delta["completion_reports"] else None,
+        **({"reasoning_tokens": delta["reasoning_tokens"]} if delta.get("reasoning_reports") else {}),
         "cached_tokens": delta["cached_tokens"] if delta["cache_read_reports"] else None,
         "cache_write_tokens": delta["cache_write_tokens"] if delta["cache_write_reports"] else None,
         "cost_usd": delta["cost_usd"] if delta["cost_reports"] else None,

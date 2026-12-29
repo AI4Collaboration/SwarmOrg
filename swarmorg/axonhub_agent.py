@@ -1,16 +1,24 @@
-"""Built-in OpenAI-compatible / AxonHub adapter for `swarmorg.portfolio_pilot --agent swarmorg.axonhub_agent`."""
+"""Built-in OpenAI-compatible / AxonHub adapter with lossless CoT + Action capture (`--agent swarmorg.axonhub_agent`)."""
 import asyncio
 import json
 import os
 from pathlib import Path
+import random
+from time import perf_counter
 from typing import Any
 from urllib.parse import urlparse
 import weakref
 
+import httpx
+
 from swarmorg import pilot_timing, prompt_cache, settings, telemetry
-from swarmorg.client import ActorRequest, ChatClient, RequestWindow, RunBudget
+from swarmorg.client import (
+    AUTH_FATAL, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
+    RequestRejected, RetryExhausted, RequestWindow, RunBudget,
+)
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.scoring import unique_fields
+
 
 def _default_models() -> dict[str, str]:
     cfg = settings.load_config()
@@ -26,6 +34,9 @@ def _default_models() -> dict[str, str]:
 DEFAULT_MODELS: dict[str, str] = _default_models()
 _THINKING_MODES = ("high", "medium", "low", "none")
 _CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], ChatClient]] = (
+    weakref.WeakKeyDictionary()
+)
+_ANTHROPIC_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -51,6 +62,33 @@ def resolve_thinking_level() -> str | None:
     return None if level == "none" else level
 
 
+def _is_anthropic_model(model_id: str) -> bool:
+    low = model_id.lower()
+    return low.startswith(("anthropic/", "claude-")) or ".anthropic.claude-" in low
+
+
+def _use_anthropic_messages(api_base: str, model_id: str) -> bool:
+    if os.environ.get("SWARMORG_ANTHROPIC_MESSAGES", "1").strip() == "0":
+        return False
+    if prompt_cache.is_openrouter(api_base):
+        return False
+    return _is_anthropic_model(model_id)
+
+
+def _anthropic_messages_url(api_base: str) -> str:
+    base = api_base.rstrip("/")
+    if base.endswith("/v1"):
+        return base + "/messages"
+    return base + "/v1/messages"
+
+
+def _expected_anthropic_ids(model_id: str) -> set[str]:
+    tail = model_id.rsplit("/", 1)[-1]
+    alt = tail.replace(".", "-")
+    dot = tail.replace("-5-6", "-5.6").replace("-5-5", "-5.5").replace("-4-5", "-4.5")
+    return {model_id, tail, alt, dot, f"anthropic/{tail}", f"anthropic/{alt}", f"anthropic/{dot}"}
+
+
 def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int, request_timeout: float) -> ChatClient:
     loop = asyncio.get_running_loop()
     pool = _CLIENTS.setdefault(loop, {})
@@ -69,11 +107,36 @@ def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int,
     return client
 
 
+def _anthropic_http_for(api_base: str, api_key: str, *, request_timeout: float) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    pool = _ANTHROPIC_CLIENTS.setdefault(loop, {})
+    http = pool.get(api_base)
+    if http is None:
+        max_inflight = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", "256"))
+        http = httpx.AsyncClient(
+            http2=False,
+            timeout=httpx.Timeout(request_timeout, connect=30.0),
+            limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight,
+                                keepalive_expiry=120.0),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "anthropic-beta": "interleaved-thinking-2025-05-14",
+                "Content-Type": "application/json",
+                "User-Agent": "SwarmOrg/1.0",
+            },
+        )
+        pool[api_base] = http
+    return http
+
+
 async def close_clients() -> None:
     loop = asyncio.get_running_loop()
-    pool = _CLIENTS.pop(loop, None) or {}
-    for client in pool.values():
+    for client in (_CLIENTS.pop(loop, None) or {}).values():
         await client.close()
+    for http in (_ANTHROPIC_CLIENTS.pop(loop, None) or {}).values():
+        await http.aclose()
 
 
 def _record_step_telemetry(data: dict[str, Any]) -> None:
@@ -87,6 +150,8 @@ def _record_step_telemetry(data: dict[str, Any]) -> None:
         kw["prompt_tokens"] = counts["prompt_tokens"]
     if counts.get("completion_reports"):
         kw["completion_tokens"] = counts["completion_tokens"]
+    if counts.get("reasoning_reports"):
+        kw["reasoning_tokens"] = counts["reasoning_tokens"]
     if counts.get("tokens"):
         kw["total_tokens"] = counts["tokens"]
     if counts.get("cache_read_reports"):
@@ -98,8 +163,274 @@ def _record_step_telemetry(data: dict[str, Any]) -> None:
     pilot_timing.record_api(req_ms, status=200, throttle_ms=throttle_ms, **kw)
 
 
+def _extract_cot_fields(msg: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    rc = msg.get("reasoning_content")
+    r = msg.get("reasoning")
+    cot = rc if isinstance(rc, str) and rc else (r if isinstance(r, str) and r else "")
+    if cot:
+        out["reasoning_content"] = cot
+    if isinstance(r, str) and r:
+        out["reasoning"] = r
+    if isinstance(msg.get("reasoning_details"), list) and msg["reasoning_details"]:
+        out["reasoning_details"] = msg["reasoning_details"]
+    return out
+
+
+async def _stream_anthropic_turn(
+    http: httpx.AsyncClient,
+    url: str,
+    payload: dict[str, Any],
+    *,
+    expected_ids: set[str],
+    model_alias: str,
+    model_id: str,
+    max_retries: int,
+    request_timeout: float,
+) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], float, float]:
+    """Stream `/v1/messages` with `display="summarized"` so Claude 5.6 emits full readable CoT + signatures."""
+    use_budget_fallback = False
+    backoff_total_ms = 0.0
+    last_detail = "Anthropic stream failed"
+
+    for attempt in range(1, max_retries + 1):
+        req_body = dict(payload)
+        if use_budget_fallback and "thinking" in req_body:
+            budget_tok = max(1024, min(16384, req_body["max_tokens"] // 2))
+            req_body["thinking"] = {"type": "enabled", "budget_tokens": budget_tok}
+            req_body.pop("output_config", None)
+
+        t0 = perf_counter()
+        status: int | None = None
+        retry_after: float | None = None
+        try:
+            async with asyncio.timeout(request_timeout):
+                async with http.stream("POST", url, content=json.dumps(req_body, ensure_ascii=False).encode("utf-8")) as resp:
+                    status = resp.status_code
+                    if ra := resp.headers.get("retry-after"):
+                        try:
+                            retry_after = max(0.0, float(ra))
+                        except ValueError:
+                            retry_after = None
+                    if status != 200:
+                        err_bytes = await resp.aread()
+                        last_detail = err_bytes.decode("utf-8", "replace")
+                    else:
+                        blocks: dict[int, dict[str, Any]] = {}
+                        usage: dict[str, Any] = {}
+                        stop_reason: str | None = None
+                        served_model: str | None = None
+                        saw_message_stop = False
+                        stream_err: Any = None
+                        async for line in resp.aiter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            ev = json.loads(raw)
+                            etype = ev.get("type")
+                            if etype == "error":
+                                stream_err = ev.get("error") or ev
+                                break
+                            if etype == "message_start":
+                                m = ev.get("message") or {}
+                                served_model = m.get("model")
+                                for k, v in (m.get("usage") or {}).items():
+                                    if v is not None:
+                                        usage[k] = v
+                            elif etype == "content_block_start":
+                                idx = int(ev["index"])
+                                cb = ev["content_block"]
+                                btype = cb["type"]
+                                if btype == "thinking":
+                                    blocks[idx] = {"type": "thinking", "thinking": cb.get("thinking", ""),
+                                                   "signature": cb.get("signature", "")}
+                                elif btype == "redacted_thinking":
+                                    blocks[idx] = {"type": "redacted_thinking", "data": cb.get("data", "")}
+                                elif btype == "text":
+                                    blocks[idx] = {"type": "text", "text": cb.get("text", "")}
+                                elif btype == "tool_use":
+                                    blocks[idx] = {"type": "tool_use", "id": cb["id"], "name": cb["name"], "_json": ""}
+                                pilot_timing.heartbeat()
+                            elif etype == "content_block_delta":
+                                idx = int(ev["index"])
+                                dl = ev["delta"]
+                                dtype = dl.get("type")
+                                cur = blocks.get(idx)
+                                if cur is not None:
+                                    if dtype == "thinking_delta":
+                                        cur["thinking"] += dl.get("thinking", "")
+                                    elif dtype == "signature_delta":
+                                        cur["signature"] += dl.get("signature", "")
+                                    elif dtype == "text_delta":
+                                        cur["text"] += dl.get("text", "")
+                                    elif dtype == "input_json_delta":
+                                        cur["_json"] += dl.get("partial_json", "")
+                                pilot_timing.heartbeat()
+                            elif etype == "message_delta":
+                                stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
+                                for k, v in (ev.get("usage") or {}).items():
+                                    if v is not None:
+                                        usage[k] = v
+                            elif etype == "message_stop":
+                                saw_message_stop = True
+
+                        if stream_err is not None:
+                            last_detail = json.dumps(stream_err)
+                            status = 502
+                        elif not saw_message_stop and stop_reason is None:
+                            last_detail = "Incomplete Anthropic SSE stream without message_stop"
+                            status = None
+                        else:
+                            if not isinstance(served_model, str) or served_model not in expected_ids:
+                                raise ModelIdentityError(
+                                    f"Expected {model_id!r} response for {model_alias!r}, got {served_model!r}"
+                                )
+                            ordered: list[dict[str, Any]] = []
+                            for idx in sorted(blocks):
+                                b = blocks[idx]
+                                if b["type"] == "tool_use":
+                                    raw_json = b.pop("_json")
+                                    if stop_reason == "max_tokens":
+                                        b["input"] = {}
+                                    else:
+                                        try:
+                                            parsed = json.loads(raw_json) if raw_json else {}
+                                        except (ValueError, TypeError):
+                                            parsed = {}
+                                        b["input"] = parsed if isinstance(parsed, dict) else {}
+                                ordered.append(b)
+                            http_ms = round(1000.0 * (perf_counter() - t0), 3)
+                            return stop_reason, ordered, usage, http_ms, backoff_total_ms
+        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            last_detail = f"{type(exc).__name__}: {exc}"
+            status = None
+
+        low = last_detail.lower()
+        if status in AUTH_FATAL:
+            raise RequestRejected(f"Anthropic gateway rejected credentials (HTTP {status}): {last_detail[:300]}")
+        if "context length" in low or "prompt is too long" in low or "too many tokens" in low:
+            raise ContextLengthError(last_detail[:300])
+        if status in (400, 422) and not use_budget_fallback and ("adaptive" in low or "output_config" in low or "display" in low):
+            use_budget_fallback = True
+            continue
+        if status is not None and status not in RETRYABLE:
+            if any(w in low for w in ("content_filter", "usage policy", "safety", "blocked")):
+                raise ContentFilterError(last_detail[:300])
+            raise RequestRejected(f"HTTP {status}: {last_detail[:400]}")
+        if attempt >= max_retries:
+            break
+        delay = retry_after if retry_after is not None else min(45.0, 2.0 * (1.8 ** (attempt - 1)))
+        delay += random.uniform(0.0, min(0.5, delay * 0.1))
+        backoff_total_ms += round(1000.0 * delay, 3)
+        await asyncio.sleep(delay)
+
+    raise RetryExhausted(f"Anthropic /v1/messages exhausted {max_retries} attempts: {last_detail[:300]}",
+                         retry_after or 0.0)
+
+
+def _make_anthropic_step(
+    member: str,
+    prompt: str,
+    tools: dict[str, dict],
+    *,
+    api_base: str,
+    api_key: str,
+    model_alias: str,
+    model_id: str,
+    effort: str | None,
+    max_tokens: int,
+    max_retries: int,
+    request_timeout: float,
+):
+    del member
+    url = _anthropic_messages_url(api_base)
+    expected_ids = _expected_anthropic_ids(model_id)
+    use_cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip() != "off"
+
+    anth_tools = [
+        {"name": name, "description": spec["description"], "input_schema": spec["parameters"]}
+        for name, spec in tools.items()
+    ]
+    if anth_tools and use_cache:
+        anth_tools[-1] = {**anth_tools[-1], "cache_control": {"type": "ephemeral"}}
+
+    first_block: dict[str, Any] = {"type": "text", "text": prompt}
+    if use_cache:
+        first_block["cache_control"] = {"type": "ephemeral"}
+    history: list[dict[str, Any]] = [{"role": "user", "content": [first_block]}]
+    pending_ids: list[str] = []
+
+    async def step(results: list[dict[str, Any]]):
+        nonlocal pending_ids
+        if results:
+            if len(results) != len(pending_ids):
+                raise ValueError("Mismatched tool result count in axonhub_agent")
+            # Keep Anthropic cache_control breakpoints <= 3 by clearing earlier user tool_result cache markers.
+            for msg_entry in history[1:]:
+                if msg_entry["role"] == "user" and isinstance(msg_entry["content"], list):
+                    for blk in msg_entry["content"]:
+                        if isinstance(blk, dict):
+                            blk.pop("cache_control", None)
+            tool_blocks: list[dict[str, Any]] = []
+            for tc_id, res in zip(pending_ids, results, strict=True):
+                tool_blocks.append({
+                    "type": "tool_result",
+                    "tool_use_id": tc_id,
+                    "content": json.dumps(res, ensure_ascii=False, separators=(",", ":")),
+                })
+            if tool_blocks and use_cache:
+                tool_blocks[-1]["cache_control"] = {"type": "ephemeral"}
+            history.append({"role": "user", "content": tool_blocks})
+            pending_ids = []
+
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "tools": anth_tools,
+            "messages": history,
+        }
+        if effort:
+            payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+            payload["output_config"] = {"effort": effort}
+
+        http = _anthropic_http_for(api_base, api_key, request_timeout=request_timeout)
+        stop_reason, blocks, usage, http_ms, backoff_ms = await _stream_anthropic_turn(
+            http, url, payload,
+            expected_ids=expected_ids, model_alias=model_alias, model_id=model_id,
+            max_retries=max_retries, request_timeout=request_timeout,
+        )
+        _record_step_telemetry({"usage": usage, "_timing": {"http_ms": http_ms, "backoff_ms": backoff_ms}})
+
+        cot_parts = [b["thinking"] for b in blocks if b["type"] == "thinking" and b.get("thinking")]
+        cot_text = "\n\n".join(cot_parts)
+        text_parts = [b["text"] for b in blocks if b["type"] == "text" and b.get("text")]
+        visible_text = "".join(text_parts)
+        cot_meta = {"reasoning_content": cot_text} if cot_text else {}
+
+        if stop_reason == "max_tokens":
+            return {"finish_reason": "length", "content": visible_text or None, **cot_meta}
+        if stop_reason == "refusal":
+            return {"finish_reason": "content_filter", "content": visible_text or None, **cot_meta}
+
+        tool_uses = [b for b in blocks if b["type"] == "tool_use"]
+        if not tool_uses:
+            final_text = visible_text.strip() or "Completed."
+            history.append({"role": "assistant", "content": blocks or [{"type": "text", "text": final_text}]})
+            return {"final": final_text, **cot_meta}
+
+        actions = [(tu["name"], tu["input"]) for tu in tool_uses]
+        pending_ids = [tu["id"] for tu in tool_uses]
+        history.append({"role": "assistant", "content": blocks})
+        return {"actions": actions, "content": visible_text or None, **cot_meta}
+
+    return step
+
+
 def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, seed: int, bundle: int):
-    """Create a stateful per-member step coroutine backed by AxonHub / OpenAI-compatible gateway."""
+    """Create a stateful per-member step coroutine with lossless CoT + Action capture."""
     del seed, bundle
     api_base = os.environ.get("OPENAI_BASE_URL", "").strip()
     if not api_base:
@@ -110,11 +441,19 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     key_file_env = os.environ.get("OPENAI_API_KEY_FILE", "").strip()
     api_key = settings.resolve_api_key(Path(key_file_env) if key_file_env else None, api_base=api_base)
     model_id = resolve_model_id(model)
-    expected = response_ids(model_id)
     effort = resolve_thinking_level()
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
     max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "10"))
     request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
+
+    if _use_anthropic_messages(api_base, model_id):
+        return _make_anthropic_step(
+            member, prompt, tools,
+            api_base=api_base, api_key=api_key, model_alias=model, model_id=model_id,
+            effort=effort, max_tokens=max_tokens, max_retries=max_retries, request_timeout=request_timeout,
+        )
+
+    expected = response_ids(model_id)
     cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
     hints = prompt_cache.hint_fields(cache_mode, api_base, model_id)
     conv_hints = prompt_cache.new_conversation(hints)
@@ -165,13 +504,14 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         choice = data["choices"][0]
         finish = choice.get("finish_reason")
         msg = choice["message"]
+        cot_meta = _extract_cot_fields(msg)
         if finish in ("length", "content_filter"):
-            return {"finish_reason": finish, "content": msg.get("content")}
+            return {"finish_reason": finish, "content": msg.get("content"), **cot_meta}
         tcs = msg.get("tool_calls") or []
         if not tcs:
             text = (msg.get("content") or msg.get("refusal") or "").strip() or "Completed."
             history.append({"role": "assistant", "content": text})
-            return text
+            return {"final": text, **cot_meta}
 
         actions: list[tuple[str, dict[str, Any]]] = []
         clean_tcs: list[dict[str, Any]] = []
@@ -191,6 +531,6 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             clean_tcs.append({"id": tc["id"], "type": "function",
                               "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
         history.append({"role": "assistant", "content": msg.get("content"), "tool_calls": clean_tcs})
-        return actions
+        return {"actions": actions, "content": msg.get("content"), **cot_meta}
 
     return step

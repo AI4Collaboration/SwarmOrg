@@ -2,23 +2,18 @@
 
 One team works on three projects for one equally weighted score. Members decide how to organize. Each has a private workspace. Teams share files, Git, evaluation results and two messaging tools, `send(to, body)` and `read()`.
 
-## Core claims & what SwarmOrg measures
+## Core research questions & contributions
 
-SwarmOrg studies **unprompted multi-agent self-organization**: when $N$ agents share one team objective across heterogeneous concurrent projects—with **zero prescribed roles, managers, task assignments, or workflow hints**—when and how do swarms outperform solo agents?
+SwarmOrg studies **unprompted multi-agent self-organization** across heterogeneous concurrent projects—with **zero prescribed roles, managers, task assignments, or forced memory-reset scaffolds**:
 
-1. **Two-regime organizational scaling (`N = 1 → 4` division of labor vs. `N = 4 → 8 → 16 → 64` collaborative engineering)**
-   - Scaling from **`N = 1 → 4`** removes single-agent multitasking overload across the three simultaneous projects (~1 dedicated owner per project).
-   - Scaling from **`N = 4 → 8 → 16 → 64`** tests whether additional headcount compounds into deeper **within-project improvements** on open-ended code tasks (`subscores.outcome.code_mean`, `within_project_improvements`) or stalls under coordination overhead and diminishing returns—evaluated both at full turn budgets and at equal-token prefixes (`--at-tokens`).
-2. **Emergent division of labor, conflict resolution, and dynamic reallocation without central control**
-   - Swarms spontaneously propose splits, resolve clashing plans via emergent tie-breakers (such as lowest-ID or first-proposal precedence), and **reallocate** members from solved/saturated math constructions onto open-headroom systems and heuristic projects ([`findings.md`](findings.md)).
-   - Pairwise project separation in both delivered submissions and unsubmitted local work significantly exceeds label-shuffled chance expectations ([`docs/project-patterns.md`](docs/project-patterns.md)), while gentle staggered arrival (`stagger_seconds = 25`) removes artificial $t = 0$ synchronous blindness without coaching.
-3. **Compounding code relay & parallel branching (`A → B` and `A → B → A`) beyond independent Best-of-$N$**
-   - Performance gains on complex code tasks arise from reading, extending, and recombining teammates' intermediate code in `/var/tmp/exports/project` and `shared.git`.
-   - Kernel-verified revisions built on a teammate's scored file frequently beat their source, account for nearly half of final selected solutions, form multi-hop `A → B → A` improvement loops ([`docs/peer-revisions.md`](docs/peer-revisions.md)), and turn concurrent edits of the same base code into complementary record-setting branches ([`docs/parallel-revisions.md`](docs/parallel-revisions.md)).
-4. **Distinct organizational phenotypes & failure modes across model families**
-   - Models with comparable solo (`N = 1`) competence diverge sharply at `N = 16..64`: high-performing swarms combine disciplined broadcast restraint, full-roster mobilization, active peer-code reuse, and sustained iteration past initial 50-point acceptance (`post_notice_responses`), whereas weaker swarms exhibit opening stampedes (`duplicate_versions`), bystander over-deference (late entrants exiting idle when omitted from an informal plan), isolated siloed coding, or premature satisficing once `all_accepted` turns true.
-5. **Chat transcripts alone misrepresent organization; kernel & delivery timelines are required**
-   - Agents routinely agree to one assignment in chat while submitting to another project, or react to live scoreboard updates tens of seconds before reading a teammate's message ([`findings.md`](findings.md)). SwarmOrg grounds every organizational claim in tamper-evident host timelines (`timeline.jsonl`, `progress.jsonl`), kernel `fanotify` file-open SHA-256 digests, and isolated held-out private Docker grading.
+1. **How do agents self-organize?**
+   - Facing three simultaneous, equally weighted projects with no central controller, frontier swarms spontaneously propose splits, resolve clashing plans via emergent tie-breakers (lowest-ID or first-mover precedence), and **dynamically reallocate** headcount from solved/saturated math constructions onto open-headroom systems and heuristic tasks ([`findings.md`](findings.md)).
+   - Pairwise project separation in both delivered submissions and unsubmitted local work turns significantly exceeds label-shuffled chance expectations ([`docs/project-patterns.md`](docs/project-patterns.md)), while gentle staggered onboarding (`stagger_seconds = 25`) eliminates artificial $t = 0$ synchronous blindness without prompt coaching.
+2. **When does self-organization improve or reduce performance?**
+   - Across $N \in \{1, 4, 8, 16, 64\}$, scaling follows **two distinct regimes**: **`N = 1 → 4`** removes single-agent multitasking overload across the three projects, while **`N = 4 → 8 → 16 → 64`** separates models with high organizational capacity—which sustain gains on open-ended code tasks (`subscores.outcome.code_mean`, `--at-tokens`) with disciplined broadcast restraint—from models that stall or regress at large $N$ due to **opening stampedes** (`duplicate_versions`), **bystander over-deference** (late entrants exiting idle when omitted from an informal plan), or **premature satisficing** at the 50-point acceptance threshold (`post_notice_responses`).
+3. **What is the driving mechanism behind these patterns?**
+   - **Spontaneous artifact relay & constructive parallel branching**: without forced external context resets, strong swarms read, extend, and recombine teammates' code in `/var/tmp/exports/project` and `shared.git`. Kernel-verified `fanotify` revisions beat their source in the majority of cases, account for nearly half of final winning solutions, form multi-hop `A → B → A` improvement loops ([`docs/peer-revisions.md`](docs/peer-revisions.md)), and turn concurrent edits of the same base file into record-setting parallel branches ([`docs/parallel-revisions.md`](docs/parallel-revisions.md)).
+   - **Joint Action + Chain-of-Thought (CoT) provenance**: chat logs alone misrepresent who did what and why ([`findings.md`](findings.md)). SwarmOrg preserves complete per-turn CoT (`reasoning_content` + `reasoning_tokens` across both Anthropic `/v1/messages` `display="summarized"` and OpenAI `reasoning`) alongside tamper-evident `timeline.jsonl` actions, kernel `fanotify` file digests, and `swarmorg.cot_monitor` CoT-to-action alignment audits.
 
 ## Size pilot (Big Run schedule)
 
@@ -86,7 +81,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 ### Built-in gateway adapter (`swarmorg.axonhub_agent`)
 
-`swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible `/v1/chat/completions` gateway. Out of the box it enforces `high` reasoning (`reasoning_effort="high"`), `axonhub` prefix cache routing, served-model identity verification, and per-step `record_api` token/cache/latency telemetry.
+`swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible gateway. Out of the box it enforces `high` reasoning, streams Anthropic Claude models via `/v1/messages` with `thinking={"type": "adaptive", "display": "summarized"}` + interleaved thinking signatures (so full summarized CoT is preserved rather than omitted) and OpenAI models via `/v1/chat/completions` (`reasoning_content`), routes prefix caching, verifies served-model identity, and records per-step `record_api` token/reasoning/cache/latency telemetry.
 
 All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent` and [`config.json`](config.json):
 
@@ -201,13 +196,19 @@ Seal verified completed cells into immutable `.tar.gz` archives (`--seal`, leavi
 # 1. Verify all 60 runs and seal immutable archives in parallel (idempotent)
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results --seal ../pilot-sealed
 
-# 2. Score & audit all sealed cells against private held-out benchmarks (Claim 1, 4, 5)
+# 2. Verify lossless CoT capture & export joint (CoT + Chat + Action) monitor report
+python3.12 -m swarmorg.cot_monitor ../pilot-sealed \
+  --require-cot \
+  --out ../pilot-cot-monitor.json \
+  --export-turns ../pilot-cot-actions.jsonl
+
+# 3. Score & audit all sealed cells against private held-out benchmarks
 python3.12 -m swarmorg.analyze ../pilot-sealed \
   --score --audit-turns \
   --benchmarks ../swarmorg-benchmarks-private \
   --json-out ../pilot-report.json
 
-# 3. Reproduce division-of-labor, code-relay, parallel-branching & episode metrics (Claim 2, 3, 4)
+# 4. Reproduce division-of-labor, code-relay, parallel-branching & episode metrics
 python3.12 -m swarmorg.episodes ../pilot-sealed --json-out ../pilot-episodes.json
 python3.12 -m swarmorg.project_patterns ../pilot-sealed --per-team > ../pilot-patterns.json
 python3.12 -m swarmorg.peer_revisions ../pilot-sealed --per-project > ../pilot-peer-revisions.json

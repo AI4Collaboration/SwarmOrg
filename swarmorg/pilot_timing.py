@@ -21,7 +21,7 @@ def heartbeat() -> None:
 
 
 def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, completion_tokens=None,
-               cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None):
+               reasoning_tokens=None, cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None):
     """Optional adapter hook. Report one actual HTTP attempt, its backoff in ms, and optional usage."""
     step = _current.get()
     if step is None:
@@ -32,8 +32,8 @@ def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, complet
     if cost_usd is not None and (type(cost_usd) not in (int, float) or not isfinite(cost_usd) or cost_usd < 0):
         raise ValueError("Expected nonnegative finite cost_usd")
     tokens = dict(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-                  cached_tokens=cached_tokens, cache_write_tokens=cache_write_tokens,
-                  total_tokens=total_tokens)
+                  reasoning_tokens=reasoning_tokens, cached_tokens=cached_tokens,
+                  cache_write_tokens=cache_write_tokens, total_tokens=total_tokens)
     for name, value in tokens.items():
         if value is not None and (type(value) is not int or value < 0):
             raise ValueError(f"Expected nonnegative integer {name}")
@@ -42,6 +42,8 @@ def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, complet
             raise ValueError("cached_tokens cannot exceed prompt_tokens")
         if cache_write_tokens is not None and cache_write_tokens > prompt_tokens:
             raise ValueError("cache_write_tokens cannot exceed prompt_tokens")
+    if completion_tokens is not None and reasoning_tokens is not None and reasoning_tokens > completion_tokens:
+        raise ValueError("reasoning_tokens cannot exceed completion_tokens")
     attempt = dict(request_ms=request_ms, status=status, throttle_ms=throttle_ms)
     for name, value in tokens.items():
         if value is not None:
@@ -57,7 +59,8 @@ def current_usage() -> dict | None:
     if step is None or not step["attempts"]:
         return None
     atts = step["attempts"]
-    token_keys = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "cache_write_tokens")
+    token_keys = ("prompt_tokens", "completion_tokens", "reasoning_tokens",
+                  "total_tokens", "cached_tokens", "cache_write_tokens")
     metered = [a for a in atts if any(k in a for k in token_keys)]
     usage = {}
     if metered:
@@ -76,6 +79,10 @@ def current_usage() -> dict | None:
             details["cache_write_tokens"] = sum(a.get("cache_write_tokens", 0) for a in metered)
         if details:
             usage["prompt_tokens_details"] = details
+        if any("reasoning_tokens" in a for a in metered):
+            usage["completion_tokens_details"] = {
+                "reasoning_tokens": sum(a.get("reasoning_tokens", 0) for a in metered),
+            }
     responded = [a for a in atts if a["status"] is not None]
     if any("cost_usd" in a for a in atts) and responded and all("cost_usd" in a for a in responded):
         usage["cost"] = sum(a.get("cost_usd", 0.0) for a in atts)
