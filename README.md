@@ -70,7 +70,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 `swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible `/v1/chat/completions` gateway. Out of the box it enforces `high` reasoning (`reasoning_effort="high"`), `axonhub` prefix cache routing, served-model identity verification, and per-step `record_api` token/cache/latency telemetry.
 
-All 13 repository model aliases are pre-mapped automatically from [`config.json`](config.json):
+All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent` and [`config.json`](config.json):
 
 | Group | Alias | Default `model_id` | Usage |
 |---|---|---|---|
@@ -79,6 +79,7 @@ All 13 repository model aliases are pre-mapped automatically from [`config.json`
 | **Big-Run pilot (`size-pilot.json`)** | `astra` | `openai/gpt-6.3-astra` | Default pilot schedule |
 | Extended portfolio / ablation | `sol` | `openai/gpt-6.2-sol` | Custom `--design` or [`swarmorg.run`](docs/experiments.md) |
 | Extended portfolio / ablation | `terra` | `openai/gpt-6.1-terra` | Turn-ablation & gateway studies |
+| Extended portfolio / ablation | `luna` | `openai/gpt-6-luna` | High-scale stress testing via custom `--design` |
 | Focused catalog | `haiku` | `anthropic/claude-haiku-5.5` | [`config.json`](config.json) focused suite |
 | Focused catalog | `hydrogen` | `google/gemini-4-hydrogen` | [`config.json`](config.json) focused suite |
 | Focused catalog | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |

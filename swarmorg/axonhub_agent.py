@@ -13,7 +13,9 @@ from swarmorg.scoring import unique_fields
 
 def _default_models() -> dict[str, str]:
     cfg = settings.load_config()
-    merged = {alias: entry["model_id"] for alias, entry in cfg["models"].items()}
+    merged = {"luna": "openai/gpt-6-luna"}
+    for alias, entry in cfg["models"].items():
+        merged[alias] = entry["model_id"]
     for extra in (cfg["turn_ablation"]["extra_models"], cfg["portfolio_extra_models"]):
         for alias, entry in extra.items():
             merged[alias] = entry["model_id"]
