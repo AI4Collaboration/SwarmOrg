@@ -25,7 +25,8 @@ async def probe(cell, cfg, budget_mb):
         checks = ['set -e', 'test "$PWD" = /workspace']
         if single:
             checks += ["command -v python3 g++ >/dev/null", "printf '#!/bin/sh\\nexit 0\\n' > local-tool",
-                       "chmod +x local-tool", "./local-tool"]
+                       "chmod +x local-tool", "./local-tool",
+                       "python3 -c 'import check; assert callable(check.parse_candidate)'"]
         else:
             sb.start_releases(time.monotonic())
             for task in cell["tasks"]:
@@ -62,8 +63,11 @@ async def main():
     study = parser.add_mutually_exclusive_group()
     study.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
     study.add_argument("--owner", choices=("ayush", "rishit"), help="Single-problem research design")
+    parser.add_argument("--scale-pilot", action="store_true", help="Use the N=16/32/64 design with --owner ayush")
     args = parser.parse_args()
-    plan, configs = research.build(args.owner) if args.owner else portfolio_pilot._build(args.design)
+    if args.scale_pilot and args.owner != "ayush":
+        parser.error("--scale-pilot requires --owner ayush")
+    plan, configs = research.build(args.owner, scale_pilot=args.scale_pilot) if args.owner else portfolio_pilot._build(args.design)
     portfolio_pilot._check_max_population(plan, args.max_population)
     cells = [c for c in plan["cells"] if args.max_population is None or c["population"] <= args.max_population]
     populations = [n for n in plan["populations"] if args.max_population is None or n <= args.max_population]

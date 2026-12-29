@@ -657,6 +657,7 @@ class ChatClient:
         budget: RunBudget | None = None,
         pacing: RequestWindow | None = None,
         cache_mode: str = "auto",
+        http2: bool = False,
     ):
         self.api_base = api_base.rstrip("/")
         self.model_id = model_id
@@ -689,7 +690,7 @@ class ChatClient:
             # Independent samples even if a gateway preset enables full response caching.
             headers["X-OpenRouter-Cache"] = "false"
         self._client = httpx.AsyncClient(
-            http2=False,
+            http2=http2,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
             limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight, keepalive_expiry=120.0),
             headers=headers,

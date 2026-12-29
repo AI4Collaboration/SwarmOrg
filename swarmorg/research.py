@@ -6,6 +6,7 @@ import random
 from swarmorg import evidence, portfolio, run, settings
 from swarmorg.comms import MINIMAL_INFO
 from swarmorg.research_tasks import OBJECTIVES
+from swarmorg.research_scoring import workspace_checker
 from swarmorg.tasks import member_prompts
 
 SCHEMA = "swarmorg-research-v1"
@@ -22,7 +23,7 @@ def inputs_for(cfg, n):
         raise ValueError("Expected one registered problem and the matching population")
     actors = [f"Research{i:02d}" for i in range(1, n + 1)]
     remote = None if solo else portfolio.REPOSITORY
-    files = {"/workspace/task.md": spec.task}
+    files = {"/workspace/task.md": spec.task, "/workspace/check.py": workspace_checker(task)}
     resources = "Your /workspace is private."
     if not solo:
         files["/workspace/.gitconfig"] = f"[safe]\n\tdirectory = {remote}\n[core]\n\thooksPath = /dev/null\n"
@@ -37,10 +38,13 @@ def inputs_for(cfg, n):
         + f"{timing}\nEach shell is fresh. Files persist. Child processes end with the command.\n"
         f"Bash calls run in order, up to {cfg['command_timeout_seconds']}s per command "
         f"and {cfg['response_bash_seconds']}s combined per turn.\n"
+        f"Redirect long output to files. Each output stream shows up to {cfg['max_tool_output_chars']} characters.\n"
+        "Use python3 /workspace/check.py [path] for private feedback. The host checks candidate.json independently.\n"
     )
     subject = "Your" if solo else "Your team's"
     common = (f"{spec.title}. {spec.direction.capitalize()} the {spec.metric.replace('_', ' ')}.\n"
-              f"Read /workspace/task.md. Save each result in /workspace/candidate.json. "
+              f"Read /workspace/task.md. Save results in /workspace/candidate.json. "
+              f"Run python3 /workspace/check.py to check your file privately. "
               f"{subject} best verified result by the deadline counts. Save an early valid construction and improve it.\n"
               f"{timing}\n{resources}\n{access} See /workspace/environment.txt.")
     objective = spec.metadata()
@@ -52,23 +56,30 @@ def inputs_for(cfg, n):
                 opening_sha256=evidence.json_digest(opening))
 
 
-def _tag(model, seed, b, task, n, terra_fast):
+def _tag(model, seed, b, task, n, terra_fast, scale_pilot=False):
     arm = "solo" if n == 1 else "interactive"
-    prefix = "research-fast" if terra_fast else "research"
+    prefix = "scale-oai" if scale_pilot else ("research-fast" if terra_fast else "research")
     return dict(id=f"{prefix}-s{seed}-{task}-{model}-n{n}-{arm}", phase="research", model=model,
                 seed=seed, bundle=b, population=n, arm=arm, tasks=[task], graders=0)
 
 
 def check_matrix(plan):
     study = settings.load_config()["research"]
-    models = ["terra"] if plan["terra_fast"] else study["owners"][plan["owner"]]
+    scale = plan.get("scale_pilot", False)
+    if scale and (plan["owner"] != "ayush" or plan["terra_fast"]):
+        raise ValueError("The three-size pilot is a separate OpenAI design")
+    design = study["scale_pilot"] if scale else study
+    models = design["models"] if scale else (["terra"] if plan["terra_fast"] else study["owners"][plan["owner"]])
     if (plan["schema"] != SCHEMA or plan["phase"] != "research" or plan["stagger_seconds"] != study["stagger_seconds"]
             or plan["models"] != models or plan["seeds"] != [study["seed"]]
             or (plan["terra_fast"] and plan["owner"] != "ayush")
-            or plan["tasks"] != list(OBJECTIVES) or plan["populations"] != study["populations"]
-            or plan["turns"] != 50 or plan["seconds"] != 7200 or plan["thinking_level"] != "high"):
+            or plan["tasks"] != (design["tasks"] if scale else list(OBJECTIVES))
+            or plan["populations"] != design["populations"]
+            or any(plan.get(k) != study[k] for k in ("command_timeout_seconds", "response_bash_seconds"))
+            or plan["turns"] != design.get("turns", 50) or plan["seconds"] != design.get("seconds", 7200)
+            or plan["thinking_level"] != "high"):
         raise ValueError("Changed research design")
-    expected = set(product(plan["models"], range(1, len(OBJECTIVES) + 1), plan["populations"]))
+    expected = set(product(plan["models"], range(1, len(plan["tasks"]) + 1), plan["populations"]))
     openings = {}
     for cell in plan["cells"]:
         model, b, n = key = cell["model"], cell["bundle"], cell["population"]
@@ -76,7 +87,7 @@ def check_matrix(plan):
             raise ValueError("Unexpected or duplicate research run")
         expected.remove(key)
         task = plan["tasks"][b - 1]
-        tag = _tag(model, study["seed"], b, task, n, plan["terra_fast"])
+        tag = _tag(model, study["seed"], b, task, n, plan["terra_fast"], scale)
         if any(cell[k] != v for k, v in tag.items()):
             raise ValueError("Expected one registered problem per team")
         objective = evidence.json_digest(OBJECTIVES[task].metadata())
@@ -88,16 +99,23 @@ def check_matrix(plan):
         raise ValueError("Missing research runs")
 
 
-def build(owner, *, terra_fast=False):
+def build(owner, *, terra_fast=False, scale_pilot=False):
     cfg = settings.load_config(for_portfolio=True)
     study = cfg["research"]
     models, tasks, sizes, seed = study["owners"][owner], study["tasks"], study["populations"], study["seed"]
+    if scale_pilot:
+        if owner != "ayush" or terra_fast:
+            raise ValueError("Use --scale-pilot only with --owner ayush and without --terra-fast")
+        design = study["scale_pilot"]
+        models, tasks, sizes = design["models"], design["tasks"], design["populations"]
+        cfg.update(max_turns_per_agent=design["turns"], cohort_seconds=design["seconds"])
     if terra_fast:
         if "terra" not in models:
             raise ValueError("Terra belongs to Ayush")
         models = ["terra"]
     cfg.update(external_agent=True, models={"external-agent": {"model_id": "external-agent"}},
                api_base="", prompt_cache="off", interaction_arm="interactive",
+               command_timeout_seconds=study["command_timeout_seconds"],
                response_bash_seconds=study["response_bash_seconds"])
     # Simultaneous scientific Python workers can exhaust the legacy 64 MiB share.
     cfg["sandbox"].update(image=os.environ.get("SWARMORG_DOCKER_IMAGE") or study["image"],
@@ -112,7 +130,7 @@ def build(owner, *, terra_fast=False):
         for index, model in enumerate(models):
             offset = (index + b - 1) % len(order)
             for n in order[offset:] + order[:offset]:
-                tag = _tag(model, seed, b, task, n, terra_fast)
+                tag = _tag(model, seed, b, task, n, terra_fast, scale_pilot)
                 c = dict(cfg, comms=cfg["comms"].copy(), size_cell=tag, research_task=task)
                 if n == 1:
                     settings.set_solo(c)
@@ -126,10 +144,13 @@ def build(owner, *, terra_fast=False):
                                   matrix_sha256=run._matrix_digest(c)))
     plan = dict(schema=SCHEMA, phase="research", owner=owner, models=models, tasks=tasks, terra_fast=terra_fast,
                 populations=sizes, seeds=[seed], turns=cfg["max_turns_per_agent"], seconds=cfg["cohort_seconds"],
+                command_timeout_seconds=cfg["command_timeout_seconds"], response_bash_seconds=cfg["response_bash_seconds"],
                 thinking_level=cfg["thinking_level"], stagger_seconds=study["stagger_seconds"],
                 population_roles={str(n): portfolio.population_role(n) for n in sizes},
                 peak_members=max(sizes), max_member_responses=cfg["max_turns_per_agent"] *
                 sum(c["population"] for c in cells), cells=cells)
+    if scale_pilot:
+        plan["scale_pilot"] = True
     check_matrix(plan)
     return plan, configs
 

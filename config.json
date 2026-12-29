@@ -11,7 +11,15 @@
     "populations": [1, 4, 8, 16, 64],
     "seed": 7281,
     "stagger_seconds": 25,
-    "response_bash_seconds": 45,
+    "scale_pilot": {
+      "models": ["astra", "sol", "terra"],
+      "populations": [16, 32, 64],
+      "tasks": ["open-erdos-autocorrelation", "schur-7"],
+      "turns": 16,
+      "seconds": 14400
+    },
+    "command_timeout_seconds": 90,
+    "response_bash_seconds": 120,
     "image": "swarmorg-research:latest",
     "account_memory_min_mb": 192,
     "tasks": [

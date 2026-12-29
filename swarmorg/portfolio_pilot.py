@@ -203,7 +203,8 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits
     """Run one cell. bind(model, seed, bundle) returns a fresh make_agent factory."""
     confirm = manifest.get("phase") == "confirmation"
     if manifest.get("schema") == research.SCHEMA:
-        expected, configs = research.build(manifest["owner"], terra_fast=manifest["terra_fast"])
+        expected, configs = research.build(manifest["owner"], terra_fast=manifest["terra_fast"],
+                                           scale_pilot=manifest.get("scale_pilot", False))
     else:
         expected, configs = _build(design, manifest["populations"] if confirm else None,
                                    manifest["seeds"] if confirm else None)
@@ -230,12 +231,13 @@ def validate_inputs(manifest, cell, reg, summary):
             or reg.get("cohort_seconds") != manifest["seconds"] or summary.get("population") != cell["population"]
             or reg.get("task") != (cell["tasks"][0] if single else "portfolio")
             or reg.get("model_alias") != "external-agent"
-            or reg.get("command_timeout_seconds") != 30 or reg.get("response_bash_seconds") != 45
+            or reg.get("command_timeout_seconds") != (manifest["command_timeout_seconds"] if single else 30)
+            or reg.get("response_bash_seconds") != (manifest["response_bash_seconds"] if single else 45)
             or reg["comms"]["mode"] != ("native" if cell["population"] > 1 else "solo")
             or reg["comms"].get("unread_badge") != (cell["population"] > 1)
             or reg["comms"].get("minimal") != (cell["population"] > 1)
             or (single and reg.get("thinking_level") != "high")
-            or (manifest.get("terra_fast")
+            or ((manifest.get("terra_fast") or manifest.get("scale_pilot"))
                 and reg.get("pilot_limits", {}).get("gateway", {}).get("requested_tier") != "priority")
             or (not single and (list(reg["objective"]["projects"]) != cell["tasks"]
                                 or reg["objective"]["settings"]["workers"] != cell["graders"]
@@ -439,8 +441,9 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
         axonhub = module == "swarmorg.axonhub_agent"
         if axonhub and manifest.get("schema") == research.SCHEMA and mod.resolve_thinking_level() != "high":
             raise ValueError("Set SWARMORG_THINKING_LEVEL=high for research runs")
-        if manifest.get("terra_fast") and (not axonhub or mod.resolve_service_tier() != "priority"):
-            raise ValueError("The Terra diagnostic requires swarmorg.axonhub_agent and SWARMORG_SERVICE_TIER=priority")
+        if (manifest.get("terra_fast") or manifest.get("scale_pilot")) and (
+                not axonhub or mod.resolve_service_tier() != "priority"):
+            raise ValueError("The priority diagnostic requires swarmorg.axonhub_agent and SWARMORG_SERVICE_TIER=priority")
         limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit,
                             client_limit=mod.client_limit(eff_inflight) if axonhub else None)
 
@@ -490,6 +493,7 @@ def main(*, research_mode=False):
     parser = argparse.ArgumentParser(description=research.__doc__ if research_mode else __doc__, allow_abbrev=False)
     if research_mode:
         parser.add_argument("--owner", choices=("ayush", "rishit"), required=True)
+        parser.add_argument("--scale-pilot", action="store_true", help="Separate N=16/32/64 OpenAI priority study")
         parser.add_argument("--terra-fast", action="store_true", help="Separate Terra-only priority diagnostic")
     else:
         parser.add_argument("--design", type=Path, default=DEFAULT)
@@ -520,7 +524,8 @@ def main(*, research_mode=False):
     if args.seal and not (args.check or args.execute):
         parser.error("--seal requires --check DIR or --execute")
     try:
-        manifest, configs = (research.build(args.owner, terra_fast=args.terra_fast) if research_mode
+        manifest, configs = (research.build(args.owner, terra_fast=args.terra_fast,
+                                           scale_pilot=args.scale_pilot) if research_mode
                              else _build(args.design, args.selected, args.seeds))
         _check_max_population(manifest, args.max_population)
         StepLimits(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),

@@ -95,6 +95,7 @@ def response_headers(response):
     row = current()
     if row is not None:
         row["http_status"] = response.status_code
+        row["http_version"] = response.http_version
         for name in ("x-request-id", "request-id", "ah-trace-id", "ah-thread-id"):
             if value := response.headers.get(name):
                 row[name] = value

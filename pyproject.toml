@@ -9,6 +9,9 @@ description = "Run and score agent swarms on open-ended research tasks"
 requires-python = ">=3.12"
 dependencies = ["httpx>=0.27", "anyio>=4"]
 
+[project.optional-dependencies]
+http2 = ["h2>=4.3,<5"]
+
 [project.scripts]
 swarmorg-run = "swarmorg.run:main"
 swarmorg-analyze = "swarmorg.analyze:main"

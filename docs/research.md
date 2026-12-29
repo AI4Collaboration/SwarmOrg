@@ -14,7 +14,31 @@ docker build --target research -t swarmorg-research:latest .
 
 Follow the [owner commands](../README.md#run-your-assignment). `check-pilot --owner` probes 50 distinct task/size settings and 930 workspaces. Both owners have the same inputs. The scheduler reserves at least 192 MiB per member, with a 2 GiB floor per team. An N = 64 sandbox needs at least 12 GiB within the default 75% pool. No live grader containers are required. Use the printed host forecast for sizing. The N = 64 stress test includes simultaneous scientific imports and arrays, local executable creation, reuse of a compiled program and a script, message pagination and three successive candidates per participant.
 
-Each member starts with an identity such as `You are Research01, one of 64 participants.` The [opening](../swarmorg/research.py) supplies one research goal, the deadline and resources. Participants choose tools and methods. Each has a private `/workspace`. Swarms also share `/var/tmp/exports/project` and `shared.git`. Shell files persist between commands. Commands run for up to 30 seconds each and share 45 seconds per response. Starts span the first 25 seconds of a multi-member run. The scheduling seed controls launch order. It does not guarantee deterministic model inference.
+Each member starts with an identity such as `You are Research01, one of 64 participants.` The [opening](../swarmorg/research.py) supplies one research goal, the deadline and resources. Participants choose tools and methods. Each has a private `/workspace`. Swarms also share `/var/tmp/exports/project` and `shared.git`. Shell files persist between commands. Commands run for up to 90 seconds each and share 120 seconds per response. Run `python3 check.py [path]` for private feedback in the workspace. The host independently checks the saved `candidate.json` at each command boundary. A local check has no effect on the official result. Starts span the first 25 seconds of a multi-member run. The scheduling seed controls launch order. It does not guarantee deterministic model inference.
+
+## OpenAI size pilot
+
+Use `--owner ayush --scale-pilot` for a separate 18-run diagnostic. It crosses Astra, Sol and Terra with 16, 32 and 64 members on each of two tasks. Each participant has up to 16 turns. Each run has a four-hour wall limit to accommodate gateway queues. Also compare results at the two-hour main-study deadline. All calls request high reasoning effort and priority service. Distinguish requested service from the tier actually reported. Use a fresh output directory.
+
+- Sidon autoconvolution is a continuous minimization problem. Earlier large groups made late improvements, even when a smaller group finished ahead.
+- Schur S(7) is discrete. Earlier groups sometimes improved very late, with a substantial gap to published lower bounds. A valid longer coloring is an improvement.
+- The other eight problems stay in the catalog for calibration. Recheck early ties, lack of valid submissions and further distinct attempts before promoting a problem. A published open bound can still give a flat experiment.
+
+Preview and preflight without inference.
+
+```sh
+python3.12 -m swarmorg.research --owner ayush --scale-pilot
+python3.12 scripts/check-pilot --owner ayush --scale-pilot --parallel auto
+for n in 16 32 64; do
+  python3.12 scripts/check-concurrency --owner ayush --scale-pilot --population "$n" --rounds 7
+done
+```
+
+After authorization use the same selection with `--execute --allow-paid --agent swarmorg.axonhub_agent --out "$OUT"`. Use `SWARMORG_SERVICE_TIER=priority` and `SWARMORG_THINKING_LEVEL=high`. Optional HTTP/2 support uses `python3.12 -m pip install -e '.[http2]'` and `SWARMORG_HTTP2=1`. The transport trace records the negotiated protocol on each received response. Use `--check "$OUT" --seal "$OUT-sealed"` with the same pilot selection.
+
+**Decision measures.** Compare exact best bounds within each model and task. Count a new best only when it strictly improves on the smaller team's best. Compare N=64 with the better of N=16 and N=32 as well. Report improvements at full budgets, common usage and time cutoffs. Keep missing results separate. Count distinct higher-quality records and contributors as supporting evidence. Multiple revisions of a bound do not establish multiple independent discoveries.
+
+Inspect host-ordered prefixes after 4, 8, 12 and 16 responses per member on average. Also report the best submissions by their author's turn. Peer messages may come from members at later turns. Neither prefix recreates an independent experiment with a shorter announced deadline. For Sidon report exact gains and sensitivity at 0.01% and 0.1%. For Schur report absolute coloring length gains. Do not require a minimum improvement for acceptance. One scheduling seed provides a pilot comparison, with no estimate of between-seed variance.
 
 ## Ten research problems
 

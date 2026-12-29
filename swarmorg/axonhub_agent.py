@@ -107,6 +107,10 @@ def _gateway() -> str:
     return base
 
 
+def _http2():
+    return os.environ.get("SWARMORG_HTTP2", "0") == "1"
+
+
 def pilot_profile(model: str) -> dict:
     """Bind routing and inference settings without putting credentials in the registration."""
     base, deployment = _gateway(), resolve_model_id(model)
@@ -117,7 +121,7 @@ def pilot_profile(model: str) -> dict:
     if max_tokens < 1:
         raise ValueError("SWARMORG_MAX_OUTPUT_TOKENS must be positive")
     return dict(endpoint_sha256=sha256(base.encode()).hexdigest(), deployment=deployment,
-                protocol="messages" if messages else "chat/completions",
+                protocol="messages" if messages else "chat/completions", http2_enabled=_http2(),
                 response_ids=sorted(_expected_anthropic_ids(deployment) if messages else response_ids(deployment)),
                 requested_tier=None if messages else resolve_service_tier(),
                 thinking_level=resolve_thinking_level(), prompt_cache=cache, max_output_tokens=max_tokens)
@@ -148,7 +152,7 @@ def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int,
         client = ChatClient(
             api_base=api_base, api_key=api_key, model_id=model_id,
             max_retries=max_retries, request_timeout=request_timeout,
-            budget=budget, pacing=pacing, cache_mode=cache_mode, max_inflight=max_inflight,
+            budget=budget, pacing=pacing, cache_mode=cache_mode, max_inflight=max_inflight, http2=_http2(),
         )
         pool[key] = client
     return client

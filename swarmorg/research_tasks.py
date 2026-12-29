@@ -57,7 +57,8 @@ The k-th nonlinear coefficient is i sum_{h+l=k} (v_h · l) w_l.
 
 Submit {"v": [...], "w": [...]}. For each field give one or more distinct modes
 as [kx,ky,kz, ax,ay,az, bx,by,bz] for coefficient a + i b at k. Use integers
-of magnitude at most 10^9. The first nonzero component of k must be positive.
+of magnitude at most 10^9. All nine entries are required, including zeros.
+The first nonzero component of k must be positive.
 The conjugate at -k is implicit. Each coefficient must be nonzero and satisfy
 k·a = k·b = 0. Omitted modes are zero. The verifier compares squared ratios exactly.
 """),
@@ -73,7 +74,8 @@ The peak is 2m max_k sum_{i+j=k} h_i h_j over all indices 0 <= i,j < m.
 Minimize the maximum over all real shifts t of integral f(x) g(x+t) dx,
 where f+g=1 on [-1,1], both are nonnegative, and integral f = 1.
 Submit {"heights": [...]} for m equal bins, giving relative heights w_i for f.
-Set h_i = m w_i / (2 sum(w)). Each h_i must be <= 1. The score is
+Set h_i = m w_i / (2 sum(w)). Each h_i must be <= 1 using the exact decimals
+in the saved file, including at the boundary. The score is
 (2/m) max_s sum_i h_i (1 - h_{i+s}) over integer s with both indices in range.
 """ + _STEPS, MAX_CANDIDATE_BYTES),
     "barnard-steinerberger": Objective(

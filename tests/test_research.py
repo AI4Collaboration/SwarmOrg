@@ -35,6 +35,48 @@ class ResearchPlan(unittest.TestCase):
     def setUpClass(cls):
         cls.plan, cls.configs = research.build("ayush")
 
+    def test_size_and_turn_study_is_separate_and_matched(self):
+        pilot, configs = research.build("ayush", scale_pilot=True)
+        self.assertEqual(pilot["models"], ["astra", "sol", "terra"])
+        self.assertEqual(pilot["populations"], [16, 32, 64])
+        self.assertEqual((len(configs), pilot["max_member_responses"]), (18, 10752))
+        self.assertFalse(set(configs).intersection(self.configs))
+        self.assertEqual(Counter(c["population"] for c in pilot["cells"]), {16: 6, 32: 6, 64: 6})
+        for c in pilot["cells"]:
+            cfg = configs[c["id"]]
+            opening = research.inputs_for(cfg, c["population"])
+            self.assertEqual(cfg["command_timeout_seconds"], 90)
+            self.assertIn("up to 16 turns", opening["prompts"]["Research01"][0])
+            self.assertIn("/workspace/check.py", opening["startup"]["Research01"])
+            self.assertEqual(c["opening_sha256"], opening["opening_sha256"])
+        for k, v in (("turns", 8), ("command_timeout_seconds", 1), ("populations", [16, 64])):
+            with self.assertRaises(ValueError):
+                research.check_matrix(dict(pilot, **{k: v}))
+        for kwargs in (dict(owner="ayush", terra_fast=True), dict(owner="rishit")):
+            with self.assertRaises(ValueError):
+                research.build(**kwargs, scale_pilot=True)
+
+    def test_private_checker_matches_all_ten_host_verifiers_in_isolation(self):
+        from tests.test_research_tasks import constructions
+        from swarmorg.research_scoring import parse_candidate, workspace_checker
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for task, witness in constructions().items():
+                source = workspace_checker(task)
+                self.assertNotIn("from swarmorg", source)
+                self.assertFalse(any(other in source for other in OBJECTIVES if other != task))
+                (root / "check.py").write_text(source)
+                text = json.dumps(witness)
+                (root / "candidate.json").write_text(text)
+                result = json.loads(subprocess.check_output([sys.executable, "-I", "check.py"], cwd=root))
+                self.assertEqual(result["exact"], parse_candidate(task, text).score()["exact"])
+                (root / "bad.json").write_text("{}")
+                invalid = subprocess.run([sys.executable, "-I", "check.py", "bad.json"], cwd=root,
+                                         capture_output=True, text=True)
+                self.assertNotEqual(invalid.returncode, 0)
+                self.assertIn("Invalid candidate", invalid.stderr)
+                self.assertEqual((root / "candidate.json").read_text(), text)
+
     def test_one_problem_per_member_and_owner(self):
         other, _ = research.build("rishit")
         self.assertEqual(set(self.plan["models"]), {a for a, m in DEFAULT_MODELS.items()

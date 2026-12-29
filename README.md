@@ -14,11 +14,13 @@
 
 [500 runs](config.json) cover 10 models × 10 problems × 5 sizes. Each owner has 50 baseline runs and 200 swarm runs, up to 232,500 member responses. [Model IDs](docs/collection.md#model-lineup-and-run-owners)
 
+The [OpenAI size pilot](docs/research.md#openai-size-pilot) tests N = 16, 32 and 64 at 16 turns on two shortlisted tasks. Keep these runs separate from the 500-run design. Assess the size and turn results before launching that design.
+
 ## Tasks and progress
 
 Each run has one metric. The [ten problems](docs/research.md#ten-research-problems) cover 3D Euler and Navier–Stokes, sharp convolution inequalities, Kakeya sums and differences, Shannon capacity, sphere contacts and Ramsey theory. Every result is a construction with an [automatic verifier](swarmorg/research_scoring.py). We measure the strongest verified bound reached over time. There is no pass score or manual grading. Check progress at 25%, 50% and 75% of the budget. Separate late improvements, continued search without improvement and missing results.
 
-Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Teammates can share and reuse them through files and Git.
+Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Use `python3 check.py` to verify a candidate privately. Teammates can share and reuse them through files and Git.
 
 ## Run your assignment
 

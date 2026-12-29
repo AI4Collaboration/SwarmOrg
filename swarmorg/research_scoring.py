@@ -327,3 +327,50 @@ def parse_candidate(task, text):
     except (ArithmeticError, RecursionError) as exc:
         raise ValueError("Invalid number or nesting") from exc
     return result if isinstance(result, Candidate) else Candidate(Fraction(result))
+
+
+@cache
+def workspace_checker(task):
+    """Package the selected pure verifier for offline use. Never import a participant's copy."""
+    from inspect import getsource
+    from swarmorg.scoring import _PRECISION_ERROR
+
+    checker, fields = _CHECKERS[task]
+    density = [_scaled, _packed_convolution, _mass, _steps, _extreme]
+    helpers = {
+        _kato: [_field], _autoconvolution: density, _overlap: density, _barnard: density,
+        _kakeya: [_bound], _shannon: [_bound, _capacity], _kissing: [],
+        _schur: [_colors], _ramsey: [_has_clique], _waerden: [_colors],
+    }
+    header = f"""# Run python3 check.py [path] to check one candidate privately.
+from collections import Counter
+from dataclasses import dataclass
+from decimal import Context, Decimal, MAX_EMAX, ROUND_FLOOR, localcontext
+from functools import cache
+from fractions import Fraction
+import json
+from math import gcd, lcm, sqrt, sumprod
+import re
+from types import SimpleNamespace
+
+TASK = {task!r}
+LIMIT = {OBJECTIVES[task].candidate_bytes}
+OBJECTIVES = {{TASK: SimpleNamespace(candidate_bytes=LIMIT)}}
+MAX_CANDIDATE_BYTES = {MAX_CANDIDATE_BYTES}
+MAX_BINS = {MAX_BINS}
+_PRECISION_ERROR = {_PRECISION_ERROR!r}
+_DECIMAL = re.compile({_DECIMAL.pattern!r})
+"""
+    functions = [unique_fields, _number, Candidate, _array, _integers, *helpers[checker], checker, parse_candidate]
+    registry = f"_CHECKERS = {{TASK: ({checker.__name__}, {fields!r})}}"
+    cli = """
+if __name__ == "__main__":
+    import sys
+    try:
+        with open(sys.argv[1] if len(sys.argv) > 1 else "candidate.json", "rb") as f:
+            value = parse_candidate(TASK, f.read(LIMIT + 1).decode()).score()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Invalid candidate: {exc}")
+    print(json.dumps({"valid": True, "value": value["value"], "exact": value["exact"]}))
+"""
+    return "\n".join([header, *map(getsource, functions), registry, cli])

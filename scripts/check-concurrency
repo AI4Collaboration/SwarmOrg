@@ -51,8 +51,8 @@ PY"""
     return command
 
 
-async def exercise(design, out, size=None, rounds=1, owner=None):
-    plan, configs = research.build(owner) if owner else portfolio_pilot._build(design)
+async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=False):
+    plan, configs = research.build(owner, scale_pilot=scale_pilot) if owner else portfolio_pilot._build(design)
     n = size if size is not None else max(plan["populations"])
     if n not in plan["populations"] or n < 2 or not 1 <= rounds <= (plan["turns"] - 2) // 2:
         raise ValueError("Select a registered swarm size and 1 to 24 batches")
@@ -225,11 +225,14 @@ if __name__ == "__main__":
     parser.add_argument("--population", type=int, help="Registered team size (default largest)")
     parser.add_argument("--out", type=Path, help="Optional fresh evidence directory outside Git")
     parser.add_argument("--rounds", type=int, default=1, help="Synchronized batches, 24 exercises all 50 turns")
+    parser.add_argument("--scale-pilot", action="store_true", help="Use the N=16/32/64 design with --owner ayush")
     args = parser.parse_args()
+    if args.scale_pilot and args.owner != "ayush":
+        parser.error("--scale-pilot requires --owner ayush")
     with tempfile.TemporaryDirectory() as tmp:
         try:
             result = asyncio.run(exercise(args.design, args.out or Path(tmp) / "fixture",
-                                          args.population, args.rounds, args.owner))
+                                          args.population, args.rounds, args.owner, args.scale_pilot))
         except (OSError, ValueError, RuntimeError) as exc:
             parser.error(str(exc))
         print(json.dumps(result, indent=2))
