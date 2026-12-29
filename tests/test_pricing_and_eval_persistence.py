@@ -22,6 +22,17 @@ ALE_CODE = "int main() { return 0; }\n"
 
 
 class PricingMathTests(unittest.TestCase):
+    def test_missing_metering_is_not_a_zero_price_and_reported_cost_is_preserved(self):
+        usage = dict(responses=2, prompt_tokens=50, completion_tokens=30, cost_usd=0.13,
+                     prompt_reports=2, completion_reports=2, cost_reports=2)
+        def estimate(**overrides):
+            return pricing.estimate_cohort_cost({"model": "terra"}, {"usage": {"A": dict(usage, **overrides)}})
+        self.assertEqual(estimate()["provider_reported_usd"], 0.13)
+        self.assertIsNone(estimate(cost_reports=1)["provider_reported_usd"])
+        self.assertIsNone(estimate(missing_usage_responses=1)["total_usd"])
+        self.assertIsNone(estimate(completion_reports=1)["total_usd"])
+        self.assertGreater(estimate()["total_usd"], 0)
+
     def test_non_overlapping_tokens_and_thinking_subset_on_opus_and_sonnet(self):
         key, rate, basis = pricing.lookup_rate("anthropic/claude-opus-5.6")
         self.assertEqual(key, "claude-opus-5.6")

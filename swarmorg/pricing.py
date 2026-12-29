@@ -292,7 +292,7 @@ def estimate_cohort_cost(
     missing_usage = sum(int(u.get("missing_usage_responses") or 0) for u in usage_by_actor.values())
 
     provider_cost_known = bool(usage_by_actor) and all(
-        u.get("cost_responses", 0) == u.get("responses", 0) and u.get("responses", 0) > 0
+        u.get("cost_reports", u.get("cost_responses", 0)) == u.get("responses", 0) and u.get("responses", 0) > 0
         for u in usage_by_actor.values()
     )
     provider_reported_usd = (
@@ -300,11 +300,15 @@ def estimate_cohort_cost(
         if provider_cost_known else None
     )
 
-    if rate is None:
+    incomplete = any(
+        key in u and u[key] != u.get("responses", 0)
+        for u in usage_by_actor.values() for key in ("prompt_reports", "completion_reports")
+    )
+    if rate is None or missing_usage or incomplete:
         return {
             "model": canon or raw_hint,
             "pricing_basis": basis,
-            "rates_per_1m": None,
+            "rates_per_1m": rate.as_dict() if rate is not None else None,
             "total_usd": None,
             "provider_reported_usd": provider_reported_usd,
             "missing_usage_responses": missing_usage,

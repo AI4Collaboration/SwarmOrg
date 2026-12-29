@@ -44,6 +44,8 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         with patch.object(run, "_memory_plan", side_effect=AssertionError("No Docker")):
             plan, configs = pilot._build(DESIGN)
             self.assertEqual(plan, pilot.plan(DESIGN))
+            self.assertEqual(Counter(plan["population_roles"][str(c["population"])] for c in plan["cells"]),
+                             {"single-agent baseline": 12, "swarm": 48})
             report = pilot.check(plan, self.out)
         self.assertFalse(self.out.exists())
         self.assertFalse(report["ready"])
@@ -90,8 +92,9 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         design, configs = pilot._build(DESIGN)
         sizes = {1: 2, 4: 3, 8: 4, 16: 5, 64: 8}
         self.assertEqual(design["graders"], {str(n): w for n, w in sizes.items()})
-        with patch.object(run, "sandbox_budget_mb", return_value=96 * 1024):
+        with patch.object(run, "sandbox_budget_mb", return_value=96 * 1024) as budget:
             q = TeamQueue(design["cells"], configs, parallel=8, memory_gib=None)
+        budget.assert_called_once()
         for cell in design["cells"]:
             n, name = cell["population"], cell["id"]
             cfg = configs[name]
@@ -359,7 +362,15 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         targets = evidence.archive_targets(seal_dir)
         rows = [analyze.analyze_cohort(p, include_scores=True, audit_turns=True) for p in targets]
         evidence.validate_report(rows)
+        baseline = next(r for r in rows if r["N"] == 1)
+        self.assertEqual(baseline["population_role"], "single-agent baseline")
+        self.assertIsNone(baseline["turn_budget"]["communication"])
         self.assertEqual({r["size_cell"]["id"] for r in rows}, {cell["id"], swarm_cell["id"]})
+        # A new run with the same ID cannot silently reuse another source's seal.
+        summary_file = self.out / cell["id"] / "summary.json"
+        summary_file.write_bytes(summary_file.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "differs from source"):
+            pilot.seal_completed(self.out, seal_dir, [cell["id"]])
 
     @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):

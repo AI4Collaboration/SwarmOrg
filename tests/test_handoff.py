@@ -201,7 +201,7 @@ class HandoffTests(unittest.TestCase):
         self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
         args = ["--design", str(design_path), "--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
         # Stage 1: constrained host collects only N <= 64 (36 runs), without reserving N=256 memory.
-        self.memory.side_effect = lambda cfg, pops, *, docker=False: (
+        self.memory.side_effect = lambda cfg, pops, *, docker=False, budget_mb=None: (
             (_ for _ in ()).throw(ValueError("N=256 OOM")) if 256 in pops
             else dict(budget_mb=24576, per_cohort_mb={p: 8192 for p in pops})
         )
@@ -255,6 +255,30 @@ class HandoffTests(unittest.TestCase):
             self.cli(*args)
         self.assertTrue(last.is_dir())
         self.adapter.assert_not_called()
+        self.dispatch.assert_not_called()
+
+    def test_persisted_attempt_limit_survives_restart_and_deferral(self):
+        schedule = pilot.plan()
+        cid = next(c["id"] for c in schedule["cells"] if c["population"] == 64)
+        self.out.mkdir()
+        (self.out / "plan.json").write_text(json.dumps(schedule))
+        for suffix in ("-attempt-01", "-attempt-02", ""):
+            folder = self.out / (cid + suffix)
+            folder.mkdir()
+            (folder / "summary.json").write_text(json.dumps({"complete": False, "reason": "transient_error"}))
+        args = ["--agent", "example", "--out", str(self.out), "--execute", "--allow-paid"]
+        for _ in range(2):
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                self.cli(*args)
+            self.assertIn("Attempt limit reached", err.getvalue())
+            self.assertTrue((self.out / cid).is_dir())
+            self.assertEqual(pilot._prior_attempts(self.out)[cid], 2)
+        self.memory.side_effect = ValueError("Simulate preflight stop")
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            self.cli(*args, "--max-population", "16", "--max-attempts", "4")
+        self.assertIn("Simulate preflight stop", err.getvalue())
+        self.assertTrue((self.out / cid).is_dir())
+        self.assertIn(cid, pilot.check(schedule, self.out, max_population=16)["deferred"])
         self.dispatch.assert_not_called()
 
     def test_auto_concurrency_and_transient_cell_retry_preserve_attempts(self):

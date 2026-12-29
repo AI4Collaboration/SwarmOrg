@@ -2,27 +2,24 @@
 
 One team works on three projects for one equally weighted score. Members decide how to organize. Each has a private workspace. Teams share files, Git, evaluation results and two messaging tools, `send(to, body)` and `read()`.
 
-## Core research questions & contributions
+## Research questions and evidence
 
-SwarmOrg studies **unprompted multi-agent self-organization** across heterogeneous concurrent projects—with **zero prescribed roles, managers, task assignments, or forced memory-reset scaffolds**:
+Members receive ordinary project goals and shared resources. They choose how to divide work, exchange information and revise code.
 
-1. **How do agents self-organize?**
-   - Facing three simultaneous, equally weighted projects with no central controller, frontier swarms spontaneously propose splits, resolve clashing plans via emergent tie-breakers (lowest-ID or first-mover precedence), and **dynamically reallocate** headcount from solved/saturated math constructions onto open-headroom systems and heuristic tasks ([`findings.md`](findings.md)).
-   - Pairwise project separation in both delivered submissions and unsubmitted local work turns significantly exceeds label-shuffled chance expectations ([`docs/project-patterns.md`](docs/project-patterns.md)), while gentle staggered onboarding (`stagger_seconds = 25`) eliminates artificial $t = 0$ synchronous blindness without prompt coaching.
-2. **When does self-organization improve or reduce performance?**
-   - Across $N \in \{1, 4, 8, 16, 64\}$, scaling follows **two distinct regimes**: **`N = 1 → 4`** removes single-agent multitasking overload across the three projects, while **`N = 4 → 8 → 16 → 64`** separates models with high organizational capacity—which sustain gains on open-ended code tasks (`subscores.outcome.code_mean`, `--at-tokens`) with disciplined broadcast restraint—from models that stall or regress at large $N$ due to **opening stampedes** (`duplicate_versions`), **bystander over-deference** (late entrants exiting idle when omitted from an informal plan), or **premature satisficing** at the 50-point acceptance threshold (`post_notice_responses`).
-3. **What is the driving mechanism behind these patterns?**
-   - **Spontaneous artifact relay & constructive parallel branching**: without forced external context resets, strong swarms read, extend, and recombine teammates' code in `/var/tmp/exports/project` and `shared.git`. Kernel-verified `fanotify` revisions beat their source in the majority of cases, account for nearly half of final winning solutions, form multi-hop `A → B → A` improvement loops ([`docs/peer-revisions.md`](docs/peer-revisions.md)), and turn concurrent edits of the same base file into record-setting parallel branches ([`docs/parallel-revisions.md`](docs/parallel-revisions.md)).
-   - **Joint Action + Chain-of-Thought (CoT) provenance**: chat logs alone misrepresent who did what and why ([`findings.md`](findings.md)). SwarmOrg preserves complete per-turn CoT (`reasoning_content` + `reasoning_tokens` across both Anthropic `/v1/messages` `display="summarized"` and OpenAI `reasoning`) alongside tamper-evident `timeline.jsonl` actions, kernel `fanotify` file digests, and `swarmorg.cot_monitor` CoT-to-action alignment audits.
+1. **Do members specialize?** Compare project separation against within-team shuffles that preserve activity and project frequencies ([project patterns](docs/project-patterns.md)).
+2. **Does adding members improve performance?** Compare interactive teams at N = 4, 8, 16 and 64 within the same model, bundle and seed. Report score gains alongside response and token budgets. Treat broadcast volume, duplicated work and early exits as candidate mechanisms. The [released data](docs/project-patterns.md) contain no N = 4 teams.
+3. **How do teammates use each other's work?** Distinguish revisions that beat their source from those that improve the team record at delivery ([peer revisions](docs/peer-revisions.md), [parallel revisions](docs/parallel-revisions.md)). Use file reads, action timing and public scores. Reasoning text is available only when the provider returns it.
+
+**N = 1 is a single-agent baseline only.** It has no peers, messaging or shared team workspace. Report it separately. Exclude it from swarm scaling, communication, specialization and peer-revision statistics. This environment measures coordination inside one team. Claims about interaction or harm between swarms need evidence from an environment with multiple interacting swarms.
 
 ## Size pilot (Big Run schedule)
 
-**60 runs** = 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
+**60 runs** comprise **48 swarm runs and 12 single-agent baselines** across 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
 | Default pilot models | `opus` (`anthropic/claude-opus-5.6`), `sonnet` (`anthropic/claude-sonnet-5.6`), `astra` (`openai/gpt-6.3-astra`) |
-| Members (`populations`) | `1` solo and teams of `4`, `8`, `16` and `64` |
+| Members (`populations`) | `1` single-agent baseline and swarms of `4`, `8`, `16` and `64` |
 | Program graders per team | `2`, `3`, `4`, `5` and `8` respectively, with a separate exact-check queue |
 | Seed | `7281`, with size order rotated across the 12 model–bundle blocks |
 | [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, 25-second initial arrival stagger (`stagger_seconds`), `high` reasoning, scoring stays open |
@@ -33,17 +30,17 @@ Requirements: Linux (`x86_64` or `aarch64`), Python 3.12+, and Docker Engine.
 
 ### Host hardware sizing
 
-Each program grader reserves **4 GiB** (`WORKER_MB = 4096`), and the scheduler budgets 75% of the smallest detected host, cgroup, and Docker memory ceiling across active sandboxes and graders:
+Each program grader reserves **4 GiB**. The pool defaults to 75% of the smallest host, cgroup and Docker memory ceiling. The table assumes a **96 GiB** ceiling and default settings. The sandbox has a 2 GiB floor. Its per-member share scales with the pool, so run `scripts/check-pilot` on the collection host to obtain the actual reservations.
 
-| Population `N` | Program graders | Grader memory | Minimum sandbox memory | Total reserved per active team |
+| Population `N` | Program graders | Grader memory | Sandbox on 96 GiB host | Total reserved per active team |
 |---:|---:|---:|---:|---:|
 | `1` | `2` | `8 GiB` | `2 GiB` | `10 GiB` |
 | `4` | `3` | `12 GiB` | `2 GiB` | `14 GiB` |
 | `8` | `4` | `16 GiB` | `2 GiB` | `18 GiB` |
-| `16` | `5` | `20 GiB` | `3 GiB` | `23 GiB` |
-| `64` | `8` | `32 GiB` | `12 GiB` | `44 GiB` (requires `>= 60 GiB` host RAM, `>= 16` vCPUs) |
+| `16` | `5` | `20 GiB` | `2.25 GiB` | `22.25 GiB` |
+| `64` | `8` | `32 GiB` | `9 GiB` | `41 GiB` |
 
-- For `--parallel 4` mixed-size execution up to `N = 64`, recommend **`>= 128 GiB` RAM and `>= 32` vCPUs** (or `--parallel 2` on a `64–96 GiB` host; `TeamQueue` automatically admits large teams only when free memory fits).
+- At a 64 GiB ceiling, N64 reserves 38 GiB from a 48 GiB pool. Other teams can start only if they also fit. A machine with 64 GiB available to Docker and at least 16 vCPUs is a reasonable starting point for a single N64 probe. Benchmark grader delay on the actual host before increasing concurrency.
 - On smaller hosts, pass `--max-population` (for example `--max-population 16`) to collect smaller sizes first and resume `N = 64` later on a larger host against the exact same `--out` directory.
 
 ### Install, build image, and preflight probe
@@ -81,7 +78,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 ### Built-in gateway adapter (`swarmorg.axonhub_agent`)
 
-`swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible gateway. Out of the box it enforces `high` reasoning, streams Anthropic Claude models via `/v1/messages` with `thinking={"type": "adaptive", "display": "summarized"}` + interleaved thinking signatures (so full summarized CoT is preserved rather than omitted) and OpenAI models via `/v1/chat/completions` (`reasoning_content`), routes prefix caching, verifies served-model identity, and records per-step `record_api` token/reasoning/cache/latency telemetry.
+`swarmorg.axonhub_agent` connects `portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The default reasoning level is `high`. Claude uses `/v1/messages` with summarized thinking. OpenAI models use `/v1/chat/completions`. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
 
 All 10 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
 
@@ -113,7 +110,8 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
 | `SWARMORG_MAX_RETRIES` | `10` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
-| `SWARMORG_CLIENT_MAX_INFLIGHT` | `auto` | Per-model HTTP client pool cap (auto-synced to `--max-inflight` when unset) |
+| `SWARMORG_CLIENT_MAX_INFLIGHT` | `256` | HTTP pool ceiling per Chat Completions model or Messages endpoint, in addition to scheduler step limits |
+| `SWARMORG_SERVICE_TIER` | unset | Optional Chat Completions request tier, `priority` for fast mode or `default` for standard. Unset omits the field. |
 | `SWARMORG_PRICE_TABLE` | — | Optional JSON string or path overriding per-1M-token USD reference rates in [`swarmorg/pricing.py`](swarmorg/pricing.py) |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
 
@@ -154,9 +152,11 @@ python3.12 -m swarmorg.portfolio_pilot \
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 ```
 
-- **Auto-maximized concurrency**: `--parallel` defaults to `auto` (sized automatically from host CPU cores and the 75% Docker RAM pool, packing smaller teams concurrently whenever memory allows) and `--max-inflight` defaults to `auto` (`>= max(128, peak_members)`), eliminating local admission bottlenecks without manual tuning. Pass `--parallel N`, `--max-active-members N`, `--max-inflight N`, or `--rpm R` only when overriding.
-- **Per-model channel protection**: `--model-limit MODEL=INFLIGHT[,RPM]` protects upstream channel quotas per model while letting higher-quota models run at full concurrency.
-- **Automatic multi-layer retry & idempotent resume**: each turn automatically retries transient HTTP `429`/`5xx`/stream drops up to `SWARMORG_MAX_RETRIES` (`10`) times with adaptive AIMD pacing and `120s` keep-alive connection reuse; transient cell-level interruptions (`transient_error`, `idle_timeout`, `export_error`, `incomplete_response`) automatically archive the partial directory to `<cell>-attempt-XX` (never overwriting evidence) and retry up to `--max-attempts` (`3` by default), both live and when resuming the command.
+- **Concurrency**. The default `--parallel auto` uses CPU and memory to admit teams. The default step ceiling is `max(128, forecast peak members)`. Use `--parallel`, `--max-active-members`, `--max-inflight` and `--rpm` to limit local demand.
+- **Provider limits**. Use `--model-limit MODEL=INFLIGHT[,RPM]` for a per-model step ceiling. One step can issue several HTTP attempts on retry. Review `reported_attempts` alongside `steps` and `http_429`.
+- **Retries**. `SWARMORG_MAX_RETRIES` caps total HTTP attempts per turn, including the first send. The default is 10. `--max-attempts` caps cell attempts across restarts, default 3. Transient retries preserve earlier evidence under `<cell>-attempt-XX`. Review failures before increasing a limit.
+- **Resume**. The built-in adapter stores the deployment, gateway digest, tier and inference settings in each cell registration. Use a separate output directory when changing conditions. Reusing a seal checks the archive, registration and summary.
+- **Fast mode**. For a Chat Completions design, set `SWARMORG_SERVICE_TIER=priority`. The adapter keeps this request on retries and stops on an explicit downgrade. If the gateway omits the tier, the report records `unknown` and flags `service_tier_unconfirmed`. Check `requested_tiers` and `served_tiers` before attributing speed or cost to priority delivery. The bundled reference rates are standard estimates. Use an appropriate price table for a different tariff.
 
 ### Custom `--design` (adding `sol`, catalog models, or `N > 64`) & confirmation runs
 
@@ -187,7 +187,7 @@ python3.12 -m swarmorg.portfolio_pilot \
 
 ### Held-out private scoring, estimated costs & organizational analysis
 
-Every rollout and evaluation pass automatically persists complete provenance and cost telemetry even when a gateway omits billed dollar `cost` fields:
+Rollouts and offline evaluation retain the following evidence when usage data is available. Missing usage can leave the total estimate unknown.
 - **Live rollout (`summary.json` & `progress.jsonl`)**: per-response `estimated_cost_usd` (non-overlapping uncached input, cached read, cache write, and output/thinking tokens with per-turn `>272K` / `>100K` long-context tiering), cohort & per-actor `estimated_cost` (including `cache_net_savings_usd`), `cot_summary`, and upstream `adapter_models`; `portfolio_pilot --check` aggregates `cost_summary` by model and population.
 - **Offline held-out evaluation (`swarmorg.analyze`)**: produces `progress.team_score`, `subscores` (`public` + held-out `outcome.code_mean` / `exact_mean`), per-milestone `progress.cost_curve` (cumulative tokens & USD at every record-setting submission), `eval_details` (winning job metadata, queue/compute latencies, held-out scores/Elo/RSS), `estimated_cost` efficiency (`team_points_per_usd`), optional `--at-cost-usd` iso-dollar scaling checkpoints, and `--export-winners DIR` source + verdict snapshots; `BenchmarkEvaluator` flushes `.eval-cache.json` incrementally after every container grade and recovers cleanly from per-candidate memory-limit kills.
 
@@ -195,7 +195,7 @@ Every rollout and evaluation pass automatically persists complete provenance and
 # 1. Verify all 60 runs (including cost_summary by model & N) and seal immutable archives
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results --seal ../pilot-sealed
 
-# 2. Verify lossless CoT capture & export joint (CoT + Chat + Action) monitor report
+# 2. Check provider-returned reasoning coverage and export the joint monitor report
 python3.12 -m swarmorg.cot_monitor ../pilot-sealed \
   --require-cot \
   --out ../pilot-cot-monitor.json \

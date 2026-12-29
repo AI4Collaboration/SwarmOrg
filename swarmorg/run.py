@@ -462,10 +462,11 @@ def cohort_memory_mb(cfg, n, budget_mb):
     return need
 
 
-def _memory_plan(cfg, populations, *, docker=False):
+def _memory_plan(cfg, populations, *, docker=False, budget_mb=None):
     """Reserve the same limits that Docker will enforce, including both memory floors."""
     sizes = sorted(set(populations))
-    budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
+    if budget_mb is None:
+        budget_mb = sandbox_budget_mb(cfg, docker=docker) if sizes else 0
     per_cohort = {n: cohort_memory_mb(cfg, n, budget_mb) for n in sizes}
     for n, need in per_cohort.items():
         if docker and need > budget_mb:

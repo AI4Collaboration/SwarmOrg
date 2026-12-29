@@ -106,17 +106,22 @@ class TeamQueue:
                 raise ValueError(f"N={widest} exceeds --max-active-members {max_active_members}")
         # Within one bundle, evaluation workers can scale with N. Size the actual
         # registration for each capacity before admitting any team.
-        budgets = []
+        # A queue is one admission decision. Snapshot the Docker/cgroup ceiling
+        # once per host fraction while sizing every grader allocation separately.
+        budgets = {}
         groups = {}
         for c in cells:
             groups.setdefault((c["bundle"], c["graders"]), []).append(c)
         for block in sorted(groups.values(), key=lambda rows: -max(c["population"] for c in rows)):
-            memory = run._memory_plan(configs[block[0]["id"]], [c["population"] for c in block], docker=True)
-            budgets.append(memory["budget_mb"])
+            cfg = configs[block[0]["id"]]
+            fraction = cfg.get("sandbox", {}).get("host_memory_fraction")
+            memory = run._memory_plan(cfg, [c["population"] for c in block], docker=True,
+                                      budget_mb=budgets.get(fraction))
+            budgets[fraction] = memory["budget_mb"]
             for c in block:
                 self.cost[c["id"]] = memory["per_cohort_mb"][c["population"]]
         # A lower pool ceiling must never shrink an individual team's allocation.
-        self.sandbox_budget = min(budgets)
+        self.sandbox_budget = min(budgets.values())
         self.pool = min(self.sandbox_budget, memory_gib * 1024) if memory_gib else self.sandbox_budget
         largest = max(self.cost, key=self.cost.get)
         if self.cost[largest] > self.pool:

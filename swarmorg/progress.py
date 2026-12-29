@@ -49,6 +49,10 @@ class ProgressLog:
         # A missing usage report must not look like a zero-cost step.
         self._write({"actor": actor, "turn": turn, "response_tokens": tokens or None,
                      **({"metrics": metrics} if metrics is not None else {})})
+        if self.timing:
+            # Several slow API turns may otherwise remain invisible until the
+            # next grading event or until a full I/O buffer accumulates.
+            self.stream.flush()
 
     def observe(self, actor: str, turn: int, result: dict):
         text = result.get("candidate")

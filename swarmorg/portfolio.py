@@ -28,6 +28,10 @@ WORKER_MB = 4096
 NORMALIZATION = "swarmorg-split-reference-v1"
 
 
+def population_role(n):
+    return "single-agent baseline" if n == 1 else "swarm"
+
+
 def check_bundles(bundles):
     if (not isinstance(bundles, list) or len(bundles) != 4
             or not all(isinstance(b, list) and len(b) == 3 and all(isinstance(t, str) for t in b)

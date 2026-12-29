@@ -186,7 +186,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             args = None
 
         async def invoke():
-            if not isinstance(args, dict):
+            if not isinstance(args, dict) or args == {"_invalid_arguments": True}:
                 return {"ok": False, "error": "Expected a JSON object"}
             return await _dispatch(actor, fn["name"], args)
 
@@ -351,7 +351,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         except ModelIdentityError as exc:
             finished[actor] = "model_identity_error"
             errors[actor] = str(exc)
-            client.budget.stop(f"Model identity error for {registration['model_alias']}: {exc}")
+            if getattr(client, "budget", None) is not None:
+                client.budget.stop(f"Model identity error for {registration['model_alias']}: {exc}")
             raise
         except asyncio.CancelledError:
             finished[actor] = "cancelled"

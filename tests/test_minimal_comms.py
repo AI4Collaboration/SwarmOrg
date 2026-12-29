@@ -1,6 +1,7 @@
 """Check the two-tool interface, per-message delivery and matched experimental inputs."""
 import asyncio
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -36,6 +37,38 @@ class MinimalMessages(unittest.TestCase):
         for i, actor in enumerate(actors, 1):
             expected = (["x"] if i in (1, 99, 100) else []) + (["y"] if i != 1 else [])
             self.assertEqual([m["body"] for m in self.read(actor)["messages"]], expected)
+
+    def test_concurrent_64_member_mailboxes_page_without_gaps_or_duplicates(self):
+        actors = [f"Research{i:02d}" for i in range(1, 65)]
+        self.bus = MessageBus(actors, minimal=True, max_read_chars=700)
+
+        def publish(i):
+            a = actors[i]
+            public = self.send(a, "all", a + "🧪" * 18)
+            direct = self.send(a, actors[(i + 1) % len(actors)], a + "密" * 750)
+            self.assertTrue(public["ok"] and direct["ok"])
+
+        def consume(a):
+            remaining = len(actors)
+            actual = []
+            while remaining:
+                page = self.read(a)
+                self.assertTrue(page["messages"])
+                actual.extend(zip(page["_message_ids"], page["messages"], strict=True))
+                remaining -= len(page["messages"])
+                self.assertEqual(page["remaining_unread"], remaining)
+            self.assertFalse(self.bus.unread_badge(a))
+            self.assertEqual(self.read(a)["messages"], [])
+            return actual
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(publish, range(len(actors))))
+            posts = self.bus.export()["messages"]
+            for actor, got in zip(actors, pool.map(consume, actors), strict=True):
+                expected = [(m["id"], {k: m[k] for k in ("sender", "recipients", "body")})
+                            for m in posts if m["sender"] != actor
+                            and (m["scope"] == "public" or actor in m["recipients"])]
+                self.assertEqual(got, expected)
 
     def test_addresses_belong_to_one_message_only(self):
         self.assertTrue(self.send(A, "R2, r02, Research03", "first")["ok"])
@@ -126,8 +159,13 @@ class MinimalMessages(unittest.TestCase):
         self.assertEqual(self.bus.export(), before)
         self.assertFalse(any(self.bus.unread_badge(a) for a in ACTORS))
         text = "好" * (MAX_BODY_CHARS - 1) + "🧪"
-        sent = self.send(A, B, text + "!")
-        self.assertEqual(sent, dict(ok=True, body_truncated=True, _message_ids=["m000001"]))
+        for target in ("all", "r2,r3"):
+            failed = self.send(A, target, text + "!")
+            self.assertFalse(failed["ok"])
+            self.assertIn(str(MAX_BODY_CHARS), failed["error"])
+        self.assertEqual(self.bus.export(), before)
+        sent = self.send(A, B, text)
+        self.assertEqual(sent, dict(ok=True, _message_ids=["m000001"]))
         self.assertEqual(self.bus.export()["receipts"][0]["bytes"], len(text.encode()))
         self.assertEqual(self.read(B)["messages"], [dict(sender=A, recipients=[B], body=text)])
 

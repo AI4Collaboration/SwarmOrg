@@ -1,6 +1,8 @@
-"""Built-in OpenAI-compatible / AxonHub adapter with lossless CoT + Action capture (`--agent swarmorg.axonhub_agent`)."""
+"""Built-in OpenAI-compatible / AxonHub adapter with provider-reported reasoning and tool calls (`--agent swarmorg.axonhub_agent`)."""
 import asyncio
+from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -13,7 +15,7 @@ import httpx
 
 from swarmorg import pilot_timing, prompt_cache, settings, telemetry
 from swarmorg.client import (
-    AUTH_FATAL, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
+    AUTH_FATAL, RESPONSE_ERRORS, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
     RequestRejected, RetryExhausted, RequestWindow, RunBudget,
 )
 from swarmorg.identity import ModelIdentityError, response_ids
@@ -62,6 +64,14 @@ def resolve_thinking_level() -> str | None:
     return None if level == "none" else level
 
 
+def resolve_service_tier() -> str | None:
+    """Opt in to a Chat Completions tier without changing unconfigured runs."""
+    tier = os.environ.get("SWARMORG_SERVICE_TIER", "").strip().lower()
+    if tier not in ("", "default", "priority"):
+        raise ValueError("SWARMORG_SERVICE_TIER must be default, priority or unset")
+    return tier or None
+
+
 def _is_anthropic_model(model_id: str) -> bool:
     low = model_id.lower()
     return low.startswith(("anthropic/", "claude-")) or ".anthropic.claude-" in low
@@ -87,6 +97,33 @@ def _expected_anthropic_ids(model_id: str) -> set[str]:
     alt = tail.replace(".", "-")
     dot = tail.replace("-5-6", "-5.6").replace("-5-5", "-5.5").replace("-4-5", "-4.5")
     return {model_id, tail, alt, dot, f"anthropic/{tail}", f"anthropic/{alt}", f"anthropic/{dot}"}
+
+
+def _gateway() -> str:
+    base = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("Set OPENAI_BASE_URL to the gateway /v1 endpoint for swarmorg.axonhub_agent")
+    parsed = urlparse(base)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or parsed.port == 0):
+        raise ValueError("Expected an HTTP(S) gateway URL without credentials, query or fragment")
+    return base
+
+
+def pilot_profile(model: str) -> dict:
+    """Bind routing and inference settings without putting credentials in the registration."""
+    base, deployment = _gateway(), resolve_model_id(model)
+    messages = _use_anthropic_messages(base, deployment)
+    cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
+    prompt_cache.hint_fields(cache, base, deployment)
+    max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
+    if max_tokens < 1:
+        raise ValueError("SWARMORG_MAX_OUTPUT_TOKENS must be positive")
+    return dict(endpoint_sha256=sha256(base.encode()).hexdigest(), deployment=deployment,
+                protocol="messages" if messages else "chat/completions",
+                response_ids=sorted(_expected_anthropic_ids(deployment) if messages else response_ids(deployment)),
+                requested_tier=None if messages else resolve_service_tier(),
+                thinking_level=resolve_thinking_level(), prompt_cache=cache, max_output_tokens=max_tokens)
 
 
 def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int, request_timeout: float) -> ChatClient:
@@ -139,8 +176,8 @@ async def close_clients() -> None:
         await http.aclose()
 
 
-def _record_step_telemetry(data: dict[str, Any]) -> None:
-    timing = data.get("_timing") or {}
+def _record_step_telemetry(data: dict[str, Any], *, requested_tier=None) -> None:
+    timing = data.get("_timing") or data
     raw_usage = data.get("usage")
     counts = telemetry.usage_counts(raw_usage) if isinstance(raw_usage, dict) else {}
     req_ms = float(timing.get("http_ms") or 0.0)
@@ -160,7 +197,9 @@ def _record_step_telemetry(data: dict[str, Any]) -> None:
         kw["cache_write_tokens"] = counts["cache_write_tokens"]
     if counts.get("cost_reports"):
         kw["cost_usd"] = counts["cost_usd"]
-    pilot_timing.record_api(req_ms, status=200, throttle_ms=throttle_ms, **kw)
+    pilot_timing.record_api(req_ms, status=data.get("status", 200), throttle_ms=throttle_ms,
+                            cancelled=data.get("cancelled", False),
+                            requested_tier=requested_tier, service_tier=data.get("service_tier"), **kw)
 
 
 def _extract_cot_fields(msg: dict[str, Any]) -> dict[str, Any]:
@@ -177,6 +216,15 @@ def _extract_cot_fields(msg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _tool_input(raw):
+    """Keep malformed arguments distinct from a valid zero-argument read()."""
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields) if isinstance(raw, str) else raw
+    except ValueError:
+        value = None
+    return value if isinstance(value, dict) else {"_invalid_arguments": True}
+
+
 async def _stream_anthropic_turn(
     http: httpx.AsyncClient,
     url: str,
@@ -187,10 +235,9 @@ async def _stream_anthropic_turn(
     model_id: str,
     max_retries: int,
     request_timeout: float,
-) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], str, float, float]:
-    """Stream `/v1/messages` with `display="summarized"` so Claude 5.6 emits full readable CoT + signatures."""
+) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], str, float]:
+    """Stream `/v1/messages` with provider-supplied thinking summaries and signatures."""
     use_budget_fallback = False
-    backoff_total_ms = 0.0
     last_detail = "Anthropic stream failed"
 
     for attempt in range(1, max_retries + 1):
@@ -251,7 +298,7 @@ async def _stream_anthropic_turn(
                                 elif btype == "text":
                                     blocks[idx] = {"type": "text", "text": cb.get("text", "")}
                                 elif btype == "tool_use":
-                                    blocks[idx] = {"type": "tool_use", "id": cb["id"], "name": cb["name"], "_json": ""}
+                                    blocks[idx] = {**cb, "_json": []}
                                 pilot_timing.heartbeat()
                             elif etype == "content_block_delta":
                                 idx = int(ev["index"])
@@ -266,7 +313,7 @@ async def _stream_anthropic_turn(
                                     elif dtype == "text_delta":
                                         cur["text"] += dl.get("text", "")
                                     elif dtype == "input_json_delta":
-                                        cur["_json"] += dl.get("partial_json", "")
+                                        cur["_json"].append(dl.get("partial_json", ""))
                                 pilot_timing.heartbeat()
                             elif etype == "message_delta":
                                 stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
@@ -279,8 +326,8 @@ async def _stream_anthropic_turn(
                         if stream_err is not None:
                             last_detail = json.dumps(stream_err)
                             status = 502
-                        elif not saw_message_stop and stop_reason is None:
-                            last_detail = "Incomplete Anthropic SSE stream without message_stop"
+                        elif not saw_message_stop or stop_reason is None:
+                            last_detail = "Incomplete Anthropic SSE stream without message_stop or stop_reason"
                             status = None
                         else:
                             if not isinstance(served_model, str) or served_model not in expected_ids:
@@ -291,26 +338,26 @@ async def _stream_anthropic_turn(
                             for idx in sorted(blocks):
                                 b = blocks[idx]
                                 if b["type"] == "tool_use":
-                                    raw_json = b.pop("_json")
-                                    if stop_reason == "max_tokens":
-                                        b["input"] = {}
-                                    else:
-                                        try:
-                                            parsed = json.loads(raw_json) if raw_json else {}
-                                        except (ValueError, TypeError):
-                                            parsed = {}
-                                        b["input"] = parsed if isinstance(parsed, dict) else {}
+                                    raw_json = "".join(b.pop("_json"))
+                                    b["input"] = _tool_input(raw_json or b.get("input", {}))
                                 ordered.append(b)
                             if "input_tokens" in usage and "prompt_tokens" not in usage:
                                 usage.setdefault("cache_read_input_tokens", 0)
                                 usage.setdefault("cache_creation_input_tokens", 0)
                             http_ms = round(1000.0 * (perf_counter() - t0), 3)
-                            return stop_reason, ordered, usage, served_model, http_ms, backoff_total_ms
-        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                            return stop_reason, ordered, usage, served_model, http_ms
+        except asyncio.CancelledError:
+            pilot_timing.record_api(round(1000 * (perf_counter() - t0), 3), status=None, cancelled=True)
+            raise
+        except RESPONSE_ERRORS as exc:
             last_detail = f"{type(exc).__name__}: {exc}"
             status = None
 
         low = last_detail.lower()
+        elapsed_ms = round(1000.0 * (perf_counter() - t0), 3)
+        retry = status is None or status in RETRYABLE
+        if not retry or attempt == max_retries:
+            pilot_timing.record_api(elapsed_ms, status=status)
         if status in AUTH_FATAL:
             raise RequestRejected(f"Anthropic gateway rejected credentials (HTTP {status}): {last_detail[:300]}")
         if "context length" in low or "prompt is too long" in low or "too many tokens" in low:
@@ -326,7 +373,7 @@ async def _stream_anthropic_turn(
             break
         delay = retry_after if retry_after is not None else min(45.0, 2.0 * (1.8 ** (attempt - 1)))
         delay += random.uniform(0.0, min(0.5, delay * 0.1))
-        backoff_total_ms += round(1000.0 * delay, 3)
+        pilot_timing.record_api(elapsed_ms, status=status, throttle_ms=round(1000.0 * delay, 3))
         await asyncio.sleep(delay)
 
     raise RetryExhausted(f"Anthropic /v1/messages exhausted {max_retries} attempts: {last_detail[:300]}",
@@ -400,12 +447,12 @@ def _make_anthropic_step(
             payload["output_config"] = {"effort": effort}
 
         http = _anthropic_http_for(api_base, api_key, request_timeout=request_timeout)
-        stop_reason, blocks, usage, served_model, http_ms, backoff_ms = await _stream_anthropic_turn(
+        stop_reason, blocks, usage, served_model, http_ms = await _stream_anthropic_turn(
             http, url, payload,
             expected_ids=expected_ids, model_alias=model_alias, model_id=model_id,
             max_retries=max_retries, request_timeout=request_timeout,
         )
-        _record_step_telemetry({"usage": usage, "_timing": {"http_ms": http_ms, "backoff_ms": backoff_ms}})
+        _record_step_telemetry({"usage": usage, "http_ms": http_ms})
 
         cot_parts = [b["thinking"] for b in blocks if b["type"] == "thinking" and b.get("thinking")]
         cot_text = "\n\n".join(cot_parts)
@@ -435,31 +482,29 @@ def _make_anthropic_step(
 
 
 def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, seed: int, bundle: int):
-    """Create a stateful per-member step coroutine with lossless CoT + Action capture."""
+    """Create a stateful per-member step coroutine with provider-reported reasoning and tool calls."""
     del seed, bundle
-    api_base = os.environ.get("OPENAI_BASE_URL", "").strip()
-    if not api_base:
-        raise RuntimeError("Set OPENAI_BASE_URL to the gateway /v1 endpoint for swarmorg.axonhub_agent")
-    parsed = urlparse(api_base)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"Invalid OPENAI_BASE_URL: {api_base!r}")
+    api_base = _gateway()
+    profile = pilot_profile(model)
     key_file_env = os.environ.get("OPENAI_API_KEY_FILE", "").strip()
     api_key = settings.resolve_api_key(Path(key_file_env) if key_file_env else None, api_base=api_base)
-    model_id = resolve_model_id(model)
-    effort = resolve_thinking_level()
-    max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
+    model_id = profile["deployment"]
+    effort = profile["thinking_level"]
+    max_tokens = profile["max_output_tokens"]
     max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "10"))
     request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
+    if max_retries < 1 or not math.isfinite(request_timeout) or request_timeout <= 0:
+        raise ValueError("Expected positive SWARMORG_MAX_RETRIES and finite positive SWARMORG_REQUEST_TIMEOUT")
 
-    if _use_anthropic_messages(api_base, model_id):
+    if profile["protocol"] == "messages":
         return _make_anthropic_step(
             member, prompt, tools,
             api_base=api_base, api_key=api_key, model_alias=model, model_id=model_id,
             effort=effort, max_tokens=max_tokens, max_retries=max_retries, request_timeout=request_timeout,
         )
 
-    expected = response_ids(model_id)
-    cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
+    expected = profile["response_ids"]
+    cache_mode = profile["prompt_cache"]
     hints = prompt_cache.hint_fields(cache_mode, api_base, model_id)
     conv_hints = prompt_cache.new_conversation(hints)
 
@@ -470,6 +515,20 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     ]
     history: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     pending_ids: list[str] = []
+    # The append-only encoder caches the tools and previously encoded messages.
+    # Keep one request per member, never one per turn or one shared between members.
+    attempts: list[dict] = []
+    req = ActorRequest(
+        model=model_id, tools=openai_tools, messages=history, stream=True,
+        on_stream_output=pilot_timing.heartbeat, attempts=attempts,
+        stream_options={"include_usage": True}, max_tokens=max_tokens, **conv_hints,
+    )
+    req.actor = member
+    if effort:
+        req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
+    tier = profile["requested_tier"]
+    if tier:
+        req["service_tier"] = tier
 
     async def step(results: list[dict[str, Any]]):
         nonlocal pending_ids
@@ -486,26 +545,19 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
 
         client = _client_for(api_base, api_key, model_id,
                              max_retries=max_retries, request_timeout=request_timeout)
-        req = ActorRequest(
-            model=model_id,
-            tools=openai_tools,
-            messages=history,
-            stream=True,
-            on_stream_output=pilot_timing.heartbeat,
-            stream_options={"include_usage": True},
-            max_tokens=max_tokens,
-            **conv_hints,
-        )
-        req.actor = member
-        if effort:
-            req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
-
-        data = await client.chat_completion(req)
+        attempts.clear()
+        try:
+            data = await client.chat_completion(req)
+        finally:
+            for attempt in attempts:
+                _record_step_telemetry(attempt, requested_tier=tier)
+        if not attempts:
+            _record_step_telemetry(data, requested_tier=tier)
         reported = data.get("model")
         if not isinstance(reported, str) or reported not in expected:
             raise ModelIdentityError(f"Expected {model_id!r} response for {model!r}, got {reported!r}")
-        _record_step_telemetry(data)
-
+        if tier == "priority" and data.get("service_tier") not in (None, "", "priority", "fast"):
+            raise RequestRejected(f"Requested priority, gateway reported {data['service_tier']!r}")
         choice = data["choices"][0]
         finish = choice.get("finish_reason")
         msg = choice["message"]
@@ -524,13 +576,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         for tc in tcs:
             fn = tc["function"]
             name = fn["name"]
-            raw_args = fn.get("arguments") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-            except (ValueError, TypeError):
-                args = {}
-            if not isinstance(args, dict):
-                args = {}
+            args = _tool_input(fn.get("arguments", "{}"))
             actions.append((name, args))
             pending_ids.append(tc["id"])
             clean_tcs.append({"id": tc["id"], "type": "function",

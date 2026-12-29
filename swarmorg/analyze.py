@@ -19,6 +19,7 @@ from swarmorg.evidence import (
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.ownership import measure as measure_ownership, work_turns
+from swarmorg.portfolio import population_role
 from swarmorg.pricing import (
     at_cost_usd, attach_cost_curve, estimate_cohort_cost, replay_journal_costs,
 )
@@ -526,7 +527,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     row = {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **({"size_cell": reg["size_cell"]} if "size_cell" in reg else {}),
-        **({"portfolio": summ["portfolio"]} if joint else {}),
+        **({"portfolio": summ["portfolio"], "population_role": population_role(N)} if joint else {}),
         **({"subscores": subscores} if subscores else {}),
         **({"eval_details": eval_details} if eval_details else {}),
         **({"ownership": ownership} if ownership else {}),
@@ -713,9 +714,13 @@ def main() -> None:
             c = b["communication"] or {}
             values += (f" {r['reason']} | {b['median_turns']:g}/{b['max_turns_per_agent']} | {b['stopped_by_cap']} |"
                        f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_new_read_with_followup', '—')} |")
-        print(f"| {disp_model} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
-              f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
-              f"{r['dm_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
+        if r["task"] == "portfolio" and r["N"] == 1:
+            network = f"{r['population_role']} | — | — | — | —"
+        else:
+            network = (f"{r['comms_mode']} | {r['total_msgs']} | {r['channels_created']} | "
+                       f"{r['centralization']:.3f} | {r['dm_lcc']}/{r['N']}")
+        print(f"| {disp_model} | {r['task']} | {r['N']} | {r['repeat']} | {network} | "
+              f"{r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
 
 
 if __name__ == "__main__":

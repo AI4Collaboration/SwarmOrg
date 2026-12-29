@@ -8,9 +8,9 @@ The generic runner uses the catalog in [config.json](../config.json). Preview wi
 
 For a separately approved collection, supply `--base-url` or `OPENAI_BASE_URL`, a private key file via `--key-file`, and a fresh `--out` outside Git. Keep credentials private. The generic runner requires `--formal`, explicit `--populations`, `--execute` and paid consent. Retain the same deployment map, image, inputs and output root for resumes. Check the selected model IDs, costs and rate limits before launch. Use `--help` on the specific runner for its controls.
 
-### Gateway example for N1 and N8
+### N = 1 single-agent baseline and N = 8 swarm
 
-This optional [gateway example](../examples/portfolio-main.json) compares N1 and N8. Use the [size pilot](../README.md) for the full five-size screen (`1, 4, 8, 16, 64`). The following preview reads local files only.
+This optional [gateway example](../examples/portfolio-main.json) compares a single-agent baseline with an eight-member swarm. Keep the baseline separate from comparisons among swarms. Use the [size pilot](../README.md) for the full five-size screen (`1, 4, 8, 16, 64`). The following preview reads local files only.
 
 ```bash
 python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
@@ -18,7 +18,7 @@ python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
   --seed 7281 --out ../portfolio-main
 ```
 
-Each [bundle](../examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains one solo run and one fully interactive team of eight.
+Each [bundle](../examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains one single-agent baseline and one fully interactive team of eight.
 
 Both sizes use a public results board, two program evaluation workers, a separate serial queue for exact checks, 5 seconds of additional delivery delay and 45 seconds of cumulative bash time per response. Acceptance leaves the score open. Each participant gets up to 50 responses within the common 7,200-second deadline. The swarm also shares Git, files and peer messaging. No history event is injected.
 

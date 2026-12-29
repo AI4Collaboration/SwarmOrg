@@ -84,6 +84,12 @@ class TurnAuditTests(unittest.TestCase):
         (self.src / "comms.json.gz").write_bytes(packed(self.comms))
         (self.src / "final_state.json.gz").write_bytes(packed({"project": {}}))
 
+    def test_intact_ids_cannot_hide_a_shortened_read(self):
+        self.comms["messages"][0]["body"] += " missing suffix"
+        (self.src / "comms.json.gz").write_bytes(packed(self.comms))
+        with self.assertRaisesRegex(ValueError, "Message payload"):
+            analyze_cohort(self.src, audit_turns=True)
+
     def test_turns_do_not_confuse_the_last_answer_with_a_forced_stop(self):
         budget = analyze_cohort(self.src)["turn_budget"]
         self.assertEqual((budget["min_turns"], budget["median_turns"], budget["max_turns"]), (3, 4, 4))
@@ -94,6 +100,9 @@ class TurnAuditTests(unittest.TestCase):
 
     def test_audit_matches_raw_and_sealed_and_counts_distinct_turns(self):
         budget = analyze_cohort(self.src, audit_turns=True)["turn_budget"]
+        delivery = budget["message_delivery"]
+        self.assertEqual(delivery["truncated"], 0)
+        self.assertGreater(delivery["peer_first_reads"], delivery["with_next_response"])
         self.assertEqual(budget["communication"], {
             "peer_readers": 3, "median_turns_after_first_read": 3,
             "read_send_read": 2, "read_send_read_with_followup": 1, "capped_on_fresh_read": 1,

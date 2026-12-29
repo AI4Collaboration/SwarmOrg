@@ -1,6 +1,7 @@
 """Offline turn budgets and opportunities to respond to peer messages."""
 from collections import Counter, defaultdict
 import gzip
+from hashlib import sha256
 import json
 from statistics import median
 
@@ -38,6 +39,10 @@ def turn_budget(registration: dict, summary: dict) -> dict:
     }
 
 
+def _payload(post):
+    return tuple(post["recipients"]), sha256(post["body"].encode()).digest()
+
+
 class TurnAudit:
     """Join tool results to bus receipts by ID and check observation order on the swarm clock."""
 
@@ -46,7 +51,9 @@ class TurnAudit:
         self.responses = {}
         self.caps = set()
         self.sent = {}
+        self.sent_bodies = {}
         self.first_read = {}
+        self.payloads = {}
         self.deliveries = Counter()
         self.empty_reads = Counter()
         self.direct_exited = Counter()
@@ -61,16 +68,16 @@ class TurnAudit:
         for msg in messages:
             if msg["role"] == "assistant":
                 turn += 1
-                calls = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls") or []}
+                calls = {c["id"]: c["function"] for c in msg.get("tool_calls") or []}
             if stamp := msg.get("_clock"):
                 if stamp["turn"] != turn or stamp["seq"] in self.stamps:
                     raise ValueError("Inconsistent transcript clock")
                 self.stamps[stamp["seq"]] = (actor, turn, stamp["elapsed_ns"], msg.get("tool_call_id"))
             if msg["role"] == "tool":
-                name = calls.pop(msg["tool_call_id"], None)
-                if not name:
+                fn = calls.pop(msg["tool_call_id"], None)
+                if not fn:
                     raise ValueError(f"Unmatched tool result for {actor}")
-                name, result = tool_evidence(name, msg)
+                name, result = tool_evidence(fn["name"], msg)
                 if stamp:
                     self.feedback.observe(actor, turn, stamp["elapsed_ns"], result, seq=stamp["seq"])
                 current, sep, cap = result.get("turn", "").partition("/")
@@ -86,11 +93,17 @@ class TurnAudit:
                         if mid in self.sent:
                             raise ValueError("Duplicate message ID in turn evidence")
                         self.sent[mid] = (actor, turn)
+                        if "arguments" in fn and not result.get("body_truncated"):
+                            body = json.loads(fn["arguments"])["body"]
+                            self.sent_bodies[mid] = sha256(body.encode()).digest()
                 else:
                     if not result["messages"]:
                         self.empty_reads[actor] += 1
                     for m in result["messages"]:
                         mid = m["id"]
+                        payload = _payload(m)
+                        if self.payloads.setdefault(mid, payload) != payload:
+                            raise ValueError("Message payload differs between readers")
                         self.deliveries[actor, mid, m["sender"]] += 1
                         if m["sender"] != actor:
                             self.first_read.setdefault((actor, mid), turn)
@@ -136,6 +149,11 @@ class TurnAudit:
                 or self.deliveries != expected or empty != self.empty_reads or exited != self.direct_exited
                 or any(messages.get(mid, {}).get("sender") != sender for _, mid, sender in expected)):
             raise ValueError("Message receipts do not match turn evidence")
+        if any(_payload(messages[mid]) != payload for mid, payload in self.payloads.items()):
+            raise ValueError("Message payload or recipients differ from the published message")
+        if any(sha256(messages[mid]["body"].encode()).digest() != digest
+               for mid, digest in self.sent_bodies.items()):
+            raise ValueError("Message body differs from the sender's tool call")
         for reader, mid, sender in expected:
             msg = messages[mid]
             if msg["scope"] == "direct" and reader != sender and reader not in msg["recipients"]:
@@ -180,6 +198,18 @@ class TurnAudit:
                     msg["sender"] != actor and (msg["scope"] != "direct" or actor in msg["recipients"])
                     for msg in comms["messages"][pos:]
                 )
+        # A read tool can run on the last turn. Its receipt alone does not
+        # establish that the model had another response to use the message.
+        if len(agents) == 1:
+            budget["communication"] = None
+            return
+        budget["message_delivery"] = {
+            "published": len(messages),
+            "truncated": sum(bool(m.get("body_truncated")) for m in messages.values()),
+            "peer_first_reads": len(self.first_read),
+            "with_next_response": sum(turn < self.responses[actor]
+                                      for (actor, _), turn in self.first_read.items()),
+        }
         budget["communication"] = {
             "peer_readers": len(remaining),
             "median_turns_after_first_read": median(remaining) if remaining else None,

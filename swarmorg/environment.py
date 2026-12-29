@@ -62,7 +62,7 @@ class _Adapter:
             if msg["role"] != "tool":
                 break
             replies.append(json.loads(msg["content"]))
-        with pilot_timing.step_scope(request.get("on_stream_output")):
+        with pilot_timing.step_scope(getattr(request, "on_stream_output", None)):
             action = await self.steps[member](replies[::-1])
             usage = pilot_timing.current_usage()
         meta = action if isinstance(action, dict) else {}

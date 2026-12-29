@@ -1,6 +1,7 @@
 """Preview the matched portfolio schedule, audit results or run your own agent."""
 import argparse
 import asyncio
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
@@ -155,6 +156,7 @@ def _build(design, selected=None, seeds=None):
                     cells.append(dict(**tag, **inputs, matrix_sha256=run._matrix_digest(c)))
     plan = dict(schema="swarmorg-size-v2", phase=phase, populations=sizes, models=models, graders=graders,
                 seeds=seeds, bundles=bundles, turns=50, seconds=7200,
+                population_roles={str(n): portfolio.population_role(n) for n in sizes},
                 peak_members=max(sizes),
                 max_member_responses=50 * sum(c["population"] for c in cells), cells=cells)
     _check_matrix(plan)
@@ -247,7 +249,7 @@ def _status(root, manifest, cell, images, timings=None):
     if timings is not None:
         overview = pilot_timing.overview(cell, reg, summary)
         est = summary.get("estimated_cost") or pricing.estimate_cohort_cost(reg, summary)
-        overview["estimated_cost_usd"] = est.get("total_usd")
+        overview["estimated_cost_usd"] = None if est.get("missing_usage_responses") else est.get("total_usd")
         overview["pricing_model"] = est.get("model")
         if "cot_summary" in summary:
             overview["cot_turns"] = summary["cot_summary"].get("cot_turns", 0)
@@ -303,9 +305,10 @@ def _audit(root, manifest, images, *, max_population=None):
     if max_population is None:
         return dict(ready=not groups["pending"] and not groups["incomplete"], **groups,
                     review=review, cost_summary=cost_summary, timing=timings)
-    deferred = [cid for cid in groups["pending"] if by_id[cid]["population"] > max_population]
+    deferred = [cid for cid in groups["pending"] + groups["incomplete"]
+                if by_id[cid]["population"] > max_population]
     required_pending = [cid for cid in groups["pending"] if by_id[cid]["population"] <= max_population]
-    return dict(ready=not required_pending and not groups["incomplete"],
+    return dict(ready=not required_pending and not set(groups["incomplete"]).difference(deferred),
                 max_population=max_population, deferred=deferred, **groups,
                 review=review, cost_summary=cost_summary, timing=timings)
 
@@ -338,6 +341,16 @@ def _preserve_attempt(root: Path, cell_id: str) -> Path:
         idx += 1
 
 
+def _prior_attempts(root):
+    """Count preserved attempts once per resume, including interrupted retries."""
+    counts = Counter()
+    for path in root.iterdir():
+        cell_id, sep, number = path.name.rpartition("-attempt-")
+        if sep and number.isdecimal():
+            counts[cell_id] += 1
+    return counts
+
+
 def seal_completed(src_root: Path, seal_dir: Path, completed_ids: list[str]) -> dict:
     """Idempotently seal completed pilot cells into immutable .tar.gz archives outside source."""
     src_root, seal_dir = _root(src_root), _root(seal_dir)
@@ -349,8 +362,17 @@ def seal_completed(src_root: Path, seal_dir: Path, completed_ids: list[str]) -> 
     def _seal_one(cid: str) -> tuple[str, bool]:
         arc = seal_dir / f"{cid}.tar.gz"
         man = seal_dir / f"{cid}.archive.json"
+        if arc.is_symlink() or man.is_symlink():
+            raise ValueError(f"Redirected archive for {cid}")
         if arc.is_file() and man.is_file():
             evidence.verified_archive_digest(arc, require_complete=True)
+            # A different pilot can use identical IDs. A valid archive alone
+            # does not establish that it contains this source's evidence.
+            source = src_root / cid
+            files = _read(man)["files"]
+            if any(evidence.file_sha256(source / name) != files.get(name)
+                   for name in ("registration.json", "summary.json")):
+                raise ValueError(f"Existing archive differs from source for {cid}. Use a fresh --seal directory")
             return cid, False
         evidence.archive_cohort(src_root / cid, seal_dir, remove_source=False, require_complete=True)
         return cid, True
@@ -373,23 +395,21 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
     with _registered(root, manifest):
         images = set()
         state = _audit(root, manifest, images, max_population=max_population)
-        if state["incomplete"] and max_attempts > 1:
-            preserved = False
-            for cid in list(state["incomplete"]):
-                if _retryable_summary(root / cid) is not None:
-                    dest = _preserve_attempt(root, cid)
-                    print(f"Preserved transient incomplete cell {cid} -> {dest.name} for retry", flush=True)
-                    preserved = True
-            if preserved:
-                images.clear()
-                state = _audit(root, manifest, images, max_population=max_population)
-        if state["incomplete"]:
-            raise ValueError(f"Review incomplete cell {state['incomplete'][0]} before resuming")
         if state["ready"]:
             return state
-        todo = set(state["pending"])
+        retry = set(state["incomplete"])
+        todo = set(state["pending"]) | retry
         pending = [cell for cell in manifest["cells"]
                    if cell["id"] in todo and (max_population is None or cell["population"] <= max_population)]
+        used = _prior_attempts(root)
+        for cell in pending:
+            cid = cell["id"]
+            if cid in retry:
+                if _retryable_summary(root / cid) is None:
+                    raise ValueError(f"Review incomplete cell {cid} before resuming")
+                used[cid] += 1
+            if used[cid] >= max_attempts:
+                raise ValueError(f"Attempt limit reached for {cid}. Review preserved attempts before increasing --max-attempts")
         queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib,
                           max_active_members=max_active_members)
         forecast = queue.forecast()
@@ -410,11 +430,16 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                         reserved_mib=queue.cost[cell["id"]],
                         **({"max_active_members": max_active_members} if max_active_members is not None else {}),
                         **({"max_population": max_population} if max_population is not None else {}))
+            if module == "swarmorg.axonhub_agent":
+                caps["gateway"] = mod.pilot_profile(cell["model"])
             cfg = dict(configs[cell["id"]], pilot_limits=caps)
             folder = root / cell["id"]
+            if cell["id"] in retry:
+                dest = _preserve_attempt(root, cell["id"])
+                print(f"Preserved transient incomplete cell {cell['id']} -> {dest.name} for retry", flush=True)
             if folder.exists() or folder.is_symlink():
                 raise FileExistsError(folder)
-            for attempt in range(1, max_attempts + 1):
+            for attempt in range(used[cell["id"]] + 1, max_attempts + 1):
                 make_agent = limits.bind(factory, cell)
                 label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
                 print(f"Starting {label}", flush=True)
@@ -455,7 +480,7 @@ def main():
     parser.add_argument("--model-limit", action="append", default=[], metavar="MODEL=INFLIGHT[,RPM]",
                         help="Extra per-model ceiling, repeat for distinct models")
     parser.add_argument("--max-attempts", type=positive, default=3,
-                        help="Maximum attempts per cell on transient failures (default 3; preserves earlier attempts)")
+                        help="Maximum attempts per cell across resumes (default 3, preserves earlier attempts)")
     parser.add_argument("--agent", metavar="MODULE", help="Trusted Python module defining make_agent")
     parser.add_argument("--out", type=Path, help="Results directory outside this checkout")
     parser.add_argument("--seal", type=Path, metavar="DIR",

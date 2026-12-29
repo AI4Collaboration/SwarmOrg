@@ -1,12 +1,12 @@
 """Operator-only clocks for size comparisons. Never included in prompts or tool replies."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import isfinite
 from time import monotonic_ns
 
 from swarmorg.feedback import summary
-from swarmorg.portfolio import separate_check
+from swarmorg.portfolio import population_role, separate_check
 
 
 _current = ContextVar("swarmorg_step", default=None)
@@ -21,7 +21,8 @@ def heartbeat() -> None:
 
 
 def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, completion_tokens=None,
-               reasoning_tokens=None, cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None):
+               reasoning_tokens=None, cached_tokens=None, cache_write_tokens=None, total_tokens=None, cost_usd=None,
+               requested_tier=None, service_tier=None, cancelled=False):
     """Optional adapter hook. Report one actual HTTP attempt, its backoff in ms, and optional usage."""
     step = _current.get()
     if step is None:
@@ -45,6 +46,12 @@ def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, complet
     if completion_tokens is not None and reasoning_tokens is not None and reasoning_tokens > completion_tokens:
         raise ValueError("reasoning_tokens cannot exceed completion_tokens")
     attempt = dict(request_ms=request_ms, status=status, throttle_ms=throttle_ms)
+    if cancelled:
+        attempt["cancelled"] = True
+    if requested_tier:
+        attempt["requested_tier"] = requested_tier
+    if isinstance(service_tier, str) and service_tier:
+        attempt["service_tier"] = service_tier
     for name, value in tokens.items():
         if value is not None:
             attempt[name] = value
@@ -192,8 +199,14 @@ class PilotTiming:
                    reported_steps=covered, reported_attempts=len(attempts),
                    request_ms=summary(a["request_ms"] for a in attempts),
                    http_429=sum(a["status"] == 429 for a in attempts) if attempts else None,
-                   transport_errors=sum(a["status"] is None for a in attempts) if attempts else None,
+                   cancelled_requests=sum(bool(a.get("cancelled")) for a in attempts) if attempts else None,
+                   transport_errors=sum(a["status"] is None and not a.get("cancelled") for a in attempts)
+                   if attempts else None,
                    throttle_ms=sum(a["throttle_ms"] for a in attempts) if attempts else None)
+        tiered = [a for a in attempts if a.get("requested_tier") and a["status"] == 200]
+        if tiered:
+            api["requested_tiers"] = dict(Counter(a["requested_tier"] for a in tiered))
+            api["served_tiers"] = dict(Counter(a.get("service_tier", "unknown") for a in tiered))
         projects = defaultdict(list)
         lanes = {"program": [], "exact": []}
         for job in self.jobs.values():
@@ -203,10 +216,17 @@ class PilotTiming:
         grades = {k: _grades(v) for k, v in lanes.items()}
         project_stats = {k: _grades(v) for k, v in projects.items()}
         flags = []
+        if any(not a.get("service_tier") for a in tiered):
+            flags.append("service_tier_unconfirmed")
+        if any(a.get("service_tier") and a["service_tier"] != a["requested_tier"]
+               and (a["requested_tier"], a["service_tier"]) != ("priority", "fast") for a in tiered):
+            flags.append("service_tier_mismatch")
         if (api["admission_ms"]["p90"] or 0) > 1000 or (api["admission_fraction"] or 0) > .05:
             flags.append("api_admission")
-        if api["http_429"] or api["throttle_ms"]:
+        if api["http_429"] or any(a["status"] in (503, 529) and a["throttle_ms"] for a in attempts):
             flags.append("provider_throttling")
+        if api["transport_errors"]:
+            flags.append("transport_errors")
         if (not steps or covered < len(steps)
                 or any(not any(a["status"] is not None for a in r["attempts"]) for r in steps)):
             flags.append("provider_coverage_unknown")
@@ -227,13 +247,20 @@ class PilotTiming:
 def overview(cell, registration, result):
     """Summarize timing separately from completion. Keep a row even for missing evidence."""
     row = {k: cell[k] for k in ("model", "bundle", "population", "graders")}
+    row["population_role"] = population_role(cell["population"])
     report = result.get("timing")
     if not report:
         return dict(row, review=["timing_missing"])
     api = report["api"]
     code = report["grading"]["program"]
-    return dict(row, limits=registration.get("pilot_limits"), review=report["review"],
+    stops = Counter(result.get("finished", {}).values())
+    limits = [reason for reason in ("length", "context_limit") if stops[reason]]
+    return dict(row, limits=registration.get("pilot_limits"), review=[*report["review"], *limits],
+                output_limit_stops=stops["length"], context_limit_stops=stops["context_limit"],
                 steps=api["steps"], reported_steps=api["reported_steps"], http_429=api["http_429"],
+                reported_attempts=api.get("reported_attempts"), transport_errors=api.get("transport_errors"),
+                cancelled_requests=api.get("cancelled_requests"),
+                requested_tiers=api.get("requested_tiers"), served_tiers=api.get("served_tiers"),
                 throttle_ms=api["throttle_ms"], admission_fraction=api["admission_fraction"],
                 admission_p90_ms=api["admission_ms"]["p90"], adapter_p90_ms=api["adapter_ms"]["p90"],
                 request_p90_ms=api["request_ms"]["p90"], program_jobs=code["jobs"],

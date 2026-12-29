@@ -11,6 +11,7 @@ import time
 from time import perf_counter
 from typing import Any
 
+import anyio
 import httpx
 
 from swarmorg import prompt_cache
@@ -19,6 +20,10 @@ from swarmorg.telemetry import AttemptTiming, count as _count, nonnegative as _n
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
 AUTH_FATAL = frozenset({401, 402, 403})
+# Some HTTP backends let a disconnected stream escape without an HTTPX wrapper.
+TRANSPORT_ERRORS = (TimeoutError, httpx.TransportError, anyio.EndOfStream,
+                    anyio.BrokenResourceError, anyio.ClosedResourceError)
+RESPONSE_ERRORS = (*TRANSPORT_ERRORS, json.JSONDecodeError, UnicodeDecodeError)
 STREAM_INTERRUPTED = frozenset({"upstream_stream_interrupted", "stream_interrupted"})
 _HINT_GRACE_SECONDS = 0.2
 _FAULT_THRESHOLD = 3
@@ -399,6 +404,7 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
                      on_stream_output: Callable[[], None] | None) -> dict[str, Any]:
     """Reassemble OpenAI-compatible SSE chunks into a chat.completion object."""
     rid, model, role, finish = "", "", "assistant", None
+    service_tier = None
     model_conflict = False
     content: list[str] = []
     reasoning: list[str] = []
@@ -425,6 +431,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         saw_chunk = True
         if chunk.get("id"):
             rid = str(chunk["id"])
+        if isinstance(chunk.get("service_tier"), str) and chunk["service_tier"]:
+            service_tier = chunk["service_tier"]
         if chunk.get("model") is not None:
             reported = chunk["model"]
             if not isinstance(reported, str) or (model and reported and model != reported):
@@ -532,6 +540,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
     if usage:
         out["usage"] = usage
+    if service_tier:
+        out["service_tier"] = service_tier
     if model_conflict:
         out["_model_conflict"] = True
     if error is not None:
@@ -547,11 +557,13 @@ def _compact_json(value) -> bytes:
 class ActorRequest(dict):
     """Runner-owned: append-only messages and immutable tools/options."""
 
-    def __init__(self, *, on_stream_output: Callable[[], None] | None = None, **fields):
+    def __init__(self, *, on_stream_output: Callable[[], None] | None = None,
+                 attempts: list[dict] | None = None, **fields):
         super().__init__(fields)
         # Cohorts can share a client. Keep the watchdog callback local to this
         # actor and outside both the request payload and the transcript.
         self.on_stream_output = on_stream_output
+        self.attempts = attempts
         self._history = fields["messages"]
         self._encoded = 0
         self._parts: list[bytes] = []
@@ -700,7 +712,7 @@ class ChatClient:
             self.stats["cancelled_requests"] += 1
             timing.record_interruption(self.stats, "cancellation", perf_counter(), attempt)
             raise
-        except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError, RequestRejected) as exc:
+        except (*RESPONSE_ERRORS, RequestRejected) as exc:
             if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
                 timing.record_interruption(self.stats, "timeout", perf_counter(), attempt)
             if saw_200:
@@ -758,6 +770,7 @@ class ChatClient:
         url = f"{self.api_base}/chat/completions"
         adapted = None
         on_output = request_body.on_stream_output if isinstance(request_body, ActorRequest) else None
+        attempts = request_body.attempts if isinstance(request_body, ActorRequest) else None
         for attempt in range(1, self.max_retries + 1):
             # Include hint negotiation, request preparation and window waits.
             # A previous HTTP send and its retry sleep belong to turn_ms only.
@@ -799,10 +812,19 @@ class ChatClient:
                         clock = AttemptTiming(http_start, round(1000 * (http_start - queued), 3))
                         # Even on JSON fallback, observe the response status before
                         # reading the body so a broken HTTP 200 stays accountable.
-                        status, headers, data, raw_resp = await self._post(
-                            url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing,
-                            timing=clock, on_stream_output=on_output)
-                        http_end = perf_counter()
+                        cancelled = False
+                        try:
+                            status, headers, data, raw_resp = await self._post(
+                                url, raw, est, attempt, stream=bool(request_body.get("stream")), routing=routing,
+                                timing=clock, on_stream_output=on_output)
+                        except asyncio.CancelledError:
+                            cancelled = True
+                            raise
+                        finally:
+                            http_end = perf_counter()
+                            if attempts is not None:
+                                attempts.append(dict(status=status, cancelled=cancelled,
+                                                     http_ms=round(1000 * (http_end - http_start), 3)))
                     break
                 retry_after = _retry_after(headers)
                 global_scope = headers.get("x-ratelimit-scope", "").strip().lower() == "global"
@@ -816,6 +838,8 @@ class ChatClient:
                             raise
                         data = None
                 usage = data.get("usage") if isinstance(data, dict) else None
+                if attempts is not None and isinstance(data, dict):
+                    attempts[-1].update(usage=usage, service_tier=data.get("service_tier"))
                 error = data.get("error") if isinstance(data, dict) else None
                 choices = data.get("choices") if isinstance(data, dict) else None
                 choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
@@ -877,15 +901,18 @@ class ChatClient:
                 self.stats["incomplete_streams"] += 1
                 transport_fault = True
                 detail, status = str(exc), None
-            except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            except RESPONSE_ERRORS as exc:
                 detail = f"{type(exc).__name__}: {exc}"
                 status = None
-                transport_fault = isinstance(exc, (TimeoutError, httpx.TransportError))
+                transport_fault = isinstance(exc, TRANSPORT_ERRORS)
                 # Connection establishment targets the common gateway. A slow
                 # generation or an unscoped 502 only implicates this model.
                 global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
             low = detail.lower()
+            if attempts is not None:
+                # A truncated 200 stream is a failed attempt, not a completed response.
+                attempts[-1]["status"] = status
             if status in AUTH_FATAL:
                 self.budget.stop(f"Provider rejected credentials or billing (HTTP {status})")
                 self.budget.check()
@@ -919,6 +946,8 @@ class ChatClient:
             self.budget.check()  # A billed failure may have exhausted the invocation budget.
             if attempt == self.max_retries:
                 raise RetryExhausted(f"Request failed after {attempt} attempts ({status}): {detail[:400]}", delay)
+            if attempts is not None:
+                attempts[-1]["backoff_ms"] = round(1000 * delay, 3)
             if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
                 await self.budget._wait(delay)
 

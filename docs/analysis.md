@@ -22,6 +22,8 @@ results = Path("results")
 evidence.archive_cohort(results / cell_id, Path("sealed-cohorts"), require_complete=True, remove_source=False)
 ```
 
+Use `--audit-turns` to verify send and read receipts, recipient lists and message bodies. For interactive teams, `turn_budget.message_delivery` counts published messages, legacy truncations, first reads per reader and message, and first reads followed by another model response. A last-turn read can return a complete page with no subsequent response. Report these separately. A later response establishes an opportunity to use the message. Its content and subsequent actions determine whether a member acted on it. Keep the N = 1 single-agent baseline out of communication statistics.
+
 The following commands assume a checkout with the archives in `../sealed-cohorts`. Analyze all sealed cells together (or pass a single `.tar.gz` archive) with `python3.12 -m swarmorg.analyze ../sealed-cohorts --score --audit-turns --json-out ../report.json`. Held-out grades require the matching private benchmarks and evaluation image.
 
 ## Project ownership

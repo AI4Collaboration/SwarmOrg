@@ -9,6 +9,7 @@ from typing import Any
 
 CHANNEL_RE = re.compile(r"^#[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 MAX_BODY_CHARS = 8000
+MAX_SUBJECT_CHARS = 200
 MINIMAL_INFO = "send(to, body) accepts comma-separated peer IDs or 'all' alone. read() returns unread messages."
 
 
@@ -138,7 +139,7 @@ class MessageBus:
             return {"ok": False, "error": "Use comma-separated participant IDs or 'all' alone"}
         receipt = self.send_message(actor, target, args["body"])
         result = {"ok": receipt["ok"]}
-        for key in ("error", "direct_exited", "body_truncated"):
+        for key in ("error", "direct_exited"):
             if receipt.get(key):
                 result[key] = receipt[key]
         if receipt["ok"]:
@@ -151,13 +152,18 @@ class MessageBus:
         tokens = [str(x).strip() for x in (to if isinstance(to, list) else (to.split(",") if isinstance(to, str) else [])) if str(x).strip()]
         if not tokens:
             return {"ok": False, "error": "Recipient `to` must be 'all', peer ID(s), or '#channel' name(s)."}
-        if not isinstance(body, str) or not (trimmed := body[:MAX_BODY_CHARS]).strip():
+        if not isinstance(body, str) or not body.strip():
             return {"ok": False, "error": "Message `body` must be a non-empty string."}
-        subj = str(subject).strip()[:200] if subject else None
+        if len(body) > MAX_BODY_CHARS:
+            return {"ok": False, "error": f"Nothing sent. Split the {len(body)} characters into messages "
+                                          f"of at most {MAX_BODY_CHARS} characters each."}
+        subj = str(subject).strip() if subject else None
+        if subj and len(subj) > MAX_SUBJECT_CHARS:
+            return {"ok": False, "error": f"Nothing sent. Subject limit is {MAX_SUBJECT_CHARS} characters."}
         # A JSON escape can decode to a lone surrogate. Validate before any
         # inbox, counter or receipt changes, including on partial deliveries.
         try:
-            body_bytes = len(trimmed.encode())
+            body_bytes = len(body.encode())
             if subj:
                 subj.encode()
         except UnicodeEncodeError:
@@ -205,11 +211,11 @@ class MessageBus:
             for scope, ch, recs in envelopes:
                 seq = len(self._messages) + 1
                 mid = f"m{seq:06d}"
-                entry = {"seq": seq, "id": mid, "t_s": now_s, "sender": sender, "scope": scope, **({"channel": ch} if ch else {}), "recipients": recs, **({"subject": subj} if subj else {}), "body": trimmed}
+                entry = {"seq": seq, "id": mid, "t_s": now_s, "sender": sender, "scope": scope, **({"channel": ch} if ch else {}), "recipients": recs, **({"subject": subj} if subj else {}), "body": body}
                 # Hidden global counters and timestamps must not affect a reader's page size.
                 visible = _visible_post(entry) if self.minimal else entry
                 msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj,
-                       "body_truncated": len(body) > MAX_BODY_CHARS, "_entry": entry,
+                       "body_truncated": False, "_entry": entry,
                        "_recipient_set": frozenset(recs) if scope == "direct" else None,
                        "_len": len(json.dumps(visible, ensure_ascii=False))}
                 self._messages.append(msg)
@@ -239,7 +245,7 @@ class MessageBus:
                 **({"id": ids[0]} if ids else {"error": "All direct recipients have exited"}),
                 # The sender's own copy is history, never an unread peer delivery.
                 "direct_enqueued": [peer for peer in recipients if peer != sender], "direct_exited": exited,
-                "body_truncated": len(body) > MAX_BODY_CHARS,
+                "body_truncated": False,
                 "targets": [c or ",".join(r) for _, c, r in envelopes]}
 
     def read_messages(self, reader: str, *, unread_only: bool = True, scope: str = "all", limit: int = 30, after_seq: int | None = None) -> dict[str, Any]:

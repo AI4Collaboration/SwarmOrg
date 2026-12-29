@@ -5,6 +5,7 @@ import math
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import anyio
 import httpx
 
 from swarmorg.client import (
@@ -17,6 +18,32 @@ def answer(usage):
 
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_anyio_end_of_stream_retries_before_returning_actions(self):
+        class BrokenStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                raise anyio.EndOfStream()
+
+        def transport(request):
+            if len(sent) == 0:
+                sent.append(request)
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
+            sent.append(request)
+            return answer({"prompt_tokens": 21, "completion_tokens": 3})
+
+        attempts, sent = [], []
+        client = self.client(max_retries=2)
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+        body = ActorRequest(messages=[], stream=True, service_tier="priority", attempts=attempts)
+        with patch.object(client.budget, "_wait", new=AsyncMock()):
+            data = await client.chat_completion(body)
+        self.assertEqual(data["choices"][0]["message"]["content"], "ok")
+        self.assertEqual([a["status"] for a in attempts], [None, 200])
+        self.assertGreater(attempts[0]["backoff_ms"], 0)
+        self.assertEqual(client.stats["missing_usage_responses"], 1)
+        self.assertEqual([json.loads(r.content) for r in sent], [dict(body), dict(body)])
+
     def client(self, *responses, **options):
         client = ChatClient(api_base="https://gateway.invalid/v1", api_key="mock", model_id="mock", **options)
         self.addAsyncCleanup(client.close)
