@@ -5,16 +5,16 @@
 1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
 2. **One swarm works on one open research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 64**, scheduling seed **7281**, 50 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
 3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
-4. **Verify all 250 runs per owner.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
+4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
 | Owner | Assigned models | Set in your shell |
 |---|---|---|
 | **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` |
 | **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), Kimi (`kimi-k3.1-pro`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
 
-[500 runs](config.json) cover 10 models × 10 problems × 5 sizes. Each owner has 50 baseline runs and 200 swarm runs, up to 232,500 member responses. [Model IDs](docs/collection.md#model-lineup-and-run-owners)
+**The 500-run matrix is a draft.** Review task sensitivity, size and turn results before authorizing collection. The [OpenAI size pilot](docs/research.md#openai-size-pilot) is a separate 18-run diagnostic.
 
-The [OpenAI size pilot](docs/research.md#openai-size-pilot) tests N = 16, 32 and 64 at 16 turns on two shortlisted tasks. Keep these runs separate from the 500-run design. Assess the size and turn results before launching that design.
+[500 runs](config.json) cover 10 models × 10 problems × 5 sizes. Each owner has 50 baseline runs and 200 swarm runs, up to 232,500 member responses. [Model IDs](docs/collection.md#model-lineup-and-run-owners)
 
 ## Tasks and progress
 

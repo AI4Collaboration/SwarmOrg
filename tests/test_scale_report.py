@@ -94,6 +94,33 @@ class ScaleReportTests(unittest.TestCase):
         self.assertEqual(out["author_prefix"][0]["best"]["actor"], "b")
         self.assertEqual(out["turn_histogram"], {1: 1, 2: 1})
         self.assertEqual(out["verified_authors"], 2)
+        self.assertEqual(out["group_tokens"], [2, 3])
+        self.assertEqual(out["author_tokens"], [2, 3])
+
+    def test_ranking_keeps_ties_and_missing_scores(self):
+        self.assertEqual(sr._ranking([event(1), event(2), event(2)], "maximize"), ((32, 64), (16,)))
+        self.assertEqual(sr._ranking([event(1), event(2), event(2)], "minimize"), ((16,), (32, 64)))
+        self.assertIsNone(sr._ranking([event(1), None, event(2)], "maximize"))
+        with self.assertRaises(ValueError):
+            sr.block([])
+
+    def test_equal_best_is_separate_from_equal_ranking(self):
+        group = [make(n, event(k)) for n, k in zip(sr.SIZES, (3, 1, 2))]
+        for run, early in zip(group, (3, 1, 1)):
+            run["group_tokens"] = run["author_tokens"] = [10]
+            run["response_prefix"] = run["author_prefix"] = [dict(best=event(early))]
+        group[0]["author_tokens"] = None
+        a, b = sr.turn_sensitivity(group, 1)
+        self.assertEqual((a["same_winners"], a["same_ranking"], a["at_final"]), (1, 0, 2))
+        self.assertEqual(a["tokens"], 30)
+        self.assertIsNone(b["tokens"])
+
+    def test_schur_control_has_no_effect_on_measured_scores(self):
+        group = [dict(make(16, event(k)), task="schur-7") for k in (800, 1093, 1094)]
+        group.append(dict(make(32), task="schur-7"))
+        self.assertEqual(sr.schur_reference(group),
+                         dict(length=1093, runs=4, above=1, equal=1, below=1, unverified=1))
+        self.assertEqual(group[0]["best"]["value"], 800)
 
     def test_requires_complete_matrix_and_priority(self):
         with patch.object(sr.evidence, "archive_targets", return_value=[]):

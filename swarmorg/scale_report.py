@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from fractions import Fraction
+from itertools import accumulate
 import json
 from pathlib import Path
 import tarfile
@@ -49,18 +50,31 @@ def by_turn(run, journal, turns):
     """Include copies first seen at a later author turn. Never read model text."""
     lookup = {e["candidate_sha256"]: e for e in _verified(run)}
     versions, counts = [], Counter()
+    author_tokens, group_tokens = Counter(), Counter()
+    responses = 0
+    usage_missing = False
     for line in journal:
         row = json.loads(line)
         if "response_tokens" in row:
             counts[row["actor"]] += 1
+            usage_missing |= row["response_tokens"] is None
+            author_tokens[row["turn"]] += row["response_tokens"] or 0
+            group_tokens[responses // run["population"] + 1] += row["response_tokens"] or 0
+            responses += 1
         elif (event := lookup.get(row.get("candidate_sha256"))) is not None:
             versions.append(dict(event, actor=row["actor"], turn=row["turn"]))
-    if sum(counts.values()) != run["responses"] or max(counts.values(), default=0) > turns:
+    if responses != run["responses"] or max(counts.values(), default=0) > turns:
         raise ValueError("Inconsistent response count or turn cap")
     histogram = Counter(counts.values())
     if len(counts) < run["population"]:
         histogram[0] = run["population"] - len(counts)
-    return dict(turn_histogram=dict(sorted(histogram.items())), verified_authors=len({v["actor"] for v in versions}),
+
+    def usage(bucket):
+        if not usage_missing:
+            return list(accumulate(bucket[t] for t in range(1, turns + 1)))
+
+    return dict(author_tokens=usage(author_tokens), group_tokens=usage(group_tokens),
+                turn_histogram=dict(sorted(histogram.items())), verified_authors=len({v["actor"] for v in versions}),
                 author_prefix=[dict(turn=t, best=_short(_best((e for e in versions if e["turn"] <= t),
                                                              run["direction"])))
                                for t in range(1, turns + 1)])
@@ -107,10 +121,12 @@ def _compare_sizes(group, smaller, larger, direction):
 
 
 def block(runs):
-    first = runs[0]
     group = {r["population"]: r for r in runs}
-    if len(runs) != len(SIZES) or set(group) != set(SIZES) or any(
-            r[k] != first[k] for r in runs for k in ("image", "gateway", "model", "seed", "objective", "task")):
+    if len(runs) != len(SIZES) or set(group) != set(SIZES):
+        raise ValueError("Need one matched run for each of N=16, 32, 64")
+    first = group[16]
+    keys = ("image", "gateway", "model", "seed", "objective", "task")
+    if any(r[k] != first[k] for r in runs for k in keys):
         raise ValueError("Need one matched run for each of N=16, 32, 64")
     comparisons = [_compare_sizes(group, small, large, first["direction"])
                    for small, large in (((16,), 32), ((16,), 64), ((32,), 64), ((16, 32), 64))]
@@ -121,6 +137,63 @@ def block(runs):
             caps[axis] = dict(cap=limit, results={n: _short(_budget(r, axis, limit)) for n, r in group.items()})
     return dict(model=first["model"], task=first["task"], seed=first["seed"], comparisons=comparisons,
                 common=caps)
+
+
+def _ranking(values, direction):
+    """Keep all ties. A missing construction never counts as a last-place score."""
+    if not all(values):
+        return None
+    keys = [Fraction(v["exact"]) for v in values]
+    return tuple(tuple(n for n, value in zip(SIZES, keys) if value == key)
+                 for key in sorted(set(keys), reverse=direction == "maximize"))
+
+
+def turn_sensitivity(runs, turns):
+    """Compare winners and all ranks at shorter prefixes with final results."""
+    groups = {}
+    for r in runs:
+        groups.setdefault((r["model"], r["task"], r["seed"]), {})[r["population"]] = r
+    results = []
+    for axis, metric in (("response_prefix", "group_tokens"), ("author_prefix", "author_tokens")):
+        for i in range(turns):
+            counts = Counter()
+            tokens = 0
+            for group in groups.values():
+                direction = group[16]["direction"]
+                before, final = [], []
+                for n in SIZES:
+                    run = group[n]
+                    prefix = run[axis][i]["best"]
+                    before.append(prefix)
+                    final.append(run["best"])
+                    if prefix is not None and Fraction(prefix["exact"]) == Fraction(run["best"]["exact"]):
+                        counts["at_final"] += 1
+                    if run[metric] is None:
+                        tokens = None
+                    elif tokens is not None:
+                        tokens += run[metric][i]
+                a, b = _ranking(before, direction), _ranking(final, direction)
+                if a and b:
+                    counts["rankable"] += 1
+                    counts["same_winners"] += a[0] == b[0]
+                    counts["same_ranking"] += a == b
+            results.append(dict(axis=axis, turn=i+1, tokens=tokens, runs=len(runs), groups=len(groups),
+                                **{k: counts[k] for k in ("rankable", "same_winners", "same_ranking", "at_final")}))
+    return results
+
+
+def schur_reference(runs):
+    """Place a reproducible elementary construction beside the measured scores."""
+    from swarmorg.research_scoring import parse_candidate
+
+    colors = ""
+    for color in "0123456":
+        colors = colors + color * (len(colors) + 1) + colors
+    length = parse_candidate("schur-7", json.dumps({"colors": colors})).key
+    group = [r for r in runs if r["task"] == "schur-7"]
+    keys = [Fraction(r["best"]["key"]) for r in group if r["best"]]
+    return dict(length=int(length), runs=len(group), above=sum(k > length for k in keys),
+                equal=keys.count(length), below=sum(k < length for k in keys), unverified=len(group)-len(keys))
 
 
 def report(root):
@@ -143,7 +216,8 @@ def report(root):
     blocks = [block([r for r in runs if (r["model"], r["task"], r["seed"]) == (m, t, s)])
               for m in plan["models"] for t in plan["tasks"] for s in plan["seeds"]]
     return dict(schema="swarmorg-scale-report-v1", plan_sha256=evidence.json_digest(plan),
-                runs=runs, blocks=blocks)
+                runs=runs, blocks=blocks, turn_sensitivity=turn_sensitivity(runs, plan["turns"]),
+                schur_reference=schur_reference(runs))
 
 
 def main():
