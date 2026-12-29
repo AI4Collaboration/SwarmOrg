@@ -102,7 +102,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     expected = response_ids(model_id)
     effort = resolve_thinking_level()
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
-    max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "6"))
+    max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "10"))
     request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
     cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
     hints = prompt_cache.hint_fields(cache_mode, api_base, model_id)

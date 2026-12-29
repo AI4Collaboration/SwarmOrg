@@ -628,7 +628,7 @@ class ChatClient:
         self._client = httpx.AsyncClient(
             http2=False,
             timeout=httpx.Timeout(self.request_timeout, connect=30.0),
-            limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight, keepalive_expiry=30.0),
+            limits=httpx.Limits(max_connections=max_inflight, max_keepalive_connections=max_inflight, keepalive_expiry=120.0),
             headers=headers,
         )
 

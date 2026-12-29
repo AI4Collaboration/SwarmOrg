@@ -279,17 +279,55 @@ def _audit(root, manifest, images, *, max_population=None):
                 max_population=max_population, deferred=deferred, **groups, review=review, timing=timings)
 
 
+_RETRYABLE_REASONS = frozenset({"transient_error", "idle_timeout", "export_error", "incomplete_response"})
+
+
+def _retryable_summary(folder: Path) -> dict | None:
+    summary_path = folder / "summary.json"
+    if folder.is_symlink() or not folder.is_dir() or summary_path.is_symlink() or not summary_path.is_file():
+        return None
+    try:
+        summary = _read(summary_path)
+    except (OSError, ValueError):
+        return None
+    if summary.get("complete") is False and summary.get("reason") in _RETRYABLE_REASONS:
+        return summary
+    return None
+
+
+def _preserve_attempt(root: Path, cell_id: str) -> Path:
+    """Never overwrite partial evidence; archive failed attempt under <cell_id>-attempt-XX."""
+    src = root / cell_id
+    idx = 1
+    while True:
+        dest = root / f"{cell_id}-attempt-{idx:02d}"
+        if not dest.exists() and not dest.is_symlink():
+            src.rename(dest)
+            return dest
+        idx += 1
+
+
 def check(manifest, out, *, max_population=None):
     """Audit the registered schedule without importing the caller's agent."""
     return _audit(_root(out), manifest, set(), max_population=max_population)
 
 
-async def _collect(module, root, manifest, configs, limits, *, parallel, memory_gib,
-                   max_active_members=None, max_population=None):
+async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_limit,
+                   parallel, memory_gib, max_active_members=None, max_population=None, max_attempts=3):
     """Hold the output lock until every active team has finished writing."""
     with _registered(root, manifest):
         images = set()
         state = _audit(root, manifest, images, max_population=max_population)
+        if state["incomplete"] and max_attempts > 1:
+            preserved = False
+            for cid in list(state["incomplete"]):
+                if _retryable_summary(root / cid) is not None:
+                    dest = _preserve_attempt(root, cid)
+                    print(f"Preserved transient incomplete cell {cid} -> {dest.name} for retry", flush=True)
+                    preserved = True
+            if preserved:
+                images.clear()
+                state = _audit(root, manifest, images, max_population=max_population)
         if state["incomplete"]:
             raise ValueError(f"Review incomplete cell {state['incomplete'][0]} before resuming")
         if state["ready"]:
@@ -299,6 +337,10 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
                    if cell["id"] in todo and (max_population is None or cell["population"] <= max_population)]
         queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib,
                           max_active_members=max_active_members)
+        forecast = queue.forecast()
+        eff_inflight = max_inflight if max_inflight is not None else max(128, forecast["peak_members"])
+        os.environ.setdefault("SWARMORG_CLIENT_MAX_INFLIGHT", str(eff_inflight))
+        limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit)
         image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
@@ -308,7 +350,7 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
 
         async def collect(cell):
-            caps = dict(limits.settings(cell["model"]), parallel=parallel, pool_mib=queue.pool,
+            caps = dict(limits.settings(cell["model"]), parallel=queue.parallel, pool_mib=queue.pool,
                         reserved_mib=queue.cost[cell["id"]],
                         **({"max_active_members": max_active_members} if max_active_members is not None else {}),
                         **({"max_population": max_population} if max_population is not None else {}))
@@ -316,12 +358,23 @@ async def _collect(module, root, manifest, configs, limits, *, parallel, memory_
             folder = root / cell["id"]
             if folder.exists() or folder.is_symlink():
                 raise FileExistsError(folder)
-            make_agent = limits.bind(factory, cell)
-            print(f"Starting {cell['id']}", flush=True)
-            await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
-            if _status(root, manifest, cell, images) != "complete":
+            for attempt in range(1, max_attempts + 1):
+                make_agent = limits.bind(factory, cell)
+                label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
+                print(f"Starting {label}", flush=True)
+                await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
+                if _status(root, manifest, cell, images) == "complete":
+                    print(f"Completed {cell['id']}", flush=True)
+                    return
+                retry_summary = _retryable_summary(folder)
+                if attempt < max_attempts and retry_summary is not None:
+                    dest = _preserve_attempt(root, cell["id"])
+                    wait_s = max(2.0, min(60.0, float(retry_summary.get("retry_after_seconds") or (2.0 ** attempt))))
+                    print(f"Transient failure on {cell['id']} ({retry_summary.get('reason')}); "
+                          f"preserved {dest.name}, retrying in {wait_s:.1f}s", flush=True)
+                    await asyncio.sleep(wait_s)
+                    continue
                 raise RuntimeError(f"Incomplete cell {cell['id']}. Preserved {folder}")
-            print(f"Completed {cell['id']}", flush=True)
 
         await dispatch(queue, collect, limits.delay)
         return _audit(root, manifest, images, max_population=max_population)
@@ -336,10 +389,13 @@ def main():
     mode.add_argument("--check", type=Path, metavar="DIR", help="Validate existing outputs offline")
     mode.add_argument("--execute", action="store_true", help="Collect pending teams")
     host_options(parser)
-    parser.add_argument("--max-inflight", type=positive, default=128, help="Concurrent agent steps across teams (default 128)")
+    parser.add_argument("--max-inflight", type=positive, default=None,
+                        help="Concurrent agent steps across teams (default: auto >= max(128, peak_members))")
     parser.add_argument("--rpm", type=positive, default=0, help="Step starts per rolling minute across teams")
     parser.add_argument("--model-limit", action="append", default=[], metavar="MODEL=INFLIGHT[,RPM]",
                         help="Extra per-model ceiling, repeat for distinct models")
+    parser.add_argument("--max-attempts", type=positive, default=3,
+                        help="Maximum attempts per cell on transient failures (default 3; preserves earlier attempts)")
     parser.add_argument("--agent", metavar="MODULE", help="Trusted Python module defining make_agent")
     parser.add_argument("--out", type=Path, help="Results directory outside this checkout")
     parser.add_argument("--allow-paid", action="store_true", help="Acknowledge potential inference charges")
@@ -351,12 +407,16 @@ def main():
     try:
         manifest, configs = _build(args.design, args.selected, args.seeds)
         _check_max_population(manifest, args.max_population)
-        limits = StepLimits(manifest["models"], args.max_inflight, args.rpm, args.model_limit)
+        StepLimits(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),
+                   args.rpm, args.model_limit)
         if args.execute:
-            report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs, limits,
+            report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs,
+                                          max_inflight=args.max_inflight, rpm=args.rpm,
+                                          model_limit=args.model_limit,
                                           parallel=args.parallel, memory_gib=args.memory_gib,
                                           max_active_members=args.max_active_members,
-                                          max_population=args.max_population))
+                                          max_population=args.max_population,
+                                          max_attempts=args.max_attempts))
         elif args.check:
             report = check(manifest, args.check, max_population=args.max_population)
         else:

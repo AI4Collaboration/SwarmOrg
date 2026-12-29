@@ -102,9 +102,9 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_PROMPT_CACHE` | `axonhub` | Prefix cache routing (`axonhub`, `openrouter`, `auto`, `key`, or `off`) |
 | `SWARMORG_MODEL_MAP` | `{}` | JSON string or path to JSON file overriding `alias -> deployment_id` (e.g. `{"opus":"global.anthropic.claude-opus-5-6"}`) |
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
-| `SWARMORG_MAX_RETRIES` | `6` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
+| `SWARMORG_MAX_RETRIES` | `10` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
-| `SWARMORG_CLIENT_MAX_INFLIGHT` | `128` | Per-model HTTP client connection pool limit inside `axonhub_agent` |
+| `SWARMORG_CLIENT_MAX_INFLIGHT` | `auto` | Per-model HTTP client pool cap (auto-synced to `--max-inflight` when unset) |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
 
 ### Custom Python adapter (optional)
@@ -137,21 +137,16 @@ SWARMORG_THINKING_LEVEL=high \
 python3.12 -m swarmorg.portfolio_pilot \
   --agent swarmorg.axonhub_agent \
   --out ../pilot-results \
-  --parallel 4 \
-  --max-active-members 64 \
-  --max-inflight 24 \
-  --model-limit astra=6,45 \
-  --model-limit opus=12,90 \
-  --model-limit sonnet=12,90 \
+  --model-limit astra=8,60 \
   --execute --allow-paid
 
 # Offline completeness & timing audit (exits 0 once all 60 runs are verified)
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 ```
 
-- `--parallel` caps concurrent active teams (default `1`). `--max-active-members` caps simultaneous active participants across teams so concurrent large teams do not queue behind `--max-inflight`.
-- `--max-inflight` caps concurrent inference steps across the process (default `128`). `--rpm` caps step starts per rolling minute. `--model-limit MODEL=INFLIGHT[,RPM]` protects upstream channel quotas per model (keep `astra` conservative when routed over Codex OAuth channels).
-- **Idempotent resume**: rerunning the exact command skips verified completed cells and preserves any partial/failed directory for inspection.
+- **Auto-maximized concurrency**: `--parallel` defaults to `auto` (sized automatically from host CPU cores and the 75% Docker RAM pool, packing smaller teams concurrently whenever memory allows) and `--max-inflight` defaults to `auto` (`>= max(128, peak_members)`), eliminating local admission bottlenecks without manual tuning. Pass `--parallel N`, `--max-active-members N`, `--max-inflight N`, or `--rpm R` only when overriding.
+- **Per-model channel protection**: `--model-limit MODEL=INFLIGHT[,RPM]` protects upstream channel quotas per model while letting higher-quota models run at full concurrency.
+- **Automatic multi-layer retry & idempotent resume**: each turn automatically retries transient HTTP `429`/`5xx`/stream drops up to `SWARMORG_MAX_RETRIES` (`10`) times with adaptive AIMD pacing and `120s` keep-alive connection reuse; transient cell-level interruptions (`transient_error`, `idle_timeout`, `export_error`, `incomplete_response`) automatically archive the partial directory to `<cell>-attempt-XX` (never overwriting evidence) and retry up to `--max-attempts` (`3` by default), both live and when resuming the command.
 
 ### Custom `--design` (adding `sol`, catalog models, or `N > 64`) & confirmation runs
 

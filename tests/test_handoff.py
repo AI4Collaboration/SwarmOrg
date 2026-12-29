@@ -95,7 +95,7 @@ class HandoffTests(unittest.TestCase):
 
         async def stub(make_agent, cfg, n, folder, *, sandbox_budget):
             self.assertEqual(sandbox_budget, self.memory.return_value["budget_mb"])
-            cell = cells[len(seen)]
+            cell = cfg["size_cell"]
             self.assertEqual(make_agent.keywords, {k: cell[k] for k in ("model", "bundle", "seed")})
             self.assertEqual((folder.name, n), (cell["id"], cell["population"]))
             step = make_agent("Research01", "prompt", {})
@@ -109,7 +109,7 @@ class HandoffTests(unittest.TestCase):
             (folder / "summary.json").write_text(json.dumps(dict(complete=True, population=n)))
 
         self.dispatch.side_effect = stub
-        args = ["--agent", "my_adapter", "--out", str(self.out), "--execute", "--allow-paid"]
+        args = ["--agent", "my_adapter", "--out", str(self.out), "--parallel", "1", "--execute", "--allow-paid"]
         self.cli(*args)
         self.assertEqual(seen, [c["id"] for c in cells])
         self.assertEqual(pilot.check(schedule, self.out)["complete"], seen)
@@ -256,6 +256,58 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(last.is_dir())
         self.adapter.assert_not_called()
         self.dispatch.assert_not_called()
+
+    def test_auto_concurrency_and_transient_cell_retry_preserve_attempts(self):
+        from unittest.mock import AsyncMock
+        schedule = pilot.plan()
+        cells = schedule["cells"]
+        first_id = cells[0]["id"]
+        second_id = cells[1]["id"]
+        self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
+        self.enterContext(patch("os.cpu_count", return_value=16))
+        self.memory.return_value = dict(budget_mb=96 * 1024, per_cohort_mb={n: 12 * 1024 for n in (1, 4, 8, 16, 64)})
+
+        # Pre-seed an earlier interrupted transient attempt on disk to verify auto-resume preservation.
+        self.out.mkdir(parents=True)
+        (self.out / "plan.json").write_text(json.dumps(schedule))
+        pre = self.out / second_id
+        pre.mkdir()
+        (pre / "summary.json").write_text(json.dumps({"complete": False, "reason": "idle_timeout", "population": cells[1]["population"]}))
+
+        attempts = Counter()
+        observed_caps = {}
+
+        async def stub(factory, cfg, n, folder, *, sandbox_budget):
+            cid = cfg["size_cell"]["id"]
+            attempts[cid] += 1
+            observed_caps[cid] = cfg["pilot_limits"]
+            folder.mkdir()
+            inputs = run.portfolio_inputs(cfg, run._portfolio(cfg), n)
+            meta = dict(image_id="fixture", public_sha256="public")
+            reg = run._registration(inputs, cfg, run.select_models(cfg)[0], meta, run.cohort_tools(cfg), 1)
+            (folder / "registration.json").write_text(json.dumps(reg))
+            if cid == first_id and attempts[cid] == 1:
+                (folder / "summary.json").write_text(json.dumps({
+                    "complete": False, "reason": "transient_error", "retry_after_seconds": 0.01, "population": n,
+                }))
+                return
+            (folder / "summary.json").write_text(json.dumps({"complete": True, "population": n}))
+
+        self.dispatch.side_effect = stub
+        self.adapter.return_value = SimpleNamespace(make_agent=lambda *a, **kw: StubAgent(**kw).step)
+        with patch("swarmorg.portfolio_pilot.asyncio.sleep", new=AsyncMock()):
+            self.cli("--agent", "example", "--out", str(self.out),
+                     "--parallel", "auto", "--execute", "--allow-paid")
+        report = json.loads(self.cli("--check", str(self.out)))
+        self.assertTrue(report["ready"])
+        self.assertEqual(len(report["complete"]), 60)
+        self.assertEqual(attempts[first_id], 2)
+        self.assertEqual(attempts[second_id], 1)
+        self.assertTrue((self.out / f"{first_id}-attempt-01").is_dir())
+        self.assertTrue((self.out / f"{second_id}-attempt-01").is_dir())
+        # 16 CPUs -> cpu_slots=8, 96 GiB / 12 GiB -> mem_slots=8 => auto parallel=8, auto max_inflight >= 128.
+        self.assertEqual(observed_caps[first_id]["parallel"], 8)
+        self.assertGreaterEqual(observed_caps[first_id]["max_inflight"], 128)
 
 
 class StubAgent:

@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter, deque
 from contextlib import AsyncExitStack
 from functools import partial
+import os
 import re
 
 from swarmorg import run
@@ -17,8 +18,15 @@ def positive(value):
     return int(value)
 
 
+def parallel_option(value):
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return None
+    return positive(value)
+
+
 def host_options(parser):
-    parser.add_argument("--parallel", type=positive, default=1, help="Maximum simultaneous teams (default 1)")
+    parser.add_argument("--parallel", type=parallel_option, default=None,
+                        help="Maximum simultaneous teams (default: auto from host CPUs and RAM)")
     parser.add_argument("--memory-gib", type=positive, help="Lower the shared sandbox and grading memory ceiling")
     parser.add_argument("--max-active-members", type=positive,
                         help="Maximum simultaneous active participants across running teams")
@@ -87,14 +95,11 @@ class StepLimits:
 class TeamQueue:
     """Rotate between models. Preserve each model's registered order and the serial schedule."""
 
-    def __init__(self, cells, configs, *, parallel, memory_gib, max_active_members=None):
-        self.parallel = parallel
+    def __init__(self, cells, configs, *, parallel=None, memory_gib=None, max_active_members=None):
+        cells = list(cells)
         self.max_active_members = max_active_members
         self.queues = {}
         self.cost = {}
-        for cell in cells:
-            key = cell["model"] if parallel > 1 else None
-            self.queues.setdefault(key, deque()).append(cell)
         if max_active_members is not None:
             widest = max((c["population"] for c in cells), default=0)
             if widest > max_active_members:
@@ -116,6 +121,15 @@ class TeamQueue:
         largest = max(self.cost, key=self.cost.get)
         if self.cost[largest] > self.pool:
             raise ValueError(f"{largest} needs {self.cost[largest]} MiB, above the {self.pool} MiB pool")
+        if parallel is None:
+            min_cost = min(self.cost.values(), default=self.pool)
+            cpu_slots = max(1, (os.cpu_count() or 4) // 2)
+            mem_slots = max(1, self.pool // max(1, min_cost))
+            parallel = min(len(cells) or 1, 16, max(1, min(cpu_slots, mem_slots)))
+        self.parallel = parallel
+        for cell in cells:
+            key = cell["model"] if self.parallel > 1 else None
+            self.queues.setdefault(key, deque()).append(cell)
 
     def take(self, active, delay):
         if len(active) >= self.parallel:
@@ -142,19 +156,23 @@ class TeamQueue:
         return None, wake
 
     def forecast(self):
-        """Consume a fresh queue assuming equal team durations and no API delays."""
+        """Forecast waves and peak active members without permanently draining the queue."""
+        saved = {k: deque(v) for k, v in self.queues.items()}
         waves = peak = members = reserved = 0
-        while self.queues:
-            batch = []
-            while True:
-                cell, _ = self.take(batch, lambda model: 0)
-                if cell is None:
-                    break
-                batch.append(cell)
-            waves += 1
-            peak = max(peak, len(batch))
-            members = max(members, sum(c["population"] for c in batch))
-            reserved = max(reserved, sum(self.cost[c["id"]] for c in batch))
+        try:
+            while self.queues:
+                batch = []
+                while True:
+                    cell, _ = self.take(batch, lambda model: 0)
+                    if cell is None:
+                        break
+                    batch.append(cell)
+                waves += 1
+                peak = max(peak, len(batch))
+                members = max(members, sum(c["population"] for c in batch))
+                reserved = max(reserved, sum(self.cost[c["id"]] for c in batch))
+        finally:
+            self.queues = saved
         return dict(parallel=self.parallel, pool_mib=self.pool, peak_teams=peak, peak_members=members,
                     peak_reserved_mib=reserved, equal_duration_waves=waves)
 

@@ -525,7 +525,7 @@ def handle_bootstrap(msg: dict) -> dict:
         encoded = ([(rel.lstrip("/"), body.encode("utf-8")) for rel, body in it["files"].items()]
                    if "files" in it else shared_encoded)
         return _setup_one(it["actor"], int(it["uid"]), encoded, ws_mb, tmp_mb, arm, masked)
-    with ThreadPoolExecutor(max_workers=min(32, max(4, len(actors)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(64, max(4, len(actors)))) as pool:
         for actor, uid, ns_pid in pool.map(setup, actors):
             NS_PIDS[actor] = (uid, ns_pid)
             ACTOR_LOCKS[actor] = threading.Lock()
@@ -737,7 +737,6 @@ def stop_commands(pool, kill_pool=None, snap_pool=None) -> None:
     OPENS.stop()
 
 def handle_capture_final() -> dict:
-    time.sleep(0.05)
     uid_map = {u: a for a, (u, _) in NS_PIDS.items()}
     proj, paths = {}, []
     if PROJECT.is_dir():
