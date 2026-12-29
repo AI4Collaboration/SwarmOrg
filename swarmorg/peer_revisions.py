@@ -134,7 +134,7 @@ def release(root, manifest):
     for line in manifest.decode().splitlines():
         digest, name = line.split("  ", 1)
         if name in checksums or Path(name).is_absolute() or ".." in Path(name).parts:
-            raise ValueError("Duplicate or unsafe manifest path")
+            raise ValueError("Duplicate or unsafe path in release manifest")
         checksums[name] = digest
 
     def read(name):

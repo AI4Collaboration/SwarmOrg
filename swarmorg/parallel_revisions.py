@@ -145,51 +145,43 @@ def summarize(rows, threshold="10", first=False):
 
 
 def replay(root, *, details=False):
-    root = root.resolve()
-    manifest = (root / "SHA256SUMS").read_bytes()
-    checksums = {}
-    for line in manifest.decode().splitlines():
-        digest, name = line.split("  ", 1)
-        if name in checksums or Path(name).is_absolute() or ".." in Path(name).parts:
-            raise ValueError("Duplicate or unsafe path in release manifest")
-        checksums[name] = digest
+    from swarmorg import peer_revisions
 
-    def read(name):
-        path = (root / name).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError("Path outside release")
-        data = path.read_bytes()
-        if sha256(data).hexdigest() != checksums[name]:
-            raise ValueError(f"Checksum mismatch for {name}")
-        return data
+    root = Path(root).resolve()
+    manifest = None
+    if (root / "SHA256SUMS").is_file():
+        manifest = (root / "SHA256SUMS").read_bytes()
+        cells = peer_revisions.release(root, manifest)
+    elif (root / "plan.json").is_file():
+        cells = peer_revisions.pilot(root)
+    else:
+        cells = peer_revisions.sealed(root)
 
     rows, seen, solo = [], set(), 0
-    for name in sorted(checksums):
-        if not name.endswith("/registration.json"):
-            continue
-        reg = json.loads(read(name))
+    for reg, read in cells:
         cell = reg["size_cell"]
         if (reg["task"] != "portfolio" or cell["id"] in seen or cell["population"] != reg["population"]
                 or cell["arm"] != reg["interaction_arm"] or cell["tasks"] != list(reg["objective"]["projects"])):
-            raise ValueError(f"Invalid or repeated cell in {name}")
+            raise ValueError(f"Invalid or repeated cell {cell.get('id')}")
         seen.add(cell["id"])
         if cell["arm"] == "solo" and cell["population"] == 1:
             solo += 1
             continue
         if cell["arm"] != "interactive" or cell["population"] < 2:
-            raise ValueError(f"Unexpected arm in {name}")
-        folder = name.rsplit("/", 1)[0]
-        rows.extend(analyze_team(reg, read(f"{folder}/progress.jsonl"), read(f"{folder}/timeline.jsonl"),
-                                 read(f"{folder}/comms.json.gz")))
+            raise ValueError(f"Unexpected arm in {cell.get('id')}")
+        rows.extend(analyze_team(reg, read("progress.jsonl"), read("timeline.jsonl"),
+                                 read("comms.json.gz")))
     if not rows:
         raise ValueError("No interactive programming projects")
 
     def grouped(key):
         return {str(k): summarize([r for r in rows if r[key] == k]) for k in sorted({r[key] for r in rows})}
 
-    result = dict(manifest_sha256=sha256(manifest).hexdigest(), solo_excluded=solo, summary=summarize(rows),
+    result = dict(solo_excluded=solo, summary=summarize(rows),
                   first_per_project=summarize(rows, first=True), by_model=grouped("model"),
                   by_size=grouped("population"), sensitivity={t: summarize(rows, t) for t in ("5", "15")})
+    if manifest is not None:
+        result["manifest_sha256"] = sha256(manifest).hexdigest()
     if details:
         result["projects"] = [dict(r, pairs=r["pairs"]["10"]) for r in rows]
     return result
@@ -197,7 +189,8 @@ def replay(root, *, details=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path, help="Local copy of the public size pilot with SHA256SUMS")
+    parser.add_argument("root", type=Path,
+                        help="Public release (SHA256SUMS), complete pilot directory, or sealed archives")
     parser.add_argument("--details", action="store_true", help="Include project, job and message IDs")
     args = parser.parse_args()
     print(json.dumps(replay(args.root, details=args.details), indent=2))

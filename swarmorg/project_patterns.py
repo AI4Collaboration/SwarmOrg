@@ -264,39 +264,37 @@ def summarize(teams):
     return out
 
 
+def _iter_cells(root: Path):
+    from swarmorg import peer_revisions
+
+    manifest = None
+    if (root / "SHA256SUMS").is_file():
+        manifest = (root / "SHA256SUMS").read_bytes()
+        cells = peer_revisions.release(root, manifest)
+    elif (root / "plan.json").is_file():
+        cells = peer_revisions.pilot(root)
+    else:
+        cells = peer_revisions.sealed(root)
+    return manifest, cells
+
+
 def replay(root, *, per_team=False):
-    """Verify the selected files using the release's SHA256SUMS before analyzing them."""
-    manifest = (root / "SHA256SUMS").read_bytes()
-    checksums = {}
-    for line in manifest.decode().splitlines():
-        digest, name = line.split("  ", 1)
-        if name in checksums or name.startswith("/") or ".." in Path(name).parts:
-            raise ValueError("Duplicate or unsafe manifest path")
-        checksums[name] = digest
-
-    def read(rel):
-        data = (root / rel).read_bytes()
-        if sha256(data).hexdigest() != checksums[rel]:
-            raise ValueError(f"Checksum mismatch for {rel}")
-        return data
-
+    """Verify the selected files from SHA256SUMS, a complete pilot directory, or sealed archives."""
+    manifest, cells = _iter_cells(Path(root))
     teams, solo = {}, 0
-    for name in sorted(checksums):
-        if not name.endswith("/registration.json"):
-            continue
-        reg = json.loads(read(name))
+    for reg, read in cells:
         cell = reg["size_cell"]
         if cell["arm"] == "solo" and cell["population"] == 1:
             solo += 1
             continue
         if cell["arm"] != "interactive" or cell["population"] < 2 or cell["id"] in teams:
-            raise ValueError(f"Unexpected or repeated cell in {name}")
-        folder = name.rsplit("/", 1)[0]
-        teams[cell["id"]] = analyze_team(reg, lambda path: read(f"{folder}/{path}"))
+            raise ValueError(f"Unexpected or repeated cell {cell.get('id')}")
+        teams[cell["id"]] = analyze_team(reg, read)
     if not teams:
         raise ValueError("No interactive teams in this release")
-    report = dict(manifest_sha256=sha256(manifest).hexdigest(), solo_excluded=solo,
-                  summary=summarize(list(teams.values())))
+    report = dict(solo_excluded=solo, summary=summarize(list(teams.values())))
+    if manifest is not None:
+        report["manifest_sha256"] = sha256(manifest).hexdigest()
     if per_team:
         report["cells"] = list(teams.values())
     return report
@@ -304,7 +302,8 @@ def replay(root, *, per_team=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path, help="Local release directory containing SHA256SUMS")
+    parser.add_argument("root", type=Path,
+                        help="Public release (SHA256SUMS), complete pilot directory, or sealed archives")
     parser.add_argument("--per-team", action="store_true", help="Include aggregate statistics per cell")
     args = parser.parse_args()
     print(json.dumps(replay(args.root, per_team=args.per_team), indent=2, allow_nan=False))
