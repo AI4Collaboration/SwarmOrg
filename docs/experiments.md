@@ -1,6 +1,6 @@
 # Optional experiments
 
-The [80-run size pilot](../README.md) uses a caller-supplied adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
+The [60-run size pilot](../README.md) uses the built-in gateway adapter (`swarmorg.axonhub_agent`) or a custom adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
 
 ## Built-in gateway
 
@@ -10,7 +10,7 @@ For a separately approved collection, supply `--base-url` or `OPENAI_BASE_URL`, 
 
 ### Gateway example for N1 and N8
 
-This optional [gateway example](../examples/portfolio-main.json) compares N1 and N8. Use the [size pilot](../README.md) for the full six-size screen. The following preview reads local files only.
+This optional [gateway example](../examples/portfolio-main.json) compares N1 and N8. Use the [size pilot](../README.md) for the full five-size screen (`1, 4, 8, 16, 64`). The following preview reads local files only.
 
 ```bash
 python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \

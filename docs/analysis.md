@@ -6,7 +6,13 @@ The pilot writes a directory per cell, with the registered model label, seed and
 
 ## Seal a completed run
 
-Use a separate destination for archives. Preserve the original for the schedule audit. Run this once per complete cell from the directory containing `results/`. All data stay outside the checkout.
+Use a separate destination for archives so the raw pilot directory remains intact for schedule audits. All data stay outside the checkout:
+
+```sh
+python3.12 -m swarmorg.portfolio_pilot --check ../results --seal ../sealed-cohorts
+```
+
+To seal a single cell programmatically:
 
 ```python
 from pathlib import Path
@@ -16,7 +22,7 @@ results = Path("results")
 evidence.archive_cohort(results / cell_id, Path("sealed-cohorts"), require_complete=True, remove_source=False)
 ```
 
-The following commands assume a checkout with the archives in `../sealed-cohorts`. Set `ARCHIVE` to one sealed tarball. Analyze public progress, activity and ownership with `python3.12 -m swarmorg.analyze "$ARCHIVE" --score --audit-turns --json-out ../report.json`. Held-out grades require the matching private benchmarks and evaluation image.
+The following commands assume a checkout with the archives in `../sealed-cohorts`. Analyze all sealed cells together (or pass a single `.tar.gz` archive) with `python3.12 -m swarmorg.analyze ../sealed-cohorts --score --audit-turns --json-out ../report.json`. Held-out grades require the matching private benchmarks and evaluation image.
 
 ## Project ownership
 
@@ -111,8 +117,6 @@ The [frozen baseline table](../swarmorg/baselines.json) identifies a verified co
 - Treat communication and file access as evidence of exposure. Establish specialization with repeated contributions of the same kind across windows and verify downstream use from content or version history. Compare with activity- and opportunity-matched controls before relating structure to later progress.
 
 The offline regression suite replays three increasingly strong legal submissions for each task. Fixed programs establish that the grader can distinguish successive improvements. Estimate how often swarms achieve them from actual trajectories.
-
-</details>
 
 ### Scoring checks
 

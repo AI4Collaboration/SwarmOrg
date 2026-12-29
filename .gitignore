@@ -7,5 +7,9 @@ dist/
 .benchmarks/
 *.tar.gz
 *.archive.json
+*.zip.*
+*.key
+.env
+.env.*
 .DS_Store
 *.scores/

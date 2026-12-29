@@ -15,6 +15,7 @@ swarmorg-analyze = "swarmorg.analyze:main"
 swarmorg-ablation = "swarmorg.ablation:main"
 swarmorg-paired = "swarmorg.paired:main"
 swarmorg-portfolio-study = "swarmorg.portfolio_study:main"
+swarmorg-pilot = "swarmorg.portfolio_pilot:main"
 swarmorg-episodes = "swarmorg.episodes:main"
 
 [tool.setuptools.packages.find]
