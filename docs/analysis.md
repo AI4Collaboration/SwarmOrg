@@ -68,6 +68,10 @@ For message-enabled runs, code commitments and directed project proposals from t
 
 For programming projects, [follow a teammate’s revision from submission to final selection](peer-revisions.md). The report compares each version with its source and with the team’s best result at two points in time.
 
+### Parallel revisions
+
+[What happened when two agents picked up the same code?](parallel-revisions.md) follows overlapping revisions through message receipts, public results and later attempts in the released size pilot.
+
 ### Public reliability checks
 
 These commands only read a sealed portfolio archive and public benchmark assets. No model calls or private evaluations are involved. Supply a new output filename in an existing directory.
