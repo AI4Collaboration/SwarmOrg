@@ -10,6 +10,19 @@ Members receive ordinary project goals and shared resources. They choose how to 
 2. **Does adding members improve performance?** Compare scores at **N = 1, 4, 8, 16, 64** within the same model, bundle and seed. N = 1 is the single-agent baseline. Report score gains alongside response and token budgets. Treat broadcast volume, duplicated work and early exits as candidate mechanisms. The [released data](docs/project-patterns.md) contain no N = 4 teams.
 3. **How do teammates use each other's work?** Distinguish revisions that beat their source from those that improve the team record at delivery ([peer revisions](docs/peer-revisions.md), [parallel revisions](docs/parallel-revisions.md)). Use file reads, action timing and public scores. Reasoning text is available only when the provider returns it.
 
+## Ten-model scale study
+
+**Ayush and Rishit must each tune concurrency on their own host to maximize sustained throughput across their five models.** Each owner launches, monitors, resumes and verifies their 100 runs. See [run instructions](#run-and-tune-your-assignment) and [concurrency tuning](#maximize-throughput-on-your-host).
+
+| Owner | Assigned models | Design | Output directory |
+|---|---|---|---|
+| **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | [size-ayush.json](examples/size-ayush.json) | `../results-ayush` |
+| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), Kimi (`kimi-k3.1-pro`) and Nemotron (`ultra`, `lightning`) | [size-rishit.json](examples/size-rishit.json) | `../results-rishit` |
+
+**N = 1, 4, 8, 16, 64** · **Reasoning effort = high** · **Seed = 7281**
+
+Each owner runs **5 models × 4 bundles × 5 sizes = 100 runs**, with up to 93,000 member responses. N = 1 is the single-agent baseline. The 200 runs already include all 60 default pilot runs in Ayush's assignment. Count them once.
+
 ## Default size pilot
 
 **60 runs** cover 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
@@ -95,8 +108,6 @@ Check `capacity.fits` before collection. The `by_population` table separates san
 
 ### Model lineup and run owners
 
-**Ayush** runs all Claude and OpenAI models (5). **Rishit** runs Gemini, DeepSeek, Kimi and both Nemotron models (5).
-
 The table lists all ten aliases from [`config.json`](config.json). The [default size pilot](examples/size-pilot.json) schedules only `opus`, `sonnet` and `astra`. Ayush runs all three.
 
 | Run owner | Alias | Default `model_id` | Usage |
@@ -111,32 +122,6 @@ The table lists all ten aliases from [`config.json`](config.json). The [default 
 | Rishit | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |
 | Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
 | Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
-
-### Ten-model scale study
-
-**Reasoning effort = high** for all ten models at every size. Both Ayush and Rishit set `SWARMORG_THINKING_LEVEL=high`. This is the requested setting. Gateways can reject unsupported fields, and the adapter can retry with a compatible format.
-
-Each owner has a separate design and output directory. Both designs use the default pilot's tasks, grading capacity, seed, sizes and deadlines.
-
-| Owner | Design | N | Runs | Maximum responses |
-|---|---|---|---:|---:|
-| Ayush | [size-ayush.json](examples/size-ayush.json) | 1, 4, 8, 16, 64 | 100 | 93,000 |
-| Rishit | [size-rishit.json](examples/size-rishit.json) | 1, 4, 8, 16, 64 | 100 | 93,000 |
-
-The two designs cover 200 distinct cells. All 60 default pilot cells occur in Ayush's design. Count them once. Keep an existing pilot directory with its original plan and revision. For a new study, use fresh directories for both owners.
-
-Preview either design and check the intended collection host without provider calls.
-
-```sh
-OWNER=ayush  # or rishit
-export SWARMORG_THINKING_LEVEL=high
-DESIGN="examples/size-$OWNER.json"
-python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN"
-python3.12 scripts/check-pilot --design "$DESIGN"
-python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
-```
-
-For staged collection, pass the same `--design` and `--max-population` to preflight, collection and offline checks. Later, raise the population limit against the same owner's output directory and plan. The execution example below uses the default pilot. To use an owner design, include `--design "$DESIGN"` in every command and choose a separate output root. `SWARMORG_SERVICE_TIER` applies to all Chat Completions models in one process. Keep a Terra-only priority diagnostic separate from a mixed-model study.
 
 ### Environment variables
 
@@ -177,7 +162,49 @@ def make_agent(member, prompt, tools, *, model, seed, bundle):
 
 ## 3. Launch the Big Run, resume & analyze
 
-### Launch `opus` + `sonnet` + `astra` (`60` runs)
+### Run and tune your assignment
+
+Set your shell variable from the [assignment table](#ten-model-scale-study). **Ayush** runs `OWNER=ayush`. **Rishit** runs `OWNER=rishit`. Both owners request high reasoning effort throughout. Keep the registered sizes, graders, prompts and time budgets fixed while tuning.
+
+Run this preflight on each collection host. It makes no provider calls.
+
+```sh
+export SWARMORG_THINKING_LEVEL=high
+DESIGN="examples/size-${OWNER:?Set OWNER to ayush or rishit}.json"
+OUT="../results-$OWNER"
+python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN"
+python3.12 scripts/check-pilot --design "$DESIGN" --parallel auto &&
+  python3.12 scripts/check-concurrency --design "$DESIGN" --rounds 24
+```
+
+Start with `--parallel auto` and automatic request limits. Check `capacity.fits` and `capacity.auto_max_inflight`. The Docker test measures host capacity. Measure gateway capacity during authorized collection. If you share a machine or gateway, split the available RAM (`--memory-gib`) and request quota (`--rpm`, `--max-inflight`) between processes. Each process enforces its own limits.
+
+After collection is authorized, set [gateway credentials](#environment-variables) and run the following in the same shell. Use a fresh output directory for a new plan. Resume with the same design, revision and output directory.
+
+```sh
+python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN" \
+  --agent swarmorg.axonhub_agent --out "$OUT" --parallel auto \
+  --execute --allow-paid
+
+python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN" --check "$OUT"
+```
+
+#### Maximize throughput on your host
+
+Track **completed member responses per wall-clock minute** across active teams. Count new rows containing `response_tokens` in each team's `progress.jsonl`. Compare similar workloads by model and N. Inspect the `timing` rows from `--check` after each stage. Raise one limit at a time until throughput stops improving, then keep the fastest stable setting.
+
+| What you observe | What to adjust |
+|---|---|
+| Pending teams, idle CPU and enough RAM for another team and its graders | Raise a restrictive `--parallel` or `--max-active-members` cap. Keep all five assigned models in the same queue so ready work can fill gaps. |
+| High `admission_p90_ms`, concurrency at its cap, few 429s and spare gateway quota | Raise the binding `--max-inflight`, `--model-limit` or `SWARMORG_CLIENT_MAX_INFLIGHT` ceiling. Check `peak_shared_inflight` and `peak_model_inflight` to identify which cap binds. |
+| One model shows persistent `http_429` errors or rising attempts per step (`reported_attempts / steps`) | Lower `--model-limit MODEL=INFLIGHT[,RPM]` for that alias. Use `--rpm` for a shared quota. Leave other models free to progress. |
+| CPU or RAM saturates, or `program_queue_p90_ms` repeatedly exceeds the 10-second target | Reduce simultaneous teams or move to a larger host. Preserve the registered grader count. |
+
+If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. For a multi-member stage, pass that N to `check-concurrency --population`. Resume on a larger host with the same output directory and verify all 100 runs without a population filter.
+
+Keep Terra-only priority diagnostics separate. `SWARMORG_SERVICE_TIER` affects every Chat Completions model in one process.
+
+### Default pilot only · `opus` + `sonnet` + `astra` (60 runs)
 
 Paid execution requires `--execute` and `--allow-paid`, with `--out` outside Git. The default schedule allows up to 55,800 responses across all 60 runs:
 
@@ -194,6 +221,8 @@ python3.12 -m swarmorg.portfolio_pilot \
 # Offline completeness & timing audit (exits 0 once all 60 runs are verified)
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 ```
+
+### Scheduling, retries and resuming for all designs
 
 - **Team admission** uses `--parallel auto` by default. It fills available CPU and memory slots with the earliest teams that fit, including their graders. A team waiting to retry releases its reservation. Use `--parallel 1` for strict serial order or `--max-active-members` to bound simultaneous participants.
 - **Request capacity** defaults to the larger of 128 and the largest member count that fits across simultaneous teams. `scripts/check-pilot` reports this as `auto_max_inflight`. Connections open on demand. Use `--max-inflight`, `--rpm` or `--model-limit MODEL=INFLIGHT[,RPM]` to apply tighter limits.
