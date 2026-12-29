@@ -53,7 +53,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         self.assertEqual({m["model_id"] for m in models}, {
             "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.6",
             "google/gemini-4-hydrogen", "google/gemini-4-neon",
-            "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4-flash",
+            "deepseek/deepseek-v4.1-flash-1017",
             "moonshotai/kimi-k3.1-pro",
             "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",
         })
@@ -77,8 +77,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
 
     def test_deepseek_flash_generations_are_distinct_and_not_interchangeable(self):
         cfg = load_config()
-        expected = {"ds-v4.1-flash": "deepseek/deepseek-v4.1-flash-1017",
-                    "ds-v4-flash": "deepseek/deepseek-v4-flash"}
+        expected = {"ds-v4.1-flash": "deepseek/deepseek-v4.1-flash-1017"}
         selected = select_models(cfg, list(expected))
         self.assertEqual({m["alias"]: m["catalog_id"] for m in selected}, expected)
         self.assertEqual(select_models(cfg, list(expected.values())), selected)

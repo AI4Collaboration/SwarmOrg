@@ -205,7 +205,7 @@ class MinimalSettings(unittest.TestCase):
         cfg = settings.load_config("examples/portfolio-main.json")
         _, defaults = settings.select_portfolio_models(cfg, None)
         self.assertEqual(defaults, settings.select_models(cfg))
-        self.assertEqual(len(defaults), 9)
+        self.assertEqual(len(defaults), 8)
         for name in ("sonnet", "astra"):
             with self.assertRaises(ValueError):
                 settings.select_models(cfg, [name])

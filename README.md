@@ -83,7 +83,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 `swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible gateway. Out of the box it enforces `high` reasoning, streams Anthropic Claude models via `/v1/messages` with `thinking={"type": "adaptive", "display": "summarized"}` + interleaved thinking signatures (so full summarized CoT is preserved rather than omitted) and OpenAI models via `/v1/chat/completions` (`reasoning_content`), routes prefix caching, verifies served-model identity, and records per-step `record_api` token/reasoning/cache/latency telemetry.
 
-All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
+All 13 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
 
 | Group | Alias | Default `model_id` | Usage |
 |---|---|---|---|
@@ -97,7 +97,6 @@ All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub
 | Focused catalog | `hydrogen` | `google/gemini-4-hydrogen` | [`config.json`](config.json) focused suite |
 | Focused catalog | `neon` | `google/gemini-4-neon` | [`config.json`](config.json) focused suite |
 | Focused catalog | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` | [`config.json`](config.json) focused suite |
-| Focused catalog | `ds-v4-flash` | `deepseek/deepseek-v4-flash` | [`config.json`](config.json) focused suite |
 | Focused catalog | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` | [`config.json`](config.json) focused suite |
 | Focused catalog | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` | [`config.json`](config.json) focused suite |
 | Focused catalog | `lightning` | `nvidia/nemotron-3.5-lightning` | [`config.json`](config.json) focused suite |
