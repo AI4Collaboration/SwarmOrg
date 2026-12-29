@@ -1,6 +1,7 @@
 """Preview the matched portfolio schedule, audit results or run your own agent."""
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 from importlib import import_module
@@ -307,6 +308,30 @@ def _preserve_attempt(root: Path, cell_id: str) -> Path:
         idx += 1
 
 
+def seal_completed(src_root: Path, seal_dir: Path, completed_ids: list[str]) -> dict:
+    """Idempotently seal completed pilot cells into immutable .tar.gz archives outside source."""
+    src_root, seal_dir = _root(src_root), _root(seal_dir)
+    if seal_dir == src_root or seal_dir.is_relative_to(src_root) or src_root.is_relative_to(seal_dir):
+        raise ValueError("Keep --seal directory separate from the pilot source directory")
+    seal_dir.mkdir(parents=True, exist_ok=True)
+    sealed_now, skipped = [], []
+
+    def _seal_one(cid: str) -> tuple[str, bool]:
+        arc = seal_dir / f"{cid}.tar.gz"
+        man = seal_dir / f"{cid}.archive.json"
+        if arc.is_file() and man.is_file():
+            evidence.verified_archive_digest(arc, require_complete=True)
+            return cid, False
+        evidence.archive_cohort(src_root / cid, seal_dir, remove_source=False, require_complete=True)
+        return cid, True
+
+    workers = min(8, max(1, len(completed_ids)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for cid, created in pool.map(_seal_one, completed_ids):
+            (sealed_now if created else skipped).append(cid)
+    return {"seal_dir": str(seal_dir), "sealed": len(sealed_now), "reused": len(skipped)}
+
+
 def check(manifest, out, *, max_population=None):
     """Audit the registered schedule without importing the caller's agent."""
     return _audit(_root(out), manifest, set(), max_population=max_population)
@@ -339,12 +364,13 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                           max_active_members=max_active_members)
         forecast = queue.forecast()
         eff_inflight = max_inflight if max_inflight is not None else max(128, forecast["peak_members"])
-        os.environ.setdefault("SWARMORG_CLIENT_MAX_INFLIGHT", str(eff_inflight))
         limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit)
         image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
-        factory = getattr(import_module(module), "make_agent", None)
+        mod = import_module(module)
+        factory = getattr(mod, "make_agent", None)
+        close_clients = getattr(mod, "close_clients", None)
         if not callable(factory) or inspect.iscoroutinefunction(factory):
             raise ValueError("Define a synchronous make_agent returning an async step function")
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
@@ -376,7 +402,11 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
                     continue
                 raise RuntimeError(f"Incomplete cell {cell['id']}. Preserved {folder}")
 
-        await dispatch(queue, collect, limits.delay)
+        try:
+            await dispatch(queue, collect, limits.delay)
+        finally:
+            if callable(close_clients) and inspect.iscoroutinefunction(close_clients):
+                await close_clients()
         return _audit(root, manifest, images, max_population=max_population)
 
 
@@ -398,12 +428,16 @@ def main():
                         help="Maximum attempts per cell on transient failures (default 3; preserves earlier attempts)")
     parser.add_argument("--agent", metavar="MODULE", help="Trusted Python module defining make_agent")
     parser.add_argument("--out", type=Path, help="Results directory outside this checkout")
+    parser.add_argument("--seal", type=Path, metavar="DIR",
+                        help="Seal verified completed cells into immutable .tar.gz archives under DIR")
     parser.add_argument("--allow-paid", action="store_true", help="Acknowledge potential inference charges")
     args = parser.parse_args()
     if args.execute and not (args.allow_paid and args.agent and args.out):
         parser.error("Execution requires --agent MODULE, --out DIR and --allow-paid")
     if args.check and (args.out or args.agent or args.allow_paid):
-        parser.error("Use --check DIR alone with the selected design")
+        parser.error("Use --check DIR without --out, --agent or --allow-paid")
+    if args.seal and not (args.check or args.execute):
+        parser.error("--seal requires --check DIR or --execute")
     try:
         manifest, configs = _build(args.design, args.selected, args.seeds)
         _check_max_population(manifest, args.max_population)
@@ -417,8 +451,12 @@ def main():
                                           max_active_members=args.max_active_members,
                                           max_population=args.max_population,
                                           max_attempts=args.max_attempts))
+            if args.seal:
+                report = dict(report, archives=seal_completed(args.out, args.seal, report["complete"]))
         elif args.check:
             report = check(manifest, args.check, max_population=args.max_population)
+            if args.seal and report["complete"]:
+                report = dict(report, archives=seal_completed(args.check, args.seal, report["complete"]))
         else:
             report = manifest
     except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:

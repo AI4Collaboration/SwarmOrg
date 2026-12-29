@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+import weakref
 
 from swarmorg import pilot_timing, prompt_cache, settings, telemetry
 from swarmorg.client import ActorRequest, ChatClient, RequestWindow, RunBudget
@@ -24,7 +25,9 @@ def _default_models() -> dict[str, str]:
 
 DEFAULT_MODELS: dict[str, str] = _default_models()
 _THINKING_MODES = ("high", "medium", "low", "none")
-_CLIENTS: dict[tuple[int, str, str], ChatClient] = {}
+_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], ChatClient]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def resolve_model_id(alias: str) -> str:
@@ -50,10 +53,11 @@ def resolve_thinking_level() -> str | None:
 
 def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int, request_timeout: float) -> ChatClient:
     loop = asyncio.get_running_loop()
-    key = (id(loop), api_base, model_id)
-    client = _CLIENTS.get(key)
+    pool = _CLIENTS.setdefault(loop, {})
+    key = (api_base, model_id)
+    client = pool.get(key)
     if client is None:
-        max_inflight = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", "128"))
+        max_inflight = int(os.environ.get("SWARMORG_CLIENT_MAX_INFLIGHT", "256"))
         budget = RunBudget(0, 0, gateway=RequestWindow(max_inflight=max_inflight, initial_inflight=max_inflight))
         cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
         client = ChatClient(
@@ -61,8 +65,15 @@ def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int,
             max_retries=max_retries, request_timeout=request_timeout,
             budget=budget, cache_mode=cache_mode, max_inflight=max_inflight,
         )
-        _CLIENTS[key] = client
+        pool[key] = client
     return client
+
+
+async def close_clients() -> None:
+    loop = asyncio.get_running_loop()
+    pool = _CLIENTS.pop(loop, None) or {}
+    for client in pool.values():
+        await client.close()
 
 
 def _record_step_telemetry(data: dict[str, Any]) -> None:

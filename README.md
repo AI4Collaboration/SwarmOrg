@@ -177,14 +177,20 @@ python3.12 -m swarmorg.portfolio_pilot \
 
 ### Held-out private scoring & organizational analysis
 
-Score completed runs offline against the private benchmark repository (`../swarmorg-benchmarks-private`) to produce held-out `progress.team_score`, open-headroom code subscores (`subscores.outcome.code_mean`), turn budgets, specialization (`ownership`), and cross-member handoff metrics:
+Seal verified completed cells into immutable `.tar.gz` archives (`--seal`, leaving `../pilot-results` intact), then score against the private benchmark repository (`../swarmorg-benchmarks-private`) to produce held-out `progress.team_score`, open-headroom code subscores (`subscores.outcome.code_mean`), turn budgets, specialization (`ownership`), and episode metrics:
 
 ```sh
-# Score & audit all collected cells
-python3.12 -m swarmorg.analyze ../pilot-results \
+# 1. Verify all 60 runs and seal immutable archives in parallel (idempotent)
+python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results --seal ../pilot-sealed
+
+# 2. Score & audit all sealed cells against private held-out benchmarks
+python3.12 -m swarmorg.analyze ../pilot-sealed \
   --score --audit-turns \
   --benchmarks ../swarmorg-benchmarks-private \
   --json-out ../pilot-report.json
+
+# 3. Extract within-swarm functional specialization episodes
+python3.12 -m swarmorg.episodes ../pilot-sealed --json-out ../pilot-episodes.json
 ```
 
 [Environment and tasks](docs/environment.md) · [Archive and analyze](docs/analysis.md) · [Optional gateway experiments](docs/experiments.md)

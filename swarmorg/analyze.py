@@ -300,6 +300,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     served_models = summ.get("served_models")
     return {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
+        **({"size_cell": reg["size_cell"]} if "size_cell" in reg else {}),
         **({"portfolio": summ["portfolio"]} if joint else {}),
         **({"subscores": subscores} if subscores else {}),
         **({"ownership": ownership} if ownership else {}),

@@ -219,6 +219,33 @@ def validate_report(rows: list[dict]) -> None:
     """Do not pool different conditions or count a copied successful cell twice."""
     if not any(row["protocol"] == PROTOCOL for row in rows):
         return
+    pilot_flags = {isinstance(r.get("size_cell"), dict) for r in rows}
+    if len(pilot_flags) > 1:
+        raise ValueError("Mixed experiment fingerprints or sandbox images; analyze each root separately")
+    is_pilot = True in pilot_flags
+    if is_pilot:
+        conditions = {(r["protocol"], r.get("sandbox_image_id"), r["size_cell"].get("phase")) for r in rows}
+        if len(conditions) > 1:
+            raise ValueError("Mixed experiment fingerprints or sandbox images; analyze each root separately")
+        by_bundle: dict[Any, set] = defaultdict(set)
+        for row in rows:
+            if row.get("task") == "portfolio" and (p := row.get("progress")):
+                by_bundle[row["size_cell"].get("bundle")].add((
+                    p.get("benchmark_edition"), p.get("benchmark_manifest_sha256"),
+                    json.dumps(p.get("normalization"), sort_keys=True),
+                ))
+        if any(len(v) > 1 for v in by_bundle.values()):
+            raise ValueError("Mixed portfolio reference scales or benchmark splits")
+        seen = set()
+        for row in rows:
+            if not row["complete"]:
+                continue
+            cid = row["size_cell"].get("id")
+            if cid in seen:
+                raise ValueError(f"Duplicate completed cell {cid}; analyze the attempts separately")
+            seen.add(cid)
+        return
+
     conditions = {(r["protocol"], r.get("matrix_sha256"), r.get("sandbox_image_id")) for r in rows}
     if len(conditions) > 1:
         raise ValueError("Mixed experiment fingerprints or sandbox images; analyze each root separately")

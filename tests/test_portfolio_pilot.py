@@ -346,8 +346,20 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
                 {"project_open_count": 0, "project_close_write_count": 0},
             )[-1]
             res2 = await pilot.run_cell(bind, design=path, manifest=data, cell_id=swarm_cell["id"], out=self.out)
+            await axonhub_agent.close_clients()
         self.assertTrue(res2["complete"], res2["errors"])
         self.assertEqual(res2["finished"], {"Research01": "length", "Research02": "final_answer"})
+
+        # Verify --seal and multi-cell pilot report validation across different sizes/bundles.
+        seal_dir = self.root / "sealed-pilot"
+        first_seal = pilot.seal_completed(self.out, seal_dir, [cell["id"], swarm_cell["id"]])
+        self.assertEqual(first_seal, {"seal_dir": str(seal_dir.resolve()), "sealed": 2, "reused": 0})
+        second_seal = pilot.seal_completed(self.out, seal_dir, [cell["id"], swarm_cell["id"]])
+        self.assertEqual(second_seal, {"seal_dir": str(seal_dir.resolve()), "sealed": 0, "reused": 2})
+        targets = evidence.archive_targets(seal_dir)
+        rows = [analyze.analyze_cohort(p, include_scores=True, audit_turns=True) for p in targets]
+        evidence.validate_report(rows)
+        self.assertEqual({r["size_cell"]["id"] for r in rows}, {cell["id"], swarm_cell["id"]})
 
     @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
