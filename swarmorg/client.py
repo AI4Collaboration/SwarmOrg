@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 import httpx
 
-from swarmorg import prompt_cache
+from swarmorg import prompt_cache, traces
 from swarmorg.identity import ModelIdentityError
 from swarmorg.pilot_timing import record_admission, waiting
 from swarmorg.telemetry import AttemptTiming, count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
@@ -427,6 +427,13 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
     tcs: dict[int, dict[str, Any]] = {}
     call_indexes: dict[str, int] = {}
     usage = {}
+    provider = traces.current()
+    extras = {}
+    if provider is not None:
+        # Keep references to in-flight fragments until a complete message replaces them.
+        provider.update(usage=usage, partial=dict(content=content, reasoning=reasoning,
+                        reasoning_content=reasoning_content, reasoning_details=reasoning_details,
+                        refusal=refusal, tool_calls=tcs, extra=extras))
     timing.stage = "first_output"
     error = None
     saw_chunk = False
@@ -444,6 +451,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         saw_chunk = True
         if chunk.get("id"):
             rid = str(chunk["id"])
+            if provider is not None:
+                provider["id"] = rid
         if isinstance(chunk.get("service_tier"), str) and chunk["service_tier"]:
             service_tier = chunk["service_tier"]
         if chunk.get("model") is not None:
@@ -452,6 +461,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
                 model_conflict = True
             elif reported:
                 model = reported
+                if provider is not None:
+                    provider["model"] = model
         # Some gateways report prompt/cache details early, then completion
         # counts and cost in the trailer. These are snapshots, not deltas.
         if isinstance(chunk.get("usage"), dict):
@@ -471,6 +482,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         if c0.get("finish_reason"):
             finish = c0["finish_reason"]
             timing.stage = "trailer"
+        if provider is not None and c0.get("native_finish_reason"):
+            provider["native_finish_reason"] = c0["native_finish_reason"]
         delta = c0.get("delta")
         if not isinstance(delta, dict):
             continue
@@ -482,9 +495,21 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
             if isinstance(delta.get(key), str) and delta[key]:
                 parts.append(delta[key])
                 produced = True
-        if isinstance(delta.get("reasoning_details"), list):
-            reasoning_details.extend(delta["reasoning_details"])
-            produced |= any(delta["reasoning_details"])
+        if details := delta.get("reasoning_details"):
+            reasoning_details.extend(details if isinstance(details, list) else [details])
+            produced = True
+        for name in ("reasoning", "reasoning_content", "thinking", "thinking_blocks", "reasoning_summary"):
+            value = delta.get(name)
+            if isinstance(value, (list, dict)) or (name not in ("reasoning", "reasoning_content") and value):
+                extras.setdefault(name, []).extend(value if isinstance(value, list) else [value])
+                produced = True
+        if isinstance(delta.get("content"), list):
+            visible, thinking = traces.split_content(delta["content"])
+            content.extend(visible)
+            reasoning_details.extend(thinking)
+            produced |= bool(delta["content"])
+            if provider is not None:
+                provider.setdefault("content_blocks", []).extend(delta["content"])
         for tc in delta.get("tool_calls") or ():
             if not isinstance(tc, dict):
                 raise RequestRejected("Malformed streamed tool call")
@@ -542,6 +567,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         msg["refusal"] = "".join(refusal)
     if reasoning_details:
         msg["reasoning_details"] = reasoning_details
+    for key, values in extras.items():
+        msg[key] = [msg[key], *values] if key in msg else values
     if tcs:
         # A single source file can arrive in thousands of small deltas.
         # Join once per call instead of copying the growing prefix each time.
@@ -768,6 +795,7 @@ class ChatClient:
     @asynccontextmanager
     async def stream(self, url, raw, headers):
         async with self._client.stream("POST", url, content=raw, headers=headers) as response:
+            traces.response_headers(response)
             self._check_headers(response.headers)
             yield response
 
@@ -790,6 +818,7 @@ class ChatClient:
                                 return 200, resp.headers, await _parse_sse(resp, timing, on_stream_output), b""
                         return resp.status_code, resp.headers, None, await resp.aread()
                 resp = await self._client.post(url, content=raw, **options)
+                traces.response_headers(resp)
                 self._check_headers(resp.headers)
                 return resp.status_code, resp.headers, None, resp.content
         except asyncio.CancelledError:
@@ -877,6 +906,9 @@ class ChatClient:
                         routing = prompt_cache.routing_headers(self._routing, request_body, adapted)
                         http_start = perf_counter()
                         clock = AttemptTiming(http_start, round(1000 * (http_start - queued), 3))
+                        provider = traces.begin("chat/completions", adapted)
+                        if provider is not None:
+                            provider.update({k.lower(): v for k, v in routing.items() if k in prompt_cache.AXONHUB_HEADERS})
                         # Even on JSON fallback, observe the response status before
                         # reading the body so a broken HTTP 200 stays accountable.
                         cancelled = False
@@ -889,6 +921,8 @@ class ChatClient:
                             raise
                         finally:
                             http_end = perf_counter()
+                            if provider is not None:
+                                provider.update(status=status, cancelled=cancelled, **clock.metrics(http_end))
                             if attempts is not None:
                                 attempts.append(dict(status=status, cancelled=cancelled,
                                                      http_ms=round(1000 * (http_end - http_start), 3)))
@@ -903,6 +937,7 @@ class ChatClient:
                             raise
                         data = None
                 usage = data.get("usage") if isinstance(data, dict) else None
+                traces.chat_response(data)
                 if attempts is not None and isinstance(data, dict):
                     attempts[-1].update(usage=usage, service_tier=data.get("service_tier"))
                 error = data.get("error") if isinstance(data, dict) else None
@@ -973,6 +1008,8 @@ class ChatClient:
                 global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
             low = detail.lower()
+            if provider is not None:
+                provider["status"] = status
             if attempts is not None:
                 # A truncated 200 stream is a failed attempt, not a completed response.
                 attempts[-1]["status"] = status
@@ -995,6 +1032,8 @@ class ChatClient:
                 raise RetryExhausted(f"Request failed after {attempt} attempts ({status}): {detail[:400]}", delay)
             if attempts is not None:
                 attempts[-1]["backoff_ms"] = round(1000 * delay, 3)
+            if provider is not None:
+                provider["backoff_ms"] = round(1000 * delay, 3)
             if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
                 await self.budget._wait(delay)
 

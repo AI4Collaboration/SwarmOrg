@@ -18,15 +18,15 @@ GENERIC = "https://gateway.invalid/v1"
 
 
 class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
-    def test_shared_opening_ends_with_distinct_actor_identity(self):
+    def test_shared_opening_starts_with_distinct_actor_identity(self):
         inputs = build_cohort_inputs("open-cap-set", 128)
         common = set()
         for actor, (text,) in inputs["prompts"].items():
-            prefix, identity = text.rsplit("You are ", 1)
-            self.assertEqual(identity, f"{actor}, one of 128 participants.")
-            self.assertIn("/workspace/task.md", prefix)
-            self.assertIn("/workspace/candidate.json", prefix)
-            common.add(prefix)
+            identity, instructions = text.split("\n", 1)
+            self.assertEqual(identity, f"You are {actor}, one of 128 participants.")
+            self.assertIn("/workspace/task.md", instructions)
+            self.assertIn("/workspace/candidate.json", instructions)
+            common.add(instructions)
         self.assertEqual(len(common), 1)
 
     def test_hints_depend_on_catalog_and_gateway_not_credentials(self):

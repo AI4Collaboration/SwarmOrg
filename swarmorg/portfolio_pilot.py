@@ -252,8 +252,7 @@ def _status(root, manifest, cell, images, timings=None):
         overview["estimated_cost_usd"] = None if est.get("missing_usage_responses") else est.get("total_usd")
         overview["pricing_model"] = est.get("model")
         if "cot_summary" in summary:
-            overview["cot_turns"] = summary["cot_summary"].get("cot_turns", 0)
-            overview["total_turns"] = summary["cot_summary"].get("total_turns", 0)
+            overview.update(summary["cot_summary"])
         timings[cell["id"]] = overview
     if not summary["complete"]:
         return "incomplete"

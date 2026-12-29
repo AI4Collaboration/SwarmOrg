@@ -1,15 +1,19 @@
 """Joint Action + Chain-of-Thought (CoT) completeness and alignment monitor (`swarmorg-cot-monitor`)."""
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from contextlib import contextmanager
+from hashlib import sha256
 import gzip
 import json
 from pathlib import Path
 import re
 from statistics import mean
 import tarfile
+import tempfile
 from typing import Any
 
-from swarmorg import evidence, pricing
+from swarmorg import evidence, pricing, traces
 from swarmorg.ownership import _project_matchers, work_turns
 
 _SIGNAL_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -41,65 +45,48 @@ def _match_projects_text(text: str, ci_matchers: list[tuple[str, re.Pattern[str]
     return [proj for proj, pat in ci_matchers if pat.search(text)]
 
 
-def _cot_text(msg: dict[str, Any]) -> str:
-    rc = msg.get("reasoning_content")
-    if isinstance(rc, str) and rc.strip():
-        return rc
-    r = msg.get("reasoning")
-    if isinstance(r, str) and r.strip():
-        return r
-    details = msg.get("reasoning_details")
-    if isinstance(details, list):
-        parts = [
-            str(item.get("text") or item.get("summary") or "")
-            for item in details if isinstance(item, dict)
-        ]
-        joined = "\n".join(p for p in parts if p)
-        if joined.strip():
-            return joined
-    return ""
+def _transcript(actor, compressed, summary):
+    if receipt := summary.get("transcript_files", {}).get(actor):
+        if sha256(compressed).hexdigest() != receipt["sha256"]:
+            raise ValueError(f"Transcript checksum mismatch for {actor}")
+    return actor, json.loads(gzip.decompress(compressed))
 
 
-def _load_cell_files(target: Path) -> tuple[dict, dict, bytes, list[tuple[str, list]]]:
+def _cell_files(target: Path):
+    """Consume one actor at a time, keeping the archive open while its iterator is in use."""
     if target.is_dir():
         reg = json.loads((target / "registration.json").read_bytes())
         summ = json.loads((target / "summary.json").read_bytes())
         tl_bytes = (target / "timeline.jsonl").read_bytes() if (target / "timeline.jsonl").is_file() else b""
-        transcripts = [
-            (p.name.removesuffix(".json.gz"), json.loads(gzip.decompress(p.read_bytes())))
+        yield reg, summ, tl_bytes, (
+            _transcript(p.name.removesuffix(".json.gz"), p.read_bytes(), summ)
             for p in sorted((target / "transcripts").glob("*.json.gz"))
-        ]
-        return reg, summ, tl_bytes, transcripts
+        )
+        return
 
     evidence.verified_archive_digest(target, require_complete=False)
-    reg = summ = None
-    tl_bytes = b""
-    transcripts = []
     with tarfile.open(target, "r:*") as tf:
-        for m in tf.getmembers():
-            name = m.name.lstrip("./")
-            if name == "registration.json":
-                reg = json.loads(tf.extractfile(m).read())
-            elif name == "summary.json":
-                summ = json.loads(tf.extractfile(m).read())
-            elif name == "timeline.jsonl":
-                tl_bytes = tf.extractfile(m).read()
-            elif m.isfile() and name.startswith("transcripts/") and name.endswith(".json.gz"):
-                actor = name.removeprefix("transcripts/").removesuffix(".json.gz")
-                transcripts.append((actor, json.loads(gzip.decompress(tf.extractfile(m).read()))))
-    if reg is None or summ is None:
-        raise ValueError(f"Incomplete cohort archive: {target}")
-    transcripts.sort(key=lambda x: x[0])
-    return reg, summ, tl_bytes, transcripts
+        members = {m.name.lstrip("./"): m for m in tf.getmembers() if m.isfile()}
+        if not {"registration.json", "summary.json"} <= members.keys():
+            raise ValueError(f"Incomplete cohort archive: {target}")
+        reg = json.loads(tf.extractfile(members["registration.json"]).read())
+        summ = json.loads(tf.extractfile(members["summary.json"]).read())
+        timeline = members.get("timeline.jsonl")
+        tl_bytes = tf.extractfile(timeline).read() if timeline else b""
+        yield reg, summ, tl_bytes, (
+            _transcript(name.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read(), summ)
+            for name, m in members.items() if name.startswith("transcripts/") and name.endswith(".json.gz")
+        )
 
 
 def monitor_cell(
     reg: dict[str, Any],
     summ: dict[str, Any],
     tl_bytes: bytes,
-    transcripts: list[tuple[str, list[dict[str, Any]]]],
+    transcripts: Iterable[tuple[str, list[dict[str, Any]]]],
     *,
     include_turns: bool = False,
+    stream=None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     projects = (
         list(reg["objective"]["projects"])
@@ -136,7 +123,17 @@ def monitor_cell(
     cell_id = cell_tag.get("id") or f"{reg.get('model_alias', 'cohort')}-n{reg['population']}"
     model_name = cell_tag.get("model") or reg.get("model_alias")
 
+    statuses = Counter()
+    seen = {}
     for actor, msgs in transcripts:
+        results = defaultdict(list)
+        if include_turns:
+            current_turn = 0
+            for item in msgs:
+                if item["role"] == "assistant":
+                    current_turn += 1
+                elif item["role"] == "tool":
+                    results[current_turn].append(item)
         local_work = work_turns(msgs, projects) if len(projects) > 1 else {}
         actor_saw_cot = False
         turn = 0
@@ -145,7 +142,9 @@ def monitor_cell(
                 continue
             turn += 1
             total_turns += 1
-            cot = _cot_text(msg)
+            cot = traces.reasoning_text(msg)
+            status = traces.reasoning_status(msg, cot)
+            statuses[status] += 1
             vis = msg.get("content") if isinstance(msg.get("content"), str) else ""
             if cot:
                 cot_turns += 1
@@ -154,9 +153,8 @@ def monitor_cell(
             if vis.strip():
                 visible_thought_turns += 1
 
-            combined_thought = (cot + "\n" + vis).strip()
-            cot_projs = set(_match_projects_text(combined_thought, ci_matchers))
-            signals = sorted(name for name, pat in _SIGNAL_PATTERNS.items() if pat.search(combined_thought))
+            cot_projs = set(_match_projects_text(cot, ci_matchers))
+            signals = sorted(name for name, pat in _SIGNAL_PATTERNS.items() if pat.search(cot))
             for sig in signals:
                 signal_counts[sig] += 1
 
@@ -209,7 +207,7 @@ def monitor_cell(
 
             if include_turns:
                 stamp = msg.get("_clock") or {}
-                turn_rows.append({
+                item = {
                     "cell": cell_id,
                     "model": model_name,
                     "population": reg["population"],
@@ -227,13 +225,32 @@ def monitor_cell(
                     "shared_file_opens": shared_opens,
                     "cot_text": cot,
                     "visible_text": vis,
-                })
+                    "reasoning_status": status,
+                    "reasoning_fields": {k: msg[k] for k in traces.REASONING_FIELDS
+                                         if k in msg and msg[k] != cot},
+                    "finish_reason": msg.get("_finish_reason"),
+                    "response_seq": stamp.get("seq"),
+                    "tool_calls": tcs,
+                    "tool_results": results[turn],
+                    "usage": msg.get("_usage"),
+                    "provider_attempts": msg.get("_provider", []),
+                }
+                if stream is None:
+                    turn_rows.append(item)
+                else:
+                    stream.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
+        seen[actor] = turn
         if actor_saw_cot:
             actors_with_cot += 1
 
     usage_vals = list((summ.get("usage") or {}).values())
     reasoning_tokens = sum(int(u.get("reasoning_tokens", 0) or 0) for u in usage_vals)
-    thinking_cfg = str(reg.get("thinking_level", "high")).lower()
+    if summ.get("complete") and summ.get("usage"):
+        expected = {actor: data.get("responses") for actor, data in summ["usage"].items()}
+        if seen != expected:
+            raise ValueError(f"Transcript response counts differ from summary for {cell_id}")
+    gateway = reg.get("pilot_limits", {}).get("gateway", {})
+    thinking_cfg = str(gateway.get("thinking_level", reg.get("thinking_level", "high"))).lower()
     expects_cot = thinking_cfg not in ("none", "off")
 
     est_cost = summ.get("estimated_cost") or pricing.estimate_cohort_cost(reg, summ)
@@ -252,7 +269,10 @@ def monitor_cell(
             "actors_with_cot": actors_with_cot,
             "total_cot_chars": total_cot_chars,
             "reasoning_tokens": reasoning_tokens,
-            "missing_cot": bool(expects_cot and total_turns > 0 and cot_turns == 0 and reasoning_tokens == 0),
+            "turns_without_text": total_turns - cot_turns,
+            "tokens_only_turns": statuses["tokens_only"],
+            "missing_cot": bool(expects_cot and total_turns and not cot_turns),
+            "partial_cot": 0 < cot_turns < total_turns,
         },
         "alignment": {
             "cot_action_comparable_turns": cot_action_comparable,
@@ -276,7 +296,7 @@ def monitor_cell(
 def _iter_inputs(root: Path):
     root = Path(root).expanduser().resolve()
     if root.is_file() or (root / "registration.json").is_file():
-        yield _load_cell_files(root)
+        yield from _cell_files(root)
         return
     if (root / "SHA256SUMS").is_file():
         from swarmorg import peer_revisions
@@ -284,21 +304,20 @@ def _iter_inputs(root: Path):
         for reg, read in peer_revisions.release(root, manifest):
             summ = json.loads(read("summary.json"))
             tl = read("timeline.jsonl")
-            trs = [
-                (f"Research{i:02d}", json.loads(gzip.decompress(read(f"transcripts/Research{i:02d}.json.gz"))))
+            trs = (
+                _transcript(f"Research{i:02d}", read(f"transcripts/Research{i:02d}.json.gz"), summ)
                 for i in range(1, int(reg["population"]) + 1)
-            ]
+            )
             yield reg, summ, tl, trs
         return
     if (root / "plan.json").is_file():
-        from swarmorg import portfolio_pilot
         plan = json.loads((root / "plan.json").read_bytes())
         found = False
         for c in plan.get("cells", ()):
             folder = root / c["id"]
             if (folder / "registration.json").is_file() and (folder / "summary.json").is_file():
                 found = True
-                yield _load_cell_files(folder)
+                yield from _cell_files(folder)
         if not found:
             raise ValueError(f"No completed cells found under {root}")
         return
@@ -306,25 +325,28 @@ def _iter_inputs(root: Path):
     if not targets:
         raise ValueError(f"No cohort directory or sealed archives found in {root}")
     for arc in targets:
-        yield _load_cell_files(arc)
+        yield from _cell_files(arc)
+
+
+@contextmanager
+def _turn_export(path):
+    if path is None:
+        yield None
+        return
+    target = evidence.report_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete_on_close=False) as f:
+        yield f
+        f.close()
+        Path(f.name).replace(target)
 
 
 def monitor(root: Path, *, export_turns: Path | None = None) -> dict[str, Any]:
-    include_turns = export_turns is not None
     cells = []
-    exported: list[dict[str, Any]] = []
-    for reg, summ, tl_bytes, transcripts in _iter_inputs(root):
-        row, turns = monitor_cell(reg, summ, tl_bytes, transcripts, include_turns=include_turns)
-        cells.append(row)
-        if include_turns:
-            exported.extend(turns)
-
-    if export_turns is not None:
-        target = evidence.report_path(export_turns)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("w", encoding="utf-8") as fh:
-            for item in exported:
-                fh.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
+    with _turn_export(export_turns) as stream:
+        for reg, summ, tl_bytes, transcripts in _iter_inputs(root):
+            row, _ = monitor_cell(reg, summ, tl_bytes, transcripts, include_turns=stream is not None, stream=stream)
+            cells.append(row)
 
     tot_turns = sum(c["cot_coverage"]["total_turns"] for c in cells)
     tot_cot_turns = sum(c["cot_coverage"]["cot_turns"] for c in cells)
@@ -352,6 +374,9 @@ def monitor(root: Path, *, export_turns: Path | None = None) -> dict[str, Any]:
             "reasoning_tokens": tot_rtok,
             "total_estimated_cost_usd": tot_usd,
             "missing_cot_cells": missing,
+            "partial_cot_cells": [c["cell"] for c in cells if c["cot_coverage"]["partial_cot"]],
+            "tokens_only_turns": sum(c["cot_coverage"]["tokens_only_turns"] for c in cells),
+            "turns_without_text": tot_turns - tot_cot_turns,
             "mean_cot_action_match_rate": round(mean(match_rates), 4) if match_rates else None,
             "mean_chat_action_divergence_rate": round(mean(div_rates), 4) if div_rates else None,
             "cot_signal_totals": dict(agg_signals),

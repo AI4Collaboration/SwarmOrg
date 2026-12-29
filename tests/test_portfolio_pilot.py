@@ -82,6 +82,10 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
                                  ["send", "read"] if arm == "interactive" else [])
                 # N can affect addresses and the member count, never the task or role.
                 text = inp["prompts"]["Research01"][0]
+                label = "the only participant" if n == 1 else f"one of {n} participants"
+                for actor, (prompt,) in inp["prompts"].items():
+                    self.assertEqual(prompt.splitlines()[0], f"You are {actor}, {label}.")
+                    self.assertEqual(prompt.split("\n", 1)[1], text.split("\n", 1)[1])
                 self.assertNotIn(c["id"], text)
                 self.assertNotIn("seed", text)
                 if n > 1:

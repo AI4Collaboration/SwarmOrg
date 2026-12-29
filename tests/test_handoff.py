@@ -108,7 +108,8 @@ class HandoffTests(unittest.TestCase):
         self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
         self.enterContext(patch.dict(sys.modules, {"my_agent": SimpleNamespace(Agent=StubAgent)}))
         # Import the exact copyable example from a clean operator directory.
-        source = README.split("```" + "python\n", 1)[1].split("```", 1)[0]
+        guide = (ROOT / "docs/collection.md").read_text()
+        source = guide.split("```" + "python\n", 1)[1].split("```", 1)[0]
         (self.root / "my_adapter.py").write_text(source)
         self.enterContext(patch.object(sys, "path", [str(self.root), *sys.path]))
         self.enterContext(patch.dict(sys.modules))

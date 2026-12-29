@@ -13,7 +13,7 @@ import weakref
 
 import httpx
 
-from swarmorg import pilot_timing, prompt_cache, settings, telemetry
+from swarmorg import pilot_timing, prompt_cache, settings, telemetry, traces
 from swarmorg.client import (
     AUTH_FATAL, RESPONSE_ERRORS, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
     RequestRejected, RetryExhausted, RequestWindow, RunBudget, error_status,
@@ -186,20 +186,6 @@ def _record_step_telemetry(data: dict[str, Any], *, requested_tier=None) -> None
                             requested_tier=requested_tier, service_tier=data.get("service_tier"), **kw)
 
 
-def _extract_cot_fields(msg: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    rc = msg.get("reasoning_content")
-    r = msg.get("reasoning")
-    cot = rc if isinstance(rc, str) and rc else (r if isinstance(r, str) and r else "")
-    if cot:
-        out["reasoning_content"] = cot
-    if isinstance(r, str) and r:
-        out["reasoning"] = r
-    if isinstance(msg.get("reasoning_details"), list) and msg["reasoning_details"]:
-        out["reasoning_details"] = msg["reasoning_details"]
-    return out
-
-
 def _tool_input(raw):
     """Keep malformed arguments distinct from a valid zero-argument read()."""
     try:
@@ -211,6 +197,9 @@ def _tool_input(raw):
 
 async def _parse_messages(resp, usage):
     blocks: dict[int, dict[str, Any]] = {}
+    provider = traces.current()
+    if provider is not None:
+        provider.update(partial=blocks, usage=usage)
     stop_reason: str | None = None
     served_model: str | None = None
     saw_message_stop = False
@@ -229,6 +218,8 @@ async def _parse_messages(resp, usage):
         if etype == "message_start":
             m = ev.get("message") or {}
             served_model = m.get("model")
+            if provider is not None:
+                provider.update(id=m.get("id"), model=served_model)
             for k, v in (m.get("usage") or {}).items():
                 if v is not None:
                     usage[k] = v
@@ -245,6 +236,8 @@ async def _parse_messages(resp, usage):
                 blocks[idx] = {"type": "text", "text": [cb.get("text", "")]}
             elif btype == "tool_use":
                 blocks[idx] = {**cb, "_json": []}
+            elif provider is not None:
+                provider.setdefault("other_blocks", {})[idx] = cb
             pilot_timing.heartbeat()
         elif etype == "content_block_delta":
             idx = int(ev["index"])
@@ -260,9 +253,15 @@ async def _parse_messages(resp, usage):
                     cur["text"].append(dl.get("text", ""))
                 elif dtype == "input_json_delta":
                     cur["_json"].append(dl.get("partial_json", ""))
+                elif provider is not None:
+                    provider.setdefault("other_deltas", []).append([idx, dl])
+            elif provider is not None:
+                provider.setdefault("other_deltas", []).append([idx, dl])
             pilot_timing.heartbeat()
         elif etype == "message_delta":
             stop_reason = (ev.get("delta") or {}).get("stop_reason") or stop_reason
+            if provider is not None:
+                provider["finish_reason"] = stop_reason
             for k, v in (ev.get("usage") or {}).items():
                 if v is not None:
                     usage[k] = v
@@ -288,6 +287,11 @@ async def _parse_messages(resp, usage):
             return None, [], served_model, None
         raw_json = "".join(b.pop("_json"))
         b["input"] = _tool_input(raw_json or b.get("input", {}))
+        if provider is not None and raw_json and b["input"] == {"_invalid_arguments": True}:
+            provider.setdefault("invalid_tool_inputs", []).append(raw_json)
+    if provider is not None:
+        provider["blocks"] = ordered
+        provider.pop("partial")
     return stop_reason, ordered, served_model, None
 
 
@@ -301,6 +305,7 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
         global_scope = False
         async with client.admit(len(raw) // 4 + 2000, attempt) as epochs:
             t0 = perf_counter()
+            provider = traces.begin("messages", payload)
             try:
                 async with asyncio.timeout(client.request_timeout), client.stream(url, raw, headers) as resp:
                     response_headers = resp.headers
@@ -332,12 +337,17 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                             await client.accept(epochs, response_headers)
                             return stop, blocks, usage, served, round(1000 * (perf_counter() - t0), 3)
             except asyncio.CancelledError:
+                if provider is not None:
+                    provider["cancelled"] = True
                 _record_step_telemetry(dict(http_ms=1000 * (perf_counter() - t0), status=None,
                                             usage=usage, cancelled=True))
                 raise
             except RESPONSE_ERRORS as exc:
                 detail, status = f"{type(exc).__name__}: {exc}", None
                 global_scope = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+            finally:
+                if provider is not None:
+                    provider.update(status=status, http_ms=round(1000 * (perf_counter() - t0), 3))
 
         timing = dict(http_ms=round(1000 * (perf_counter() - t0), 3), status=status, usage=usage)
         low = detail.lower()
@@ -346,6 +356,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                                            transport_fault=status is None, global_scope=global_scope)
             if attempt < client.max_retries:
                 timing["backoff_ms"] = round(1000 * delay, 3)
+                if provider is not None:
+                    provider["backoff_ms"] = timing["backoff_ms"]
             _record_step_telemetry(timing)
             if attempt == client.max_retries:
                 raise RetryExhausted(f"Messages failed after {attempt} attempts: {detail[:300]}", delay)
@@ -363,9 +375,9 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                 and attempt < client.max_retries and any(k in low for k in ("adaptive", "output_config", "display"))):
             use_budget_fallback = True
             budget_tok = max(1024, min(16384, payload["max_tokens"] // 2))
-            fallback = dict(payload, thinking={"type": "enabled", "budget_tokens": budget_tok})
-            fallback.pop("output_config", None)
-            raw = json.dumps(fallback, ensure_ascii=False, separators=(",", ":")).encode()
+            payload = dict(payload, thinking={"type": "enabled", "budget_tokens": budget_tok})
+            payload.pop("output_config", None)
+            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
             continue
         if any(w in low for w in ("content_filter", "usage policy", "safety", "blocked")):
             raise ContentFilterError(detail[:300])
@@ -546,6 +558,9 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             for attempt in attempts:
                 _record_step_telemetry(attempt, requested_tier=tier)
         if not attempts:
+            if traces.current() is None:
+                traces.begin("chat/completions", req)
+                traces.chat_response(data)
             _record_step_telemetry(data, requested_tier=tier)
         reported = data.get("model")
         if not isinstance(reported, str) or reported not in expected:
@@ -555,7 +570,13 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         choice = data["choices"][0]
         finish = choice.get("finish_reason")
         msg = choice["message"]
-        cot_meta = {**_extract_cot_fields(msg), "adapter_model": reported}
+        cot_meta = {k: msg[k] for k in traces.REASONING_FIELDS if msg.get(k)}
+        cot_meta["adapter_model"] = reported
+        if isinstance(msg.get("content"), list):
+            visible, thinking = traces.split_content(msg["content"])
+            if thinking:
+                cot_meta.setdefault("thinking_blocks", thinking)
+            msg = dict(msg, content="".join(visible))
         if finish in ("length", "content_filter"):
             return {"finish_reason": finish, "content": msg.get("content"), **cot_meta}
         tcs = msg.get("tool_calls") or []

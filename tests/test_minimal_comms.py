@@ -227,7 +227,10 @@ class MinimalSettings(unittest.TestCase):
                 self.assertEqual(common.setdefault(tuple(c["portfolio_tasks"]), visible), visible)
                 files = material["startup"][A]
                 prompt, = material["prompts"][A]
-                self.assertEqual(prompt.splitlines()[0], "Work together to maximize one score across equally weighted projects.")
+                self.assertEqual(prompt.splitlines()[:2], [
+                    f"You are {A}, one of 8 participants.",
+                    "Work together to maximize one score across equally weighted projects.",
+                ])
                 for other in material["actors"]:
                     self.assertEqual(material["prompts"][other], [prompt.replace(A, other)])
                     self.assertEqual(material["startup"][other], files)

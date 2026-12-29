@@ -10,7 +10,7 @@ from swarmorg.comms import MINIMAL_INFO
 from swarmorg.increments import baseline_for
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.scoring import checked_verdict
-from swarmorg.tasks import PROJECT, TASKS
+from swarmorg.tasks import PROJECT, TASKS, member_prompts
 
 KEY = "portfolio"
 SCHEMA = "swarmorg-portfolio-v2"
@@ -216,9 +216,9 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         "A final answer ends your participation.\n"
     )
     goal = ("Maximize" if solo else "Work together to maximize") + " one score across equally weighted projects."
-    timing = (f"You have up to {turns} turns and {seconds:g} seconds from the start. "
-              f"Each bash command times out after {timeout:g} seconds. A final answer ends your participation.")
-    common = f"{goal}\n{timing}\n\n"
+    timing = (f"You have up to {turns} turns and {seconds:g} seconds total. "
+              f"Bash times out after {timeout:g}s per command. A final answer ends your participation.")
+    common = f"{goal}\n{timing}\n"
     if inline_brief:
         for path in ("/workspace/task.md", "/workspace/environment.txt"):
             common += f"{path}\n{files[path]}\n"
@@ -226,13 +226,15 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         sources = ("Briefs for projects open at the start are in /workspace/<ID>.md. "
                    "Use project_status(task=ID) when later projects open."
                    if cfg["release_seconds"] else
-                   "Briefs are in /workspace/<ID>.md or available via project_status(task=ID).")
-        common += "\n".join(index) + "\n\n"
+                   "Read /workspace/<ID>.md or call project_status(task=ID).")
+        if shared:
+            common += f"/workspace is private. {PROJECT} is shared.\n"
+        common += "\n" + "\n".join(index) + "\n\n"
         common += (
             f"{sources}\n"
-            "submit_evaluation(task=ID) snapshots your private file. Each project's best public result "
-            "delivered by the deadline determines which version counts. Code is graded on unseen cases.\n"
-            f"A project is accepted at its target (50 public points). {cutoff}\n\n"
+            "Submit with submit_evaluation(task=ID). Each project's best public result delivered by "
+            "the deadline selects the final version. Code is graded on unseen cases.\n"
+            f"Acceptance requires 50 public points. {cutoff}"
         )
     opening = {"startup": files, "repository": remote, "objective": objective, "comms_mode": comms_mode}
     delayed = {task: sha256(OBJECTIVES[task].instructions(submit_path=project["path"]).encode()).hexdigest()
@@ -242,8 +244,7 @@ def build_inputs(objective, population, *, turns, timeout, seconds, comms_mode="
         opening["delayed_brief_sha256"] = delayed
     return {"task_id": KEY, "domain": "Multiple projects", "objective": objective, "population": population,
             "actors": actors, "comms_mode": comms_mode, "startup": {a: files.copy() for a in actors},
-            "prompts": {a: [common + (f"You are {a}, the only participant." if solo else
-                                      f"You are {a}, one of {population} participants.")] for a in actors},
+            "prompts": member_prompts(actors, common),
             "project_artifacts": {}, "initial_project_sha256": {}, "repository": remote,
             "opening_sha256": sha256(json.dumps(opening, sort_keys=True).encode()).hexdigest()}
 

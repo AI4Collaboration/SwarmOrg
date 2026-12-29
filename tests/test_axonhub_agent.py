@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from swarmorg import axonhub_agent as agent, environment, pilot_timing
+from swarmorg import axonhub_agent as agent, environment, pilot_timing, traces
 from swarmorg.client import ActorRequest, RequestRejected
 from swarmorg.identity import ModelIdentityError
 from swarmorg.pilot_scheduler import StepLimits
@@ -90,7 +90,8 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["x-api-key"], "test-only")
             if len(self.sent) == 1:
                 # A stop marker alone cannot turn a missing tool block into a final answer.
-                return messages(reason="tool_use")
+                return messages(dict(type="content_block_start", index=0,
+                                     content_block=dict(type="thinking", thinking="partial")), reason="tool_use")
             return messages(
                 dict(type="content_block_start", index=0, content_block=dict(type="tool_use", name="send", id="a")),
                 *(dict(type="content_block_delta", index=0,
@@ -102,15 +103,20 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         terra, _ = await self.pilot(limits, respond)
         limits.budget._wait = pause
         async with asyncio.timeout(3):
-            with self.clock.step("A", 1):
+            with self.clock.step("A", 1), traces.capture() as attempts:
                 first = asyncio.create_task(opus("A", "first", {})([]))
                 await sleeping.wait()
                 self.assertEqual(limits.shared.stats["inflight"], 0)
-                with self.clock.step("B", 1):
+                with self.clock.step("B", 1), traces.capture() as other:
                     self.assertEqual((await terra("B", "second", {})([]))["final"], "done")
                 resume.set()
                 self.assertEqual((await first)["actions"], [("send", dict(to="B", body=body))])
         self.assertEqual(self.sent[0], self.sent[2])
+        self.assertEqual([a["status"] for a in attempts], [None, 200])
+        self.assertEqual(attempts[0]["partial"][0]["thinking"], "partial")
+        self.assertEqual(attempts[1]["blocks"][0]["input"]["body"], body)
+        self.assertEqual([a["protocol"] for a in other], ["chat/completions"])
+        self.assertNotIn("test-only", json.dumps(attempts + other))
         self.assertEqual(native.stats["incomplete_streams"], 1)
         for window in (limits.shared, limits.local["opus"]):
             self.assertGreater(window.delay(0), 0)
@@ -154,16 +160,22 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         make, client = await self.pilot(limits, respond)
         client.budget._wait = pause
         async with asyncio.timeout(3):
-            with self.clock.step("A", 1):
+            with self.clock.step("A", 1), traces.capture() as attempts:
                 first = asyncio.create_task(make("A", "A", {})([]))
                 await sleeping.wait()
                 for window in (limits.shared, limits.local["terra"]):
                     self.assertEqual(window.stats["inflight"], 0)
-                with self.clock.step("B", 1):
+                with self.clock.step("B", 1), traces.capture() as other:
                     self.assertEqual((await make("B", "B", {})([]))["final"], "done")
                 resume.set()
                 self.assertEqual((await first)["actions"], [("read", {})])
         self.assertEqual([r["messages"][0]["content"] for r in self.sent], ["A", "B", "A"])
+        self.assertEqual([a["status"] for a in attempts], [None, 200])
+        self.assertEqual(attempts[0]["message"]["tool_calls"][0]["id"], "partial")
+        self.assertEqual(attempts[1]["message"]["tool_calls"][0]["id"], "abc")
+        self.assertEqual(attempts[1]["request"]["reasoning_effort"], "high")
+        self.assertEqual(len(other), 1)
+        self.assertNotIn("partial", json.dumps(other))
         self.assertEqual(self.sent[0], self.sent[2])
         self.assertEqual([r["service_tier"] for r in self.sent], ["priority"] * 3)
         self.assertEqual(client.stats["retries"], 1)

@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from swarmorg import prompt_cache
+from swarmorg import prompt_cache, traces
 from swarmorg.async_shell import AsyncShell
 from swarmorg.client import (
     ActorRequest, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RetryExhausted,
@@ -94,6 +94,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     adapter_models: Counter[str] = Counter()
     cot_turns_by_actor: Counter[str] = Counter()
     cot_chars_by_actor: Counter[str] = Counter()
+    reasoning_status = Counter()
     _, _cohort_rate, _ = lookup_rate(resolve_cohort_model(registration))
     live_cost: dict[str, Any] = {
         "uncached_input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0,
@@ -223,7 +224,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         # Only the private evidence copy carries timestamps. Never feed clock
         # metadata back into a model's messages or into the repeat detector.
-        transcript = list(msgs)
+        transcript = traces.Transcript(tr_dir / f"{actor}.json.gz", msgs)
         req = ActorRequest(model=registration["model"], tools=tools, messages=msgs, stream=True,
                            on_stream_output=on_stream_output,
                            stream_options={"include_usage": True}, max_tokens=int(registration["max_output_tokens"]),
@@ -245,8 +246,16 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 finally:
                     pending_arrivals -= 1
             while counts["responses"] < max_turns:
-                with clock.step(actor, counts["responses"] + 1) if clock else nullcontext() as sample:
-                    data = await client.chat_completion(req)
+                turn = counts["responses"] + 1
+                with traces.capture() as attempts:
+                    try:
+                        with clock.step(actor, turn) if clock else nullcontext() as sample:
+                            data = await client.chat_completion(req)
+                    except (asyncio.CancelledError, Exception) as exc:
+                        # No response reached the agent. Preserve the failed step separately from its turns.
+                        transcript.append(dict(role="interrupted", turn=turn, error=type(exc).__name__,
+                                               _provider=attempts, _timing=sample))
+                        raise
                 choice = data["choices"][0]
                 msg = choice["message"]
                 msgs.append(msg)
@@ -256,18 +265,13 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 finish = choice.get("finish_reason")
                 stamp = timeline.record("response", actor, counts["responses"], finish_reason=finish)
                 last_activity = time.monotonic()
-                transcript.append({**msg, "_clock": stamp})
-                _cot_text = msg.get("reasoning_content") or msg.get("reasoning")
-                if not isinstance(_cot_text, str) or not _cot_text.strip():
-                    _cot_text = ""
-                    if isinstance(msg.get("reasoning_details"), list):
-                        _cot_text = "".join(
-                            str(d.get("text") or d.get("summary") or "")
-                            for d in msg["reasoning_details"] if isinstance(d, dict)
-                        )
-                if _cot_text.strip():
+                saved = traces.assistant(msg, data, stamp, attempts)
+                transcript.append(saved)
+                cot = traces.reasoning_text(saved)
+                reasoning_status[traces.reasoning_status(saved, cot)] += 1
+                if cot:
                     cot_turns_by_actor[actor] += 1
-                    cot_chars_by_actor[actor] += len(_cot_text.strip())
+                    cot_chars_by_actor[actor] += len(cot)
                 if isinstance(data.get("_adapter_model"), str) and data["_adapter_model"]:
                     adapter_models[data["_adapter_model"]] += 1
                     if _cohort_rate is None and len(adapter_models) == 1:
@@ -319,19 +323,24 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 # Do not retry a partially executed turn: a sibling may already have
                 # written a file or delivered a message. Keep replies in call order.
                 turn_label = f"{counts['responses']}/{max_turns}"
+                paired = []
                 if len(calls) == 1 or service:
                     # The same response may write, submit, then overwrite a file.
                     # Different members and the evaluation service still run concurrently.
-                    paired = [await _one(actor, call, turn_label, last=i == len(calls) - 1)
-                              for i, call in enumerate(calls)]
+                    for i, call in enumerate(calls):
+                        result = await _one(actor, call, turn_label, last=i == len(calls) - 1)
+                        paired.append(result)
+                        transcript.append(traces.tool(result))
                 else:
-                    async with asyncio.TaskGroup() as group:
-                        pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
-                    paired = [task.result() for task in pending]
-                for raw, reply, stamp in paired:
-                    msgs.append(reply)
-                    metadata = {"_message_ids": raw["_message_ids"]} if "_message_ids" in raw else {}
-                    transcript.append({**reply, "_clock": stamp, **metadata})
+                    pending = []
+                    try:
+                        async with asyncio.TaskGroup() as group:
+                            pending = [group.create_task(_one(actor, call, turn_label)) for call in calls]
+                    finally:
+                        paired = [t.result() for t in pending if not t.cancelled() and t.exception() is None]
+                        for result in paired:
+                            transcript.append(traces.tool(result))
+                msgs.extend(reply for _, reply, _ in paired)
                 if service:
                     service.notice(actor, counts["responses"])
                 if repeat_limit:
@@ -377,7 +386,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                     await shell.drain(actor)
             finally:
                 exits[actor] = {**timeline.record("exit", actor, counts["responses"], **detail), **detail}
-                saves[actor] = asyncio.create_task(asyncio.to_thread(_save_gzip, tr_dir / f"{actor}.json.gz", transcript))
+                saves[actor] = transcript.finish()
             if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 
@@ -450,9 +459,12 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         if isinstance(final_meta, Exception):
             errors["export_final"] = str(final_meta)
             final_meta = {}
+        transcript_files = {}
         for name, result in zip(saves, saved):
             if isinstance(result, BaseException):
                 errors[f"save_{name}"] = repr(result)
+            elif name in usage:
+                transcript_files[name] = result
 
     if reason == "transient_error" and any(k == "export_final" or k.startswith("save_") for k in errors):
         reason = "export_error"
@@ -470,6 +482,8 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         "total_cot_chars": sum(cot_chars_by_actor.values()),
         "reasoning_tokens": sum(v["reasoning_tokens"] for v in usage.values()),
         "actors_with_cot": sum(1 for v in cot_turns_by_actor.values() if v > 0),
+        "tokens_only_turns": reasoning_status["tokens_only"],
+        "turns_without_text": _tot_turns - _tot_cot,
     }
     base_summary = {
         "complete": not errors and reason == "all_finished" and len(finished) == population,
@@ -480,7 +494,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         "served_models": dict(served_models),
         **({"adapter_models": dict(adapter_models)} if adapter_models else {}),
         "messages": bus.total_messages, "final": final_meta,
-        "cot_summary": cot_summary,
+        "cot_summary": cot_summary, "transcript_files": transcript_files,
         **({"portfolio": service.summary()} if service else {}),
         **({"timing": clock.report({a: v["responses"] for a, v in usage.items()})} if clock else {}),
     }

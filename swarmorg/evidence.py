@@ -61,6 +61,11 @@ def require_complete_source(folder: Path, summary: dict, expected_model: dict | 
         path = folder / name
         if not path.is_file() or path.is_symlink() or not path.stat().st_size:
             raise ValueError(f"Missing evidence for completed attempt: {path}; restore before resuming")
+    if "transcript_files" in summary:
+        for actor in stops:
+            path = folder / "transcripts" / f"{actor}.json.gz"
+            if path.stat().st_size != summary["transcript_files"].get(actor, {}).get("bytes"):
+                raise ValueError(f"Transcript size mismatch: {path}")
     registration = json.loads((folder / "registration.json").read_bytes())
     if (registration.get("clock") != CLOCK or not summary.get("timeline_events")
             or "project_open_count" not in summary.get("final", {})
@@ -81,7 +86,8 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
         raise FileExistsError(f"Refusing to replace archive or manifest for {stem}")
     if require_complete:
         # Automatic seals must have a complete export, including after a scratch remount.
-        require_complete_source(src, json.loads((src / "summary.json").read_bytes()))
+        summary = json.loads((src / "summary.json").read_bytes())
+        require_complete_source(src, summary)
     # Pack small metadata members first so streaming analyzers can stop before large project/transcript payloads.
     head = ("registration.json", "summary.json", "final_state.json.gz", "comms.json.gz", JOURNAL, TIMELINE)
     rank = {name: i for i, name in enumerate(head)}
@@ -89,6 +95,10 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     ordered = sorted(files, key=lambda name: (rank.get(name, len(head)), name))
     with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files)))) as pool:
         inv = dict(zip(ordered, pool.map(file_sha256, (files[name] for name in ordered)), strict=True))
+    if require_complete:
+        for actor, receipt in summary.get("transcript_files", {}).items():
+            if inv.get(f"transcripts/{actor}.json.gz") != receipt["sha256"]:
+                raise ValueError(f"Transcript checksum mismatch: {src.name}/{actor}")
     # A previous compressor may have left a partial file. Never truncate it.
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)

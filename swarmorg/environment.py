@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from swarmorg import pilot_timing, portfolio, run as runner, settings
+from swarmorg import pilot_timing, portfolio, run as runner, settings, traces
 
 
 def _config(tasks, config, population):
@@ -38,12 +38,7 @@ def preview(*, tasks, config, population=8):
 
 
 def _attach_cot(message: dict, payload: dict) -> None:
-    for key in ("reasoning", "reasoning_content"):
-        val = payload.get(key)
-        if isinstance(val, str) and val:
-            message[key] = val
-    if isinstance(payload.get("reasoning_details"), list) and payload["reasoning_details"]:
-        message["reasoning_details"] = payload["reasoning_details"]
+    message.update({k: payload[k] for k in traces.REASONING_FIELDS if payload.get(k)})
 
 
 class _Adapter:

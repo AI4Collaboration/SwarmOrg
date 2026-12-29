@@ -10,6 +10,11 @@ PROJECT = "/var/tmp/exports/project"
 TASKS = tuple(OBJECTIVES)
 
 
+def member_prompts(actors, instructions):
+    identity = "the only participant" if len(actors) == 1 else f"one of {len(actors)} participants"
+    return {actor: [f"You are {actor}, {identity}.\n{instructions}"] for actor in actors}
+
+
 def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None = None,
                         command_timeout: int | float | None = None, comms_mode: str = "native",
                         minimal_comms: bool = False) -> dict:
@@ -61,7 +66,6 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "/workspace/interfaces.txt": iface_txt,
     }
     startup = {a: files.copy() for a in actors}
-    # Keep the instructions identical up to the participant-specific suffix.
     ending = ("A final answer ends your participation and message access.\n\n"
               f"/workspace is private. {PROJECT} is shared. "
               f"You can message {actors[0]} through {actors[-1]}.\n")
@@ -72,7 +76,6 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         f"{turn_line}{timeout_line}"
         f"{ending}"
     )
-    prompts = {a: [common + f"You are {a}, one of {population} participants."] for a in actors}
     return {
         "task_id": task_id,
         "domain": spec.domain,
@@ -82,7 +85,7 @@ def build_cohort_inputs(task_id: str, population: int, *, max_turns: int | None 
         "population": population,
         "actors": actors,
         "startup": startup,
-        "prompts": prompts,
+        "prompts": member_prompts(actors, common),
         "project_artifacts": project,
         "initial_project_sha256": {k: sha256(v.encode()).hexdigest() for k, v in project.items()},
         "opening_sha256": sha256(json.dumps({"startup": startup, "project": project, "comms_mode": comms_mode}, sort_keys=True).encode()).hexdigest(),

@@ -100,6 +100,7 @@ def _matrix_digest(cfg):
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
     inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
+        "traces.py",
     )]
     if objective := _portfolio(cfg):
         if cfg.get("portfolio_inline_brief"):

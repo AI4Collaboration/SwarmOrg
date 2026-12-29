@@ -1357,6 +1357,49 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(list((self.root / "test/transcripts").glob("*.json.gz"))), 2)
         self.sandbox.close.assert_called_once()
 
+    async def test_cancel_mid_stream_keeps_private_fragments_without_an_extra_turn(self):
+        streaming = asyncio.Event()
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"model":"mock","id":"partial-id","choices":[{"delta":{"reasoning":"abc"}}]}\n\n'
+                streaming.set()
+                await asyncio.Event().wait()
+
+        async def respond(request):
+            messages = json.loads(request.content)["messages"]
+            self.assertNotIn("_provider", str(messages))
+            if messages[0]["content"].startswith("You are Research01,"):
+                if len(messages) == 1:
+                    return httpx.Response(200, json=answer(command="pwd", reason="tool_calls"))
+                return httpx.Response(200, stream=Interrupted(), headers={
+                    "content-type": "text/event-stream", "x-request-id": "req-12", "set-cookie": "secret"})
+            return httpx.Response(200, json=answer())
+
+        client = self.client(max_inflight=2)
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.sandbox.exec_command.return_value = {"exit_code": 0, "stdout": "here"}
+        job = asyncio.create_task(self.run_one(client.chat_completion))
+        await asyncio.wait_for(streaming.wait(), timeout=3)
+        job.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await job
+        root = self.root / "test"
+        summary = json.loads((root / "summary.json").read_bytes())
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["usage"]["Research01"]["responses"], 1)
+        data = gzip.decompress((root / "transcripts/Research01.json.gz").read_bytes())
+        self.assertNotIn(b"secret", data)
+        msgs = json.loads(data)
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "interrupted"])
+        self.assertEqual(msgs[-1]["turn"], 2)
+        attempt, = msgs[-1]["_provider"]
+        self.assertEqual(attempt["partial"]["reasoning"], ["abc"])
+        self.assertTrue(attempt["cancelled"])
+        self.assertEqual(attempt["x-request-id"], "req-12")
+        self.assertEqual(attempt["id"], "partial-id")
+
     async def test_completed_archive_cannot_hide_a_previous_deadline(self):
         rows = self.plan(tasks=["open-cap-set"])
         with patch.object(ChatClient, "chat_completion", return_value=answer()):

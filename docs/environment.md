@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [Schedule](../examples/size-pilot.json) · [Budget](../examples/portfolio-main.json)
 
-Each team has one objective across three equally weighted projects. Members receive the same instructions apart from their ID. Each has a private workspace. Members choose projects, methods and collaborators. The environment records what they actually submit and use.
+Each team has one objective across three equally weighted projects. The first line identifies the member, for example `You are Research01, one of 64 participants.` The single-agent baseline opens with `You are Research01, the only participant.` The shared instructions give the objective, budget, workspace, projects and submission rules. Members choose projects, methods and collaborators.
 
 ## Tasks
 

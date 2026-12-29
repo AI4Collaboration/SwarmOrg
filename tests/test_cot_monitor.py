@@ -56,7 +56,7 @@ class CotMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
             if not has_tool_res:
                 events = [
-                    {"type": "message_start", "message": {"model": "anthropic/claude-opus-5.6",
+                    {"type": "message_start", "message": {"model": "anthropic/claude-opus-5.6", "id": "m1",
                                                           "usage": {"input_tokens": 100, "cache_read_input_tokens": 60}}},
                     {"type": "content_block_start", "index": 0,
                      "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
@@ -65,6 +65,8 @@ class CotMonitorTests(unittest.IsolatedAsyncioTestCase):
                                "thinking": "open-cap-set is crowded; I will split and inspect /var/tmp/exports/project for adrs-txn-scheduling."}},
                     {"type": "content_block_delta", "index": 0,
                      "delta": {"type": "signature_delta", "signature": "sig-turn-1"}},
+                    {"type": "content_block_start", "index": 3,
+                     "content_block": {"type": "redacted_thinking", "data": "opaque-binary"}},
                     {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
                     {"type": "content_block_delta", "index": 1,
                      "delta": {"type": "text_delta", "text": "Checking txn-scheduling files."}},
@@ -175,3 +177,92 @@ class CotMonitorTests(unittest.IsolatedAsyncioTestCase):
         exported_rows = [json.loads(l) for l in turns_jsonl.read_text().splitlines()]
         self.assertEqual(len(exported_rows), 8)
         self.assertTrue(all(r["cot_chars"] > 0 and r["cot_text"] for r in exported_rows))
+        self.assertTrue(all(r["reasoning_status"] == "text" for r in exported_rows))
+        first = {r["model"]: r for r in exported_rows if r["actor"] == "Research01" and r["turn"] == 1}
+        native, = first["opus"]["provider_attempts"]
+        self.assertEqual(native["id"], "m1")
+        self.assertEqual(native["blocks"][0]["signature"], "sig-turn-1")
+        self.assertEqual(native["blocks"][3]["data"], "opaque-binary")
+        self.assertNotIn("opaque-binary", first["opus"]["cot_text"])
+        self.assertEqual(native["request"]["output_config"], {"effort": "high"})
+        chat = first["astra"]
+        self.assertEqual(chat["provider_attempts"][0]["message"]["tool_calls"][0]["id"], "c1")
+        self.assertEqual(chat["tool_calls"][0]["id"], chat["tool_results"][0]["tool_call_id"])
+        self.assertIn("_message_ids", chat["tool_results"][0])
+        self.assertTrue(json.loads(chat["tool_results"][0]["content"])["ok"])
+        self.assertNotIn("fixture-key", turns_jsonl.read_text())
+        self.assertNotIn("_provider", json.dumps(anthropic_payloads))
+        self.assertEqual(cot_monitor.monitor(self.out)["summary"], report["summary"])
+
+        # Refuse a same-size modification before sealing or replacing a previous valid export.
+        path = self.out / opus_cell["id"] / "transcripts" / "Research01.json.gz"
+        blob = path.read_bytes()
+        path.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            pilot.seal_completed(self.out, self.root / "another-seal", [opus_cell["id"]])
+        previous = turns_jsonl.read_bytes()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            cot_monitor.monitor(self.out, export_turns=turns_jsonl)
+        self.assertEqual(turns_jsonl.read_bytes(), previous)
+        path.write_bytes(blob[:-1])
+        with self.assertRaisesRegex(ValueError, "size mismatch"):
+            pilot.check(manifest, self.out)
+
+    async def test_structured_summary_tokens_only_and_missing_fields_are_distinct(self):
+        manifest = pilot.plan(self.design_path)
+        solo = [c for c in manifest["cells"] if c["population"] == 1 and c["model"] == "astra"][:2]
+        long_text = "项目🎯" * 20000
+        chunks = [
+            {"id": "resp_1", "model": "openai/gpt-6.3-astra",
+             "choices": [{"delta": {"reasoning": {"summary": [{"text": long_text}]}}}]},
+            {"choices": [{"delta": {"reasoning": [{"text": "end"}], "tool_calls": [
+                {"index": 0, "id": "upstream-42", "type": "function",
+                 "function": {"name": "bash", "arguments": '{"command":"ls"}'}}]},
+                "finish_reason": "tool_calls"}]},
+        ]
+        tokens_only = {"model": "openai/gpt-6.3-astra", "usage": {
+            "prompt_tokens": 14, "completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 8}},
+            "choices": [{"message": {"role": "assistant", "content": "I will split work.",
+                                     "reasoning_details": [{"type": "reasoning.encrypted", "data": "opaque"}]},
+                         "finish_reason": "stop"}]}
+
+        def send(request, **kwargs):
+            body = json.loads(request.content)
+            self.assertTrue(body["messages"][0]["content"].startswith("You are Research01, the only participant."))
+            if len(body["messages"]) == 1 and send.first:
+                send.first = False
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      content="".join(f"data: {json.dumps(x)}\n\n" for x in chunks))
+            if len(body["messages"]) > 1:
+                self.assertEqual(body["messages"][-1]["tool_call_id"], "upstream-42")
+                self.assertNotIn("_provider", request.content.decode())
+                self.assertNotIn("summary", json.dumps(body["messages"]))
+            return httpx.Response(200, json=tokens_only)
+
+        send.first = True
+        def bind(model, seed, bundle):
+            return lambda *args: axonhub_agent.make_agent(*args, model=model, seed=seed, bundle=bundle)
+
+        self.addAsyncCleanup(axonhub_agent.close_clients)
+        with patch.dict("os.environ", {"OPENAI_BASE_URL": "https://gateway.invalid/v1",
+                                       "OPENAI_API_KEY": "private-credential"}, clear=True), \
+             patch.object(httpx.AsyncClient, "send", side_effect=send), \
+             patch.object(run, "SwarmOrgSandbox") as sb_cls, \
+             patch.object(run, "sandbox_budget_mb", return_value=64 * 1024):
+            self._mock_sandbox(sb_cls)
+            for cell in solo:
+                result = await pilot.run_cell(bind, design=self.design_path, manifest=manifest,
+                                              cell_id=cell["id"], out=self.out)
+                self.assertTrue(result["complete"], result["errors"])
+                self.assertEqual(result["cot_summary"]["tokens_only_turns"], 1)
+        report = cot_monitor.monitor(self.out, export_turns=self.root / "rows.jsonl")["summary"]
+        self.assertEqual(report["missing_cot_cells"], [solo[1]["id"]])
+        self.assertEqual(report["partial_cot_cells"], [solo[0]["id"]])
+        self.assertEqual((report["cot_turns"], report["tokens_only_turns"]), (1, 2))
+        self.assertEqual(report["cot_signal_totals"], {})  # A visible answer is not a reasoning trace.
+        rows = [json.loads(line) for line in (self.root / "rows.jsonl").read_text().splitlines()]
+        self.assertEqual(rows[0]["cot_text"], long_text + "end")
+        self.assertEqual(rows[1]["reasoning_status"], "tokens_only")
+        self.assertEqual(rows[1]["cot_text"], "")
+        self.assertEqual(rows[0]["provider_attempts"][0]["id"], "resp_1")
+        self.assertEqual(pilot.check(manifest, self.out)["timing"][solo[1]["id"]]["tokens_only_turns"], 1)

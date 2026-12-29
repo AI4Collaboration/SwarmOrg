@@ -26,6 +26,7 @@ from swarmorg.pricing import (
 from swarmorg.progress import JOURNAL, PROTOCOL, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
 from swarmorg.timeline import TIMELINE, audit_timeline
+from swarmorg.traces import reasoning_text
 from swarmorg.turns import TurnAudit, turn_budget
 
 GOV_RE = re.compile(r"(?:index|readme|progress|contributors|status|manifest|toc|roster|plan|coord|protocol|convention|claim|assign|board|roadmap|charter|catalog)", re.I)
@@ -253,17 +254,10 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
             if m.get("role") != "assistant":
                 continue
             total_asst_turns += 1
-            cot = m.get("reasoning_content") or m.get("reasoning")
-            if not isinstance(cot, str) or not cot.strip():
-                cot = ""
-                if isinstance(m.get("reasoning_details"), list):
-                    cot = "".join(
-                        str(d.get("text") or d.get("summary") or "")
-                        for d in m["reasoning_details"] if isinstance(d, dict)
-                    )
-            if cot.strip():
+            cot = reasoning_text(m)
+            if cot:
                 cot_turns += 1
-                total_cot_chars += len(cot.strip())
+                total_cot_chars += len(cot)
                 actor_has_cot = True
         if actor_has_cot:
             actors_with_cot += 1
@@ -513,8 +507,10 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     cot_summary = summ.get("cot_summary")
     if audit and summ.get("complete"):
         cot_summary = {
+            **(cot_summary or {}),
             "total_turns": total_asst_turns,
             "cot_turns": cot_turns,
+            "turns_without_text": total_asst_turns - cot_turns,
             "cot_turn_fraction": round(cot_turns / total_asst_turns, 4) if total_asst_turns else 0.0,
             "total_cot_chars": total_cot_chars,
             "reasoning_tokens": int(usage.get("reasoning_tokens") or 0),
