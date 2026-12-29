@@ -308,6 +308,45 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
         self.assertIn("subscores", rep)
         self.assertEqual(rep["subscores"]["public"]["code_mean"], 0.0)
 
+        # Truncated tool-call JSON on finish_reason="length" stops only that member without crashing the swarm.
+        swarm_cell = next(c for c in data["cells"] if c["model"] == "sol" and c["population"] == 2)
+
+        async def truncated_chat(req):
+            if req.actor == "Research01":
+                return {
+                    "model": "openai/gpt-6.2-sol",
+                    "choices": [{"message": {"role": "assistant", "content": "partial",
+                                             "tool_calls": [{"id": "c1", "type": "function",
+                                                             "function": {"name": "bash", "arguments": "{\"command\":\"cat"}}]},
+                                 "finish_reason": "length"}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 65536, "total_tokens": 65586},
+                    "_timing": {"http_ms": 100.0, "backoff_ms": 0.0},
+                }
+            return {
+                "model": "openai/gpt-6.2-sol",
+                "choices": [{"message": {"role": "assistant", "content": "Finished."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+                "_timing": {"http_ms": 20.0, "backoff_ms": 0.0},
+            }
+
+        axonhub_agent._CLIENTS.clear()
+        with patch.dict("os.environ", {"OPENAI_BASE_URL": "https://lmportal.iefbr14.xyz/v1"}), \
+             patch.object(axonhub_agent.settings, "resolve_api_key", return_value="fixture-key"), \
+             patch.object(axonhub_agent.ChatClient, "chat_completion", side_effect=truncated_chat), \
+             patch.object(run, "SwarmOrgSandbox") as sb_cls, \
+             patch.object(run, "sandbox_budget_mb", return_value=16384):
+            sb = sb_cls.return_value
+            sb.start.return_value = {"image_id": "fixture", "public_sha256": "public"}
+            sb.kill_actor = AsyncMock()
+            sb.export_final.side_effect = lambda d: (
+                (d / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}')),
+                (d / "project.tar.gz").write_bytes(gzip.compress(bytes(64))),
+                {"project_open_count": 0, "project_close_write_count": 0},
+            )[-1]
+            res2 = await pilot.run_cell(bind, design=path, manifest=data, cell_id=swarm_cell["id"], out=self.out)
+        self.assertTrue(res2["complete"], res2["errors"])
+        self.assertEqual(res2["finished"], {"Research01": "length", "Research02": "final_answer"})
+
     @docker_test
     async def test_scripted_fixture_seals_identity_and_refuses_partial_reuse(self):
         path = self.design(models=["custom"], populations=[2, 3], stagger_seconds=0)

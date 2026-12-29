@@ -3,6 +3,7 @@
   "max_turns_per_agent": 50,
   "cohort_seconds": 7200,
   "cohort_idle_seconds": 600,
+  "request_timeout_seconds": 600,
   "response_bash_seconds": 45,
   "max_attempts": 1,
   "max_retries": 4,

@@ -56,7 +56,10 @@ class _Adapter:
         with pilot_timing.step_scope():
             action = await self.steps[member](replies[::-1])
             usage = pilot_timing.current_usage()
-        if isinstance(action, str) and action.strip():
+        if isinstance(action, dict) and action.get("finish_reason") in ("length", "content_filter"):
+            message = {"role": "assistant", "content": action.get("content")}
+            finish = action["finish_reason"]
+        elif isinstance(action, str) and action.strip():
             message = {"role": "assistant", "content": action}
             finish = "stop"
         elif isinstance(action, list) and action:

@@ -102,7 +102,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_MODEL_MAP` | `{}` | JSON string or path to JSON file overriding `alias -> deployment_id` (e.g. `{"opus":"global.anthropic.claude-opus-5-6"}`) |
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
 | `SWARMORG_MAX_RETRIES` | `6` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
-| `SWARMORG_REQUEST_TIMEOUT` | `300` | Per-request timeout in seconds |
+| `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
 | `SWARMORG_CLIENT_MAX_INFLIGHT` | `128` | Per-model HTTP client connection pool limit inside `axonhub_agent` |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
 

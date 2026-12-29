@@ -101,7 +101,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     effort = resolve_thinking_level()
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
     max_retries = int(os.environ.get("SWARMORG_MAX_RETRIES", "6"))
-    request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "300"))
+    request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
     cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
     hints = prompt_cache.hint_fields(cache_mode, api_base, model_id)
     conv_hints = prompt_cache.new_conversation(hints)
@@ -148,7 +148,11 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             raise ModelIdentityError(f"Expected {model_id!r} response for {model!r}, got {reported!r}")
         _record_step_telemetry(data)
 
-        msg = data["choices"][0]["message"]
+        choice = data["choices"][0]
+        finish = choice.get("finish_reason")
+        msg = choice["message"]
+        if finish in ("length", "content_filter"):
+            return {"finish_reason": finish, "content": msg.get("content")}
         tcs = msg.get("tool_calls") or []
         if not tcs:
             text = (msg.get("content") or msg.get("refusal") or "").strip() or "Completed."
@@ -162,7 +166,10 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
             fn = tc["function"]
             name = fn["name"]
             raw_args = fn.get("arguments") or "{}"
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except (ValueError, TypeError):
+                args = {}
             if not isinstance(args, dict):
                 args = {}
             actions.append((name, args))
