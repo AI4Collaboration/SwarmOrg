@@ -9,7 +9,7 @@ from statistics import mean
 import tarfile
 from typing import Any
 
-from swarmorg import evidence
+from swarmorg import evidence, pricing
 from swarmorg.ownership import _project_matchers, work_turns
 
 _SIGNAL_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -236,12 +236,14 @@ def monitor_cell(
     thinking_cfg = str(reg.get("thinking_level", "high")).lower()
     expects_cot = thinking_cfg not in ("none", "off")
 
+    est_cost = summ.get("estimated_cost") or pricing.estimate_cohort_cost(reg, summ)
     row = {
         "cell": cell_id,
         "model": model_name,
         "population": int(reg["population"]),
         "bundle": cell_tag.get("bundle"),
         "complete": bool(summ.get("complete")),
+        "estimated_cost_usd": est_cost.get("total_usd"),
         "cot_coverage": {
             "total_turns": total_turns,
             "cot_turns": cot_turns,
@@ -328,6 +330,8 @@ def monitor(root: Path, *, export_turns: Path | None = None) -> dict[str, Any]:
     tot_cot_turns = sum(c["cot_coverage"]["cot_turns"] for c in cells)
     tot_cot_chars = sum(c["cot_coverage"]["total_cot_chars"] for c in cells)
     tot_rtok = sum(c["cot_coverage"]["reasoning_tokens"] for c in cells)
+    priced = [c["estimated_cost_usd"] for c in cells if c.get("estimated_cost_usd") is not None]
+    tot_usd = round(sum(priced), 6) if priced else None
     missing = [c["cell"] for c in cells if c["cot_coverage"]["missing_cot"]]
     match_rates = [c["alignment"]["cot_action_match_rate"] for c in cells
                    if c["alignment"]["cot_action_match_rate"] is not None]
@@ -346,6 +350,7 @@ def monitor(root: Path, *, export_turns: Path | None = None) -> dict[str, Any]:
             "cot_turn_fraction": round(tot_cot_turns / tot_turns, 4) if tot_turns else 0.0,
             "total_cot_chars": tot_cot_chars,
             "reasoning_tokens": tot_rtok,
+            "total_estimated_cost_usd": tot_usd,
             "missing_cot_cells": missing,
             "mean_cot_action_match_rate": round(mean(match_rates), 4) if match_rates else None,
             "mean_chat_action_divergence_rate": round(mean(div_rates), 4) if div_rates else None,

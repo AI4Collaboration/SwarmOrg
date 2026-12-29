@@ -13,7 +13,7 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, pilot_timing, portfolio, run
+from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, run
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
@@ -245,7 +245,14 @@ def _status(root, manifest, cell, images, timings=None):
     if len(images) > 1:
         raise ValueError("Mixed sandbox images or public benchmarks")
     if timings is not None:
-        timings[cell["id"]] = pilot_timing.overview(cell, reg, summary)
+        overview = pilot_timing.overview(cell, reg, summary)
+        est = summary.get("estimated_cost") or pricing.estimate_cohort_cost(reg, summary)
+        overview["estimated_cost_usd"] = est.get("total_usd")
+        overview["pricing_model"] = est.get("model")
+        if "cot_summary" in summary:
+            overview["cot_turns"] = summary["cot_summary"].get("cot_turns", 0)
+            overview["total_turns"] = summary["cot_summary"].get("total_turns", 0)
+        timings[cell["id"]] = overview
     if not summary["complete"]:
         return "incomplete"
     evidence.require_complete_source(folder, summary)
@@ -272,12 +279,35 @@ def _audit(root, manifest, images, *, max_population=None):
         by_id[cell["id"]] = cell
         groups[_status(root, manifest, cell, images, timings)].append(cell["id"])
     review = {k: row["review"] for k, row in timings.items() if row["review"]}
+    by_model_usd: dict[str, float] = {}
+    by_pop_usd: dict[str, float] = {}
+    total_usd = 0.0
+    unpriced_cells: list[str] = []
+    for cid, row in timings.items():
+        c = by_id[cid]
+        usd = row.get("estimated_cost_usd")
+        if usd is None:
+            unpriced_cells.append(cid)
+            continue
+        total_usd += usd
+        by_model_usd[c["model"]] = round(by_model_usd.get(c["model"], 0.0) + usd, 6)
+        pkey = str(c["population"])
+        by_pop_usd[pkey] = round(by_pop_usd.get(pkey, 0.0) + usd, 6)
+    cost_summary = {
+        "total_estimated_usd": round(total_usd, 6),
+        "by_model_usd": by_model_usd,
+        "by_population_usd": by_pop_usd,
+        "priced_cells": len(timings) - len(unpriced_cells),
+        "unpriced_cells": unpriced_cells,
+    }
     if max_population is None:
-        return dict(ready=not groups["pending"] and not groups["incomplete"], **groups, review=review, timing=timings)
+        return dict(ready=not groups["pending"] and not groups["incomplete"], **groups,
+                    review=review, cost_summary=cost_summary, timing=timings)
     deferred = [cid for cid in groups["pending"] if by_id[cid]["population"] > max_population]
     required_pending = [cid for cid in groups["pending"] if by_id[cid]["population"] <= max_population]
     return dict(ready=not required_pending and not groups["incomplete"],
-                max_population=max_population, deferred=deferred, **groups, review=review, timing=timings)
+                max_population=max_population, deferred=deferred, **groups,
+                review=review, cost_summary=cost_summary, timing=timings)
 
 
 _RETRYABLE_REASONS = frozenset({"transient_error", "idle_timeout", "export_error", "incomplete_response"})

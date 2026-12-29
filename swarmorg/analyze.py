@@ -4,9 +4,11 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import gzip
+import io
 import json
 from pathlib import Path
 import re
+from statistics import median
 import tarfile
 from typing import Any
 
@@ -17,6 +19,9 @@ from swarmorg.evidence import (
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.ownership import measure as measure_ownership, work_turns
+from swarmorg.pricing import (
+    at_cost_usd, attach_cost_curve, estimate_cohort_cost, replay_journal_costs,
+)
 from swarmorg.progress import JOURNAL, PROTOCOL, at_tokens, checked_outcome, score_progress
 from swarmorg.telemetry import aggregate_usage, performance
 from swarmorg.timeline import TIMELINE, audit_timeline
@@ -82,16 +87,185 @@ def _portfolio_subscores(objective: dict[str, Any], progress: dict[str, Any]) ->
     return {"public": _summarize(projects, pub_vals), "outcome": out_summary}
 
 
+def _portfolio_eval_details(
+    objective: dict[str, Any],
+    progress: dict[str, Any],
+    subscores: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Summarize per-project winning submissions, held-out diagnostics, and queue latency."""
+    projects = objective["projects"]
+    candidates = progress.get("candidates") or []
+    by_job = {c["job_id"]: c for c in candidates if "job_id" in c}
+    incumbents = ((progress.get("best") or {}).get("incumbents")) or {}
+    board = progress.get("portfolio") or {}
+    accepted_ms = board.get("accepted_ms") or {}
+    refs = ((progress.get("normalization") or {}).get("references")) or {}
+    pub_pts = ((subscores or {}).get("public") or {}).get("per_project") or {}
+    out_pts = (((subscores or {}).get("outcome") or {}).get("per_project")) if (subscores or {}).get("outcome") else None
+
+    queue_waits: list[int] = []
+    compute_times: list[int] = []
+    for c in candidates:
+        q_ms, s_ms, done_ms = c.get("queued_ms"), c.get("started_ms"), c.get("computed_ms")
+        if isinstance(q_ms, int) and isinstance(s_ms, int) and s_ms >= q_ms:
+            queue_waits.append(s_ms - q_ms)
+        if isinstance(s_ms, int) and isinstance(done_ms, int) and done_ms >= s_ms:
+            compute_times.append(done_ms - s_ms)
+
+    per_project: dict[str, Any] = {}
+    for task, spec in projects.items():
+        jid = incumbents.get(task)
+        cand = by_job.get(jid) if jid else None
+        if not cand:
+            per_project[task] = {
+                "submitted": False,
+                "verification": spec["objective"]["verification"],
+                "public_points": 0.0,
+                "held_out_points": out_pts.get(task) if out_pts is not None else None,
+            }
+            continue
+        q_ms, s_ms, done_ms, deliv_ms = (
+            cand.get("queued_ms"), cand.get("started_ms"), cand.get("computed_ms"), cand.get("elapsed_ms")
+        )
+        held_out = cand.get("held_out") if isinstance(cand.get("held_out"), dict) else None
+        per_project[task] = {
+            "submitted": True,
+            "verification": spec["objective"]["verification"],
+            "job_id": jid,
+            "winner_actor": cand.get("actor"),
+            "winner_turn": cand.get("turn"),
+            "candidate_sha256": cand.get("candidate_sha256"),
+            "queued_ms": q_ms,
+            "delivered_ms": deliv_ms,
+            "queue_wait_ms": (s_ms - q_ms) if isinstance(q_ms, int) and isinstance(s_ms, int) else None,
+            "eval_compute_ms": (done_ms - s_ms) if isinstance(s_ms, int) and isinstance(done_ms, int) else None,
+            "public_quality": cand.get("public_quality"),
+            "public_points": pub_pts.get(task, 0.0),
+            "accepted": task in accepted_ms,
+            "accepted_ms": accepted_ms.get(task),
+            "reference_target": refs[task]["target"] if task in refs else spec.get("target"),
+            "held_out_valid": True if spec["objective"]["verification"] == "exact_math" else (
+                held_out.get("valid") if held_out is not None else None
+            ),
+            "held_out_score": (
+                cand.get("public_quality") if spec["objective"]["verification"] == "exact_math"
+                else (held_out.get("score") if held_out is not None else None)
+            ),
+            "held_out_points": out_pts.get(task) if out_pts is not None else None,
+            **({"held_out_details": held_out["details"]} if held_out and held_out.get("details") else {}),
+            **({"held_out_error": held_out["error"]} if held_out and held_out.get("error") else {}),
+        }
+
+    jobs_meta = board.get("jobs") or {}
+    return {
+        "projects": per_project,
+        "queue_summary": {
+            "delivered_jobs": len(candidates),
+            "evaluated_valid_jobs": int((progress.get("counts") or {}).get("evaluated", 0)),
+            "invalid_jobs": int((progress.get("counts") or {}).get("invalid", 0)),
+            "cancelled_jobs": int(jobs_meta.get("cancelled", (progress.get("counts") or {}).get("cancelled", 0))),
+            "median_queue_wait_ms": round(float(median(queue_waits)), 1) if queue_waits else 0.0,
+            "max_queue_wait_ms": max(queue_waits) if queue_waits else 0,
+            "median_eval_compute_ms": round(float(median(compute_times)), 1) if compute_times else 0.0,
+            "total_eval_compute_ms": sum(compute_times),
+        },
+    }
+
+
+def _enrich_cost_efficiency(est_cost: dict[str, Any], progress: dict[str, Any] | None, *, joint: bool) -> dict[str, Any]:
+    out = dict(est_cost)
+    usd = out.get("total_usd")
+    if progress is None or usd is None or usd <= 0:
+        return out
+    if joint:
+        pub_score = (progress.get("portfolio") or {}).get("public_team_score")
+        team_score = progress.get("team_score")
+        if isinstance(pub_score, (int, float)):
+            out["public_points_per_usd"] = round(float(pub_score) / usd, 4)
+            out["usd_per_public_point"] = round(usd / float(pub_score), 6) if pub_score > 0 else None
+        if isinstance(team_score, (int, float)):
+            out["team_points_per_usd"] = round(float(team_score) / usd, 4)
+            out["usd_per_team_point"] = round(usd / float(team_score), 6) if team_score > 0 else None
+    else:
+        val = (progress.get("best") or {}).get("value")
+        if isinstance(val, (int, float)):
+            out["final_value"] = float(val)
+    return out
+
+
+def _cohort_export_slug(row: dict[str, Any], idx: int) -> str:
+    if isinstance(row.get("size_cell"), dict) and row["size_cell"].get("id"):
+        return str(row["size_cell"]["id"])
+    return f"{row['model']}-{row['task']}-n{row['N']}-r{row['repeat']}-{idx:03d}"
+
+
+def _export_winning_solutions(
+    dest_dir: Path,
+    slug: str,
+    objective: dict[str, Any],
+    progress: dict[str, Any],
+    submissions: dict[str, dict[str, Any]],
+    eval_details: dict[str, Any] | None,
+) -> dict[str, Any]:
+    cohort_dir = dest_dir / slug
+    cohort_dir.mkdir(parents=True, exist_ok=True)
+    incumbents = ((progress.get("best") or {}).get("incumbents")) or {}
+    projects = objective["projects"]
+    manifest_rows: dict[str, Any] = {}
+    for task, jid in sorted(incumbents.items()):
+        sub = submissions.get(jid)
+        if not sub or sub.get("text") is None:
+            continue
+        rel_name = Path(projects[task]["path"]).name
+        code_path = cohort_dir / rel_name
+        code_path.write_text(sub["text"], encoding="utf-8")
+        proj_detail = ((eval_details or {}).get("projects") or {}).get(task) or {}
+        manifest_rows[task] = {
+            "file": rel_name,
+            "job_id": jid,
+            "actor": sub.get("actor"),
+            "turn": sub.get("turn"),
+            "candidate_sha256": sub.get("candidate_sha256"),
+            **proj_detail,
+        }
+    write_json(cohort_dir / "winners.json", {"cohort": slug, "winners": manifest_rows})
+    return {"directory": str(cohort_dir), "projects_exported": sorted(manifest_rows)}
+
+
 def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: bool = False,
-                   evaluator: Any = None, score_archive: Path | None = None) -> dict[str, Any]:
+                   evaluator: Any = None, score_archive: Path | None = None,
+                   price_table: Path | None = None,
+                   _return_journal: bool = False) -> Any:
     reg = summ = final = comms = progress = digest = None
+    raw_journal: bytes | None = None
     timeline = None
     audit = TurnAudit() if audit_turns else None
 
     project_work = {}
+    cot_turns = total_asst_turns = total_cot_chars = actors_with_cot = 0
 
     def read_transcript(actor, compressed):
+        nonlocal cot_turns, total_asst_turns, total_cot_chars, actors_with_cot
         messages = audit.add(actor, compressed)
+        actor_has_cot = False
+        for m in messages:
+            if m.get("role") != "assistant":
+                continue
+            total_asst_turns += 1
+            cot = m.get("reasoning_content") or m.get("reasoning")
+            if not isinstance(cot, str) or not cot.strip():
+                cot = ""
+                if isinstance(m.get("reasoning_details"), list):
+                    cot = "".join(
+                        str(d.get("text") or d.get("summary") or "")
+                        for d in m["reasoning_details"] if isinstance(d, dict)
+                    )
+            if cot.strip():
+                cot_turns += 1
+                total_cot_chars += len(cot.strip())
+                actor_has_cot = True
+        if actor_has_cot:
+            actors_with_cot += 1
         if include_scores and (not reg or reg["task"] == "portfolio"):
             projects = reg["objective"]["projects"] if reg else OBJECTIVES
             project_work[actor] = work_turns(messages, projects)
@@ -111,21 +285,35 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 header = json.load(arc.extractfile("registration.json"))
             if header["task"] == "portfolio":
                 from swarmorg.score_history import rescore
-                public = analyze_cohort(path, include_scores=True, audit_turns=audit_turns)
+                public, pub_jreplay = analyze_cohort(
+                    path, include_scores=True, audit_turns=audit_turns,
+                    price_table=price_table, _return_journal=True,
+                )
                 if (evaluator.image_id != header["sandbox"]["image_id"]
                         or evaluator.public_sha256 != header["sandbox"]["public_sha256"]):
                     raise ValueError("Different evaluator image or public assets for portfolio")
                 root = score_archive.expanduser().resolve()
                 if isinstance(evaluator, BenchmarkEvaluator) and root.is_relative_to(evaluator.private_root):
                     raise ValueError("Keep score history outside the benchmark directory")
-                return rescore(path, public, evaluator, root)
+                rescored = rescore(path, public, evaluator, root)
+                scored_prog = rescored["progress"]
+                new_sub = _portfolio_subscores(header["objective"], scored_prog)
+                if pub_jreplay is not None:
+                    attach_cost_curve(scored_prog, pub_jreplay)
+                rescored["subscores"] = new_sub
+                rescored["eval_details"] = _portfolio_eval_details(header["objective"], scored_prog, new_sub)
+                rescored["estimated_cost"] = _enrich_cost_efficiency(
+                    rescored["estimated_cost"], scored_prog, joint=True
+                )
+                return (rescored, pub_jreplay) if _return_journal else rescored
     if path.is_dir():
         reg, summ = json.loads((path / "registration.json").read_text()), json.loads((path / "summary.json").read_text())
         final = json.loads(gzip.decompress((path / "final_state.json.gz").read_bytes()))
         if (path / "comms.json.gz").is_file(): comms = json.loads(gzip.decompress((path / "comms.json.gz").read_bytes()))
-        if include_scores and (path / JOURNAL).is_file():
-            with (path / JOURNAL).open("rb") as log:
-                progress = score_progress(log, evaluator=evaluator)
+        if (path / JOURNAL).is_file() and (include_scores or reg.get("schema") == PROTOCOL):
+            raw_journal = (path / JOURNAL).read_bytes()
+            if include_scores:
+                progress = score_progress(io.BytesIO(raw_journal), evaluator=evaluator)
         if audit and summ.get("complete"):
             if (path / TIMELINE).is_file():
                 with (path / TIMELINE).open("rb") as stream:
@@ -150,14 +338,17 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                 elif n == "summary.json": summ = json.loads(tf.extractfile(m).read())
                 elif n == "final_state.json.gz": final = json.loads(gzip.decompress(tf.extractfile(m).read()))
                 elif n == "comms.json.gz": comms = json.loads(gzip.decompress(tf.extractfile(m).read()))
-                elif include_scores and n == JOURNAL:
-                    progress = score_progress(tf.extractfile(m), evaluator=evaluator)
+                elif n == JOURNAL and (include_scores or (reg or {}).get("schema") == PROTOCOL):
+                    raw_journal = tf.extractfile(m).read()
+                    if include_scores:
+                        progress = score_progress(io.BytesIO(raw_journal), evaluator=evaluator)
                 elif audit and n == TIMELINE and (not summ or summ.get("complete")):
                     timeline = read_timeline(tf.extractfile(m))
                 elif audit and m.isfile() and n.startswith("transcripts/") and n.endswith(".json.gz"):
                     read_transcript(n.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read())
                 if not audit and reg is not None and summ is not None and final is not None and comms is not None and (
-                    not include_scores or progress is not None
+                    (not include_scores or progress is not None)
+                    and ((reg or {}).get("schema") != PROTOCOL or raw_journal is not None)
                 ):
                     break
     if not reg or not summ or final is None:
@@ -276,7 +467,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
     uvals = list(summ.get("usage", {}).values())
     usage = aggregate_usage(uvals)
     tresp = usage.get("responses", 0)
-    ownership = subscores = None
+    ownership = subscores = eval_details = None
     if include_scores and joint:
         if (not progress or reg["objective"] != progress.get("objective")
                 or summ.get("portfolio") != progress.get("portfolio")):
@@ -285,6 +476,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                                       or evaluator.public_sha256 != reg["sandbox"]["public_sha256"]):
             raise ValueError("Different evaluator image or public assets for portfolio")
         subscores = _portfolio_subscores(reg["objective"], progress)
+        eval_details = _portfolio_eval_details(reg["objective"], progress, subscores)
         if budget and summ.get("complete"):
             actor_turns = {a: v["turns"] for a, v in budget["agents"].items()}
             ownership = measure_ownership(progress, actors, budget["max_turns_per_agent"],
@@ -296,13 +488,47 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
                            or progress["responses"] != tresp
                            or progress["tokens"] not in (None, sum(v["tokens"] for v in uvals))):
         raise ValueError(f"Missing or inconsistent progress evidence: {path}")
+
+    journal_replay: dict[str, Any] | None = None
+    if raw_journal is not None:
+        incumbent_jobs = set(((progress.get("best") or {}).get("incumbents") or {}).values()) if (progress and joint) else None
+        journal_replay = replay_journal_costs(
+            io.BytesIO(raw_journal), reg, summ,
+            keep_submissions=incumbent_jobs, price_table=price_table,
+        )
+        if progress is not None:
+            attach_cost_curve(progress, journal_replay)
+
+    j_totals = (
+        journal_replay["totals"]
+        if (journal_replay and journal_replay.get("cost_known") and journal_replay.get("totals") is not None)
+        else None
+    )
+    est_cost = _enrich_cost_efficiency(
+        estimate_cohort_cost(reg, summ, journal_totals=j_totals, price_table=price_table),
+        progress, joint=joint,
+    )
+
+    cot_summary = summ.get("cot_summary")
+    if audit and summ.get("complete"):
+        cot_summary = {
+            "total_turns": total_asst_turns,
+            "cot_turns": cot_turns,
+            "cot_turn_fraction": round(cot_turns / total_asst_turns, 4) if total_asst_turns else 0.0,
+            "total_cot_chars": total_cot_chars,
+            "reasoning_tokens": int(usage.get("reasoning_tokens") or 0),
+            "actors_with_cot": actors_with_cot,
+        }
+
     sandbox_image_id = (reg.get("sandbox") or {}).get("image_id")
     served_models = summ.get("served_models")
-    return {
+    adapter_models = summ.get("adapter_models")
+    row = {
         "model": reg["model_alias"], "task": reg["task"], "N": N, "repeat": int(reg.get("repeat", 1)),
         **({"size_cell": reg["size_cell"]} if "size_cell" in reg else {}),
         **({"portfolio": summ["portfolio"]} if joint else {}),
         **({"subscores": subscores} if subscores else {}),
+        **({"eval_details": eval_details} if eval_details else {}),
         **({"ownership": ownership} if ownership else {}),
         **({"interaction_arm": reg["interaction_arm"]} if joint and "interaction_arm" in reg else {}),
         **identity,
@@ -314,6 +540,9 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
            if "matrix_sha256" in reg else {}),
         **({"sandbox_image_id": sandbox_image_id} if sandbox_image_id else {}),
         **({"served_models": served_models} if served_models else {}),
+        **({"adapter_models": adapter_models} if adapter_models else {}),
+        **({"cot_summary": cot_summary} if cot_summary is not None else {}),
+        "estimated_cost": est_cost,
         "complete": bool(summ.get("complete")),
         "protocol": reg.get("schema"), "reason": summ.get("reason"),
         "stop_counts": dict(Counter(summ.get("finished", {}).values())),
@@ -337,6 +566,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         "code_files": sum(f.lower().endswith((".py", ".c", ".cpp", ".h", ".sh", ".rs")) for f in nfiles),
         "resp_per_agent": round(tresp / N, 1), "tokens_M": round(sum(v.get("tokens", 0) for v in uvals) / 1e6, 2),
     }
+    return (row, journal_replay) if _return_journal else row
 
 
 def main() -> None:
@@ -350,22 +580,37 @@ def main() -> None:
                     help="Directory for resumable portfolio receipts (default: sibling of private benchmarks)")
     ap.add_argument("--at-tokens", type=int, action="append", metavar="N",
                     help="Report a group token checkpoint. Repeat for additional budgets.")
+    ap.add_argument("--at-cost-usd", type=float, action="append", metavar="USD",
+                    help="Report an estimated-USD spend checkpoint (iso-cost scaling). Repeat for additional budgets.")
+    ap.add_argument("--price-table", type=Path, default=None,
+                    help="Optional JSON file overriding per-1M-token USD rates")
+    ap.add_argument("--export-winners", type=Path, default=None, metavar="DIR",
+                    help="Export selected winning project source files and verdicts to DIR outside run/benchmark roots")
     ap.add_argument("--audit-turns", action="store_true",
                     help="Check v5 transcripts for peer reads and opportunities to respond before the turn cap")
     args = ap.parse_args()
     if args.score_archive and not args.benchmarks:
         ap.error("--score-archive requires --benchmarks")
-    if not args.score and (args.benchmarks is not None or args.at_tokens is not None):
-        ap.error("--benchmarks and --at-tokens require --score")
+    if not args.score and (
+        args.benchmarks is not None or args.at_tokens is not None
+        or args.at_cost_usd is not None or args.export_winners is not None
+    ):
+        ap.error("--benchmarks, --at-tokens, --at-cost-usd, and --export-winners require --score")
     if args.at_tokens and any(b <= 0 for b in args.at_tokens):
         ap.error("--at-tokens must be positive")
+    if args.at_cost_usd and any(b <= 0 for b in args.at_cost_usd):
+        ap.error("--at-cost-usd must be positive")
     root = args.root.expanduser().resolve()
     raw_attempt = root.is_dir() and (root / "registration.json").is_file()
     try:
         output = report_path(args.json_out) if args.json_out else None
+        winners_dir = report_path(args.export_winners) if args.export_winners else None
         bench_dir = args.benchmarks.expanduser().resolve() if args.benchmarks else None
         if output and (output == root or (bench_dir and output.is_relative_to(bench_dir))):
             ap.error("Choose a report path separate from the source and benchmark data")
+        if winners_dir and (winners_dir == root or winners_dir.is_relative_to(root)
+                            or (bench_dir and winners_dir.is_relative_to(bench_dir))):
+            ap.error("Choose --export-winners outside the source and benchmark directories")
         if args.score_archive and (raw_attempt or args.score_archive.resolve().is_relative_to(bench_dir)):
             ap.error("Choose a sealed source and a score archive outside private benchmarks")
         if bench_dir and output and output.is_relative_to(
@@ -374,10 +619,23 @@ def main() -> None:
         targets = [root] if root.is_file() or raw_attempt else _archive_targets(root)
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
+        need_journal = args.at_cost_usd is not None or winners_dir is not None
         ctx = BenchmarkEvaluator(bench_dir) if bench_dir else nullcontext()
+        rows: list[dict[str, Any]] = []
+        journal_replays: list[dict[str, Any] | None] = []
         with ctx as evaluator:
-            rows = [analyze_cohort(path, include_scores=args.score, audit_turns=args.audit_turns,
-                                   evaluator=evaluator, score_archive=args.score_archive) for path in targets]
+            for path in targets:
+                res = analyze_cohort(
+                    path, include_scores=args.score, audit_turns=args.audit_turns,
+                    evaluator=evaluator, score_archive=args.score_archive,
+                    price_table=args.price_table, _return_journal=need_journal,
+                )
+                if need_journal:
+                    row, jrep = res
+                    rows.append(row)
+                    journal_replays.append(jrep)
+                else:
+                    rows.append(res)
             validate_report(rows)
         if args.at_tokens is not None:
             for row in rows:
@@ -387,18 +645,46 @@ def main() -> None:
                 progress["at_tokens"] = checkpoints[0]
                 if len(checkpoints) > 1:
                     progress["token_checkpoints"] = checkpoints
+        if args.at_cost_usd is not None:
+            for row, jrep in zip(rows, journal_replays, strict=True):
+                progress = row["progress"]
+                tot_usd = row["estimated_cost"].get("total_usd")
+                checkpoints = [
+                    at_cost_usd(progress, b, total_estimated_usd=tot_usd, journal_replay=jrep or {})
+                    for b in dict.fromkeys(args.at_cost_usd)
+                ]
+                progress["at_cost_usd"] = checkpoints[0]
+                if len(checkpoints) > 1:
+                    progress["cost_checkpoints"] = checkpoints
+        if winners_dir is not None:
+            for idx, (row, jrep, path) in enumerate(zip(rows, journal_replays, targets, strict=True)):
+                if row.get("task") != "portfolio" or not row.get("progress"):
+                    continue
+                row["exported_winners"] = _export_winning_solutions(
+                    winners_dir,
+                    _cohort_export_slug(row, idx),
+                    row["progress"]["objective"],
+                    row["progress"],
+                    (jrep or {}).get("submissions") or {},
+                    row.get("eval_details"),
+                )
         if output:
             write_json(output, rows)
     except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError) as exc:
         ap.error(str(exc))
-    extra = " Complete | Score | First feasible (tokens) | Selection gains | Outcome +/=/-/? | Pending |" if args.score else ""
+    extra = " Complete | Score | Est $ | First feasible (tokens) | Selection gains | Outcome +/=/-/? | Pending |" if args.score else " Est $ |"
     if args.at_tokens is not None:
         extra += "".join(f" At {n} tokens |" for n in dict.fromkeys(args.at_tokens))
+    if args.at_cost_usd is not None:
+        extra += "".join(f" At ${b:g} |" for b in dict.fromkeys(args.at_cost_usd))
     if args.audit_turns:
         extra += " Reason | Median/cap | Stopped by cap | Capped on fresh read | New peer message after send + next turn |"
     print("| Model | Task | N | Repeat | Mode | Msgs | #Ch | Cent | DM LCC | Files | Code | Audits |" + extra)
     print("| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" + " --- |" * extra.count("|"))
     for r in sorted(rows, key=lambda x: (x["model"], x["N"], x["task"], x["comms_mode"], x["repeat"])):
+        est_usd = (r.get("estimated_cost") or {}).get("total_usd")
+        est_str = f"${est_usd:.4f}" if isinstance(est_usd, (int, float)) else "—"
+        disp_model = (r.get("size_cell") or {}).get("model") or r["model"]
         values = ""
         if args.score:
             p = r["progress"]
@@ -409,19 +695,25 @@ def main() -> None:
             counts = summary.get("outcome", {}).get("changes")
             first = (summary["first_feasible"] or {}).get("tokens")
             changes = "/".join(str(counts[k]) for k in ("better", "equal", "worse", "unavailable")) if counts else "—"
-            values = (f" {r['complete']} | {value} | {first if first is not None else '—'} |"
+            values = (f" {r['complete']} | {value} | {est_str} | {first if first is not None else '—'} |"
                       f" {gains if gains is not None else '—'} | {changes} |"
                       f" {p['counts'].get('pending_eval', 0)} |")
             if args.at_tokens is not None:
                 for cp in p.get("token_checkpoints", [p["at_tokens"]]):
                     cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
                     values += f" {cp_val if cp_val is not None else cp['status']} |"
+            if args.at_cost_usd is not None:
+                for cp in p.get("cost_checkpoints", [p["at_cost_usd"]]):
+                    cp_val = cp["best"]["value"] if cp["status"] == "scored" and cp["best"] else None
+                    values += f" {cp_val if cp_val is not None else cp['status']} |"
+        else:
+            values = f" {est_str} |"
         if args.audit_turns:
             b = r["turn_budget"]
             c = b["communication"] or {}
             values += (f" {r['reason']} | {b['median_turns']:g}/{b['max_turns_per_agent']} | {b['stopped_by_cap']} |"
                        f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_new_read_with_followup', '—')} |")
-        print(f"| {r['model']} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
+        print(f"| {disp_model} | {r['task']} | {r['N']} | {r['repeat']} | {r['comms_mode']} | "
               f"{r['total_msgs']} | {r['channels_created']} | {r['centralization']:.3f} | "
               f"{r['dm_lcc']}/{r['N']} | {r['proj_new']} | {r['code_files']} | {r['audit_docs']} |" + values)
 

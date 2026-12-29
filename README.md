@@ -83,7 +83,7 @@ Verify `"fits": true` under `capacity` in `check-pilot` output. On a shared mach
 
 `swarmorg.axonhub_agent` connects `portfolio_pilot` directly to AxonHub or any OpenAI-compatible gateway. Out of the box it enforces `high` reasoning, streams Anthropic Claude models via `/v1/messages` with `thinking={"type": "adaptive", "display": "summarized"}` + interleaved thinking signatures (so full summarized CoT is preserved rather than omitted) and OpenAI models via `/v1/chat/completions` (`reasoning_content`), routes prefix caching, verifies served-model identity, and records per-step `record_api` token/reasoning/cache/latency telemetry.
 
-All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent` and [`config.json`](config.json):
+All 14 supported model aliases are pre-mapped automatically in `swarmorg.axonhub_agent`, [`swarmorg/pricing.py`](swarmorg/pricing.py), and [`config.json`](config.json) (frontier proprietary families plus the three open-weights families **DeepSeek**, **Kimi**, and **Nemotron**):
 
 | Group | Alias | Default `model_id` | Usage |
 |---|---|---|---|
@@ -118,6 +118,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `SWARMORG_MAX_RETRIES` | `10` | Per-turn HTTP retry attempts on transient `429`/`5xx`/incomplete streams |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Per-request timeout in seconds |
 | `SWARMORG_CLIENT_MAX_INFLIGHT` | `auto` | Per-model HTTP client pool cap (auto-synced to `--max-inflight` when unset) |
+| `SWARMORG_PRICE_TABLE` | — | Optional JSON string or path overriding per-1M-token USD reference rates in [`swarmorg/pricing.py`](swarmorg/pricing.py) |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-sci:latest` | Sandbox and public evaluator Docker image tag |
 
 ### Custom Python adapter (optional)
@@ -188,12 +189,14 @@ python3.12 -m swarmorg.portfolio_pilot \
   --model-limit astra=6,45 --execute --allow-paid
 ```
 
-### Held-out private scoring & organizational analysis
+### Held-out private scoring, estimated costs & organizational analysis
 
-Seal verified completed cells into immutable `.tar.gz` archives (`--seal`, leaving `../pilot-results` intact), then score against the private benchmark repository (`../swarmorg-benchmarks-private`) to produce held-out `progress.team_score`, open-headroom code subscores (`subscores.outcome.code_mean`), turn budgets, specialization (`ownership`), and episode metrics:
+Every rollout and evaluation pass automatically persists complete provenance and cost telemetry even when a gateway omits billed dollar `cost` fields:
+- **Live rollout (`summary.json` & `progress.jsonl`)**: per-response `estimated_cost_usd` (non-overlapping uncached input, cached read, cache write, and output/thinking tokens with per-turn `>272K` / `>100K` long-context tiering), cohort & per-actor `estimated_cost` (including `cache_net_savings_usd`), `cot_summary`, and upstream `adapter_models`; `portfolio_pilot --check` aggregates `cost_summary` by model and population.
+- **Offline held-out evaluation (`swarmorg.analyze`)**: produces `progress.team_score`, `subscores` (`public` + held-out `outcome.code_mean` / `exact_mean`), per-milestone `progress.cost_curve` (cumulative tokens & USD at every record-setting submission), `eval_details` (winning job metadata, queue/compute latencies, held-out scores/Elo/RSS), `estimated_cost` efficiency (`team_points_per_usd`), optional `--at-cost-usd` iso-dollar scaling checkpoints, and `--export-winners DIR` source + verdict snapshots; `BenchmarkEvaluator` flushes `.eval-cache.json` incrementally after every container grade and recovers cleanly from per-candidate memory-limit kills.
 
 ```sh
-# 1. Verify all 60 runs and seal immutable archives in parallel (idempotent)
+# 1. Verify all 60 runs (including cost_summary by model & N) and seal immutable archives
 python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results --seal ../pilot-sealed
 
 # 2. Verify lossless CoT capture & export joint (CoT + Chat + Action) monitor report
@@ -202,10 +205,13 @@ python3.12 -m swarmorg.cot_monitor ../pilot-sealed \
   --out ../pilot-cot-monitor.json \
   --export-turns ../pilot-cot-actions.jsonl
 
-# 3. Score & audit all sealed cells against private held-out benchmarks
+# 3. Score & audit all sealed cells against private held-out benchmarks + export winning code
 python3.12 -m swarmorg.analyze ../pilot-sealed \
   --score --audit-turns \
   --benchmarks ../swarmorg-benchmarks-private \
+  --at-tokens 500000 --at-tokens 2000000 \
+  --at-cost-usd 1.0 --at-cost-usd 5.0 --at-cost-usd 20.0 \
+  --export-winners ../pilot-winners \
   --json-out ../pilot-report.json
 
 # 4. Reproduce division-of-labor, code-relay, parallel-branching & episode metrics

@@ -187,7 +187,7 @@ async def _stream_anthropic_turn(
     model_id: str,
     max_retries: int,
     request_timeout: float,
-) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], float, float]:
+) -> tuple[str | None, list[dict[str, Any]], dict[str, Any], str, float, float]:
     """Stream `/v1/messages` with `display="summarized"` so Claude 5.6 emits full readable CoT + signatures."""
     use_budget_fallback = False
     backoff_total_ms = 0.0
@@ -301,8 +301,11 @@ async def _stream_anthropic_turn(
                                             parsed = {}
                                         b["input"] = parsed if isinstance(parsed, dict) else {}
                                 ordered.append(b)
+                            if "input_tokens" in usage and "prompt_tokens" not in usage:
+                                usage.setdefault("cache_read_input_tokens", 0)
+                                usage.setdefault("cache_creation_input_tokens", 0)
                             http_ms = round(1000.0 * (perf_counter() - t0), 3)
-                            return stop_reason, ordered, usage, http_ms, backoff_total_ms
+                            return stop_reason, ordered, usage, served_model, http_ms, backoff_total_ms
         except (TimeoutError, httpx.TransportError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             last_detail = f"{type(exc).__name__}: {exc}"
             status = None
@@ -397,7 +400,7 @@ def _make_anthropic_step(
             payload["output_config"] = {"effort": effort}
 
         http = _anthropic_http_for(api_base, api_key, request_timeout=request_timeout)
-        stop_reason, blocks, usage, http_ms, backoff_ms = await _stream_anthropic_turn(
+        stop_reason, blocks, usage, served_model, http_ms, backoff_ms = await _stream_anthropic_turn(
             http, url, payload,
             expected_ids=expected_ids, model_alias=model_alias, model_id=model_id,
             max_retries=max_retries, request_timeout=request_timeout,
@@ -408,7 +411,9 @@ def _make_anthropic_step(
         cot_text = "\n\n".join(cot_parts)
         text_parts = [b["text"] for b in blocks if b["type"] == "text" and b.get("text")]
         visible_text = "".join(text_parts)
-        cot_meta = {"reasoning_content": cot_text} if cot_text else {}
+        cot_meta: dict[str, Any] = {"adapter_model": served_model}
+        if cot_text:
+            cot_meta["reasoning_content"] = cot_text
 
         if stop_reason == "max_tokens":
             return {"finish_reason": "length", "content": visible_text or None, **cot_meta}
@@ -504,7 +509,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         choice = data["choices"][0]
         finish = choice.get("finish_reason")
         msg = choice["message"]
-        cot_meta = _extract_cot_fields(msg)
+        cot_meta = {**_extract_cot_fields(msg), "adapter_model": reported}
         if finish in ("length", "content_filter"):
             return {"finish_reason": finish, "content": msg.get("content"), **cot_meta}
         tcs = msg.get("tool_calls") or []

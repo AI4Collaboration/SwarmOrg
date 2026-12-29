@@ -19,6 +19,7 @@ from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
 from swarmorg.pilot_timing import PilotTiming
+from swarmorg.pricing import estimate_cohort_cost, lookup_rate, resolve_cohort_model, step_cost_breakdown
 from swarmorg.progress import ProgressLog, checked_outcome
 from swarmorg.scoring import unique_fields
 from swarmorg.settings import minimal_comms
@@ -90,6 +91,18 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     reason = "all_finished"
     usage = {a: actor_counts() for a in inputs["actors"]}
     served_models: Counter[str] = Counter()
+    adapter_models: Counter[str] = Counter()
+    cot_turns_by_actor: Counter[str] = Counter()
+    cot_chars_by_actor: Counter[str] = Counter()
+    _, _cohort_rate, _ = lookup_rate(resolve_cohort_model(registration))
+    live_cost: dict[str, Any] = {
+        "uncached_input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0,
+        "completion_tokens": 0, "reasoning_tokens": 0,
+        "uncached_input_usd": 0.0, "cache_read_usd": 0.0, "cache_write_usd": 0.0,
+        "output_usd": 0.0, "reasoning_subset_usd": 0.0, "visible_output_usd": 0.0,
+        "total_usd": 0.0, "cache_net_savings_usd": 0.0, "long_context_responses": 0,
+        "by_actor_usd": {a: 0.0 for a in inputs["actors"]},
+    }
     expected_ids = response_ids(registration["catalog_id"])
     finished, errors, exits = {}, {}, {}
     retry_after = 0.0
@@ -206,7 +219,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     saves = {}
 
     async def _run_actor(actor: str) -> None:
-        nonlocal retry_after, last_activity, pending_arrivals
+        nonlocal retry_after, last_activity, pending_arrivals, _cohort_rate
         msgs = [{"role": "user", "content": p} for p in inputs["prompts"][actor]]
         # Only the private evidence copy carries timestamps. Never feed clock
         # metadata back into a model's messages or into the repeat detector.
@@ -244,11 +257,40 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                 stamp = timeline.record("response", actor, counts["responses"], finish_reason=finish)
                 last_activity = time.monotonic()
                 transcript.append({**msg, "_clock": stamp})
+                _cot_text = msg.get("reasoning_content") or msg.get("reasoning")
+                if not isinstance(_cot_text, str) or not _cot_text.strip():
+                    _cot_text = ""
+                    if isinstance(msg.get("reasoning_details"), list):
+                        _cot_text = "".join(
+                            str(d.get("text") or d.get("summary") or "")
+                            for d in msg["reasoning_details"] if isinstance(d, dict)
+                        )
+                if _cot_text.strip():
+                    cot_turns_by_actor[actor] += 1
+                    cot_chars_by_actor[actor] += len(_cot_text.strip())
+                if isinstance(data.get("_adapter_model"), str) and data["_adapter_model"]:
+                    adapter_models[data["_adapter_model"]] += 1
+                    if _cohort_rate is None and len(adapter_models) == 1:
+                        _, _cohort_rate, _ = lookup_rate(data["_adapter_model"])
                 delta = usage_counts(data.get("usage") or {})
                 timing = data.get("_timing")
                 if not delta["tokens"]:
                     counts["missing_usage_responses"] += 1
                 metrics = response_metrics(delta, timing)
+                if _cohort_rate is not None and delta["tokens"]:
+                    _step_cost = step_cost_breakdown(delta, _cohort_rate, per_step_tier=True)
+                    metrics["estimated_cost_usd"] = round(_step_cost["total_usd"], 8)
+                    for _ck in (
+                        "uncached_input_tokens", "cached_tokens", "cache_write_tokens",
+                        "completion_tokens", "reasoning_tokens",
+                        "uncached_input_usd", "cache_read_usd", "cache_write_usd",
+                        "output_usd", "reasoning_subset_usd", "visible_output_usd",
+                        "total_usd", "cache_net_savings_usd",
+                    ):
+                        live_cost[_ck] += _step_cost[_ck]
+                    if _step_cost["long_context"]:
+                        live_cost["long_context_responses"] += 1
+                    live_cost["by_actor_usd"][actor] += _step_cost["total_usd"]
                 if sample is not None:
                     metrics["pilot"] = sample
                 progress.response(actor, counts["responses"], delta["tokens"], metrics=metrics)
@@ -418,17 +460,34 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             reason = "export_error"
         elif any(v == "cancelled" for v in finished.values()):
             reason = "incomplete_response"
-    summary = checked_outcome({
+    _tot_turns = sum(v["responses"] for v in usage.values())
+    _tot_cot = sum(cot_turns_by_actor.values())
+    cot_summary = {
+        "total_turns": _tot_turns,
+        "cot_turns": _tot_cot,
+        "cot_turn_fraction": round(_tot_cot / _tot_turns, 4) if _tot_turns else 0.0,
+        "total_cot_chars": sum(cot_chars_by_actor.values()),
+        "reasoning_tokens": sum(v["reasoning_tokens"] for v in usage.values()),
+        "actors_with_cot": sum(1 for v in cot_turns_by_actor.values() if v > 0),
+    }
+    base_summary = {
         "complete": not errors and reason == "all_finished" and len(finished) == population,
         "reason": reason, "elapsed_seconds": round(time.monotonic() - t0, 2),
         **({"retry_after_seconds": retry_after} if reason == "transient_error" else {}),
         "population": population, "usage": usage, "finished": finished, "errors": errors,
         "exit_details": exits, "timeline_events": timeline.seq,
         "served_models": dict(served_models),
+        **({"adapter_models": dict(adapter_models)} if adapter_models else {}),
         "messages": bus.total_messages, "final": final_meta,
+        "cot_summary": cot_summary,
         **({"portfolio": service.summary()} if service else {}),
         **({"timing": clock.report({a: v["responses"] for a, v in usage.items()})} if clock else {}),
-    })
+    }
+    live_cost["by_actor_usd"] = {a: round(v, 6) for a, v in sorted(live_cost["by_actor_usd"].items())}
+    base_summary["estimated_cost"] = estimate_cohort_cost(
+        registration, base_summary, journal_totals=live_cost if _cohort_rate is not None else None
+    )
+    summary = checked_outcome(base_summary)
     write_json(out_dir / "summary.json", summary)
     if reason == "cancelled":
         raise asyncio.CancelledError

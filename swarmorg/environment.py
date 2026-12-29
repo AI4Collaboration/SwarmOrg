@@ -94,6 +94,8 @@ class _Adapter:
         else:
             raise ValueError("Return a nonempty list of tool calls or a final answer string")
         response = {"model": "external-agent", "choices": [{"message": message, "finish_reason": finish}]}
+        if isinstance(meta.get("adapter_model"), str) and meta["adapter_model"]:
+            response["_adapter_model"] = meta["adapter_model"]
         if usage:
             response["usage"] = usage
         return response

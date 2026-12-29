@@ -84,11 +84,19 @@ class BenchmarkEvaluator:
         line = proc.stdout.readline()
         if not line:
             err = proc.stderr.read().strip()[-500:] if proc.stderr else ""
+            rc = proc.poll()
             self._terminate(split)
+            if rc in (137, -9):
+                oom_verdict = {"valid": False, "score": None, "error": "Evaluation exceeded memory limit"}
+                self._cache[key] = oom_verdict
+                write_json(self.cache_path, self._cache)
+                self._dirty = False
+                return dict(oom_verdict)
             raise RuntimeError(f"Isolated benchmark evaluator exited unexpectedly: {err}")
         result = checked_verdict(json.loads(line, object_pairs_hook=unique_fields))
         self._cache[key] = result
-        self._dirty = True
+        write_json(self.cache_path, self._cache)
+        self._dirty = False
         return dict(result)
 
     def _terminate(self, split: str) -> None:

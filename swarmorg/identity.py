@@ -32,7 +32,7 @@ def validate_deployments(catalog: dict, deployments: dict) -> None:
         path = target.casefold().split("/")
         if (not all(path) or (len(path) > 1 and path[0] in providers)
                 or any(owners.get(part, alias) != alias for part in path)
-                or re.search(r"(?:^|[^a-z0-9])(?:openai|gpt|qwen|x[._-]?ai|grok)(?![a-z])", target, re.I)):
+                or re.search(r"(?:^|[^a-z0-9])(?:openai|gpt|qwen|glm|zhipu|zai|x[._-]?ai|grok)(?![a-z])", target, re.I)):
             raise ValueError(f"Deployment for {alias} must route to {catalog[alias]['model_id']}")
     if len({target.casefold() for target in deployments.values()}) != len(deployments):
         raise ValueError("Gateway IDs cannot collide with a different catalog entry")
