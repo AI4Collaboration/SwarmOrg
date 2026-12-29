@@ -52,7 +52,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
         models = select_models(cfg)
         self.assertEqual({m["model_id"] for m in models}, {
             "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.6",
-            "google/gemini-4-hydrogen", "google/gemini-4-neon",
+            "google/gemini-4-neon",
             "deepseek/deepseek-v4.1-flash-1017",
             "moonshotai/kimi-k3.1-pro",
             "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",

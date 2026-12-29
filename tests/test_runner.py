@@ -174,23 +174,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 720))
-        self.assertEqual(plan["max_agent_turns"], 2_073_600)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 630))
+        self.assertEqual(plan["max_agent_turns"], 1_814_400)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
                          (50, 7200, 600))
         self.assertEqual((plan["command_timeout_seconds"], plan["request_timeout_seconds"]), (30, 300))
         self.assertEqual(plan["terminal_deadlines"], {})
-        self.assertEqual(plan["pending_cohorts"], 720)
+        self.assertEqual(plan["pending_cohorts"], 630)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 720)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 288, 64: 288, 128: 144})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 240, 2: 240, 3: 240})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 630)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 252, 64: 252, 128: 126})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 210, 2: 210, 3: 210})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 90 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"exact_math": 240, "docker_eval": 480})
+                         {"exact_math": 210, "docker_eval": 420})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["domain"] for r in plan["rows"]),
-                         {"Math & Combinatorics": 240, "Systems & Scheduling": 240, "Heuristic Algorithms": 240})
+                         {"Math & Combinatorics": 210, "Systems & Scheduling": 210, "Heuristic Algorithms": 210})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_formal_scope_and_explicit_populations(self):
@@ -314,8 +314,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(select_models(cfg, ["neon"]), select_models(cfg, ["google/gemini-4-neon"]))
         with self.assertRaises(ValueError):
             select_models(cfg, ["other/chat"])
-        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"neon": "google/gemini-4-hydrogen"},
-                        {"neon": "gemini-4-hydrogen"}, {"neon": "gateway/hydrogen"},
+        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"opus": "anthropic/claude-haiku-5.5"},
+                        {"opus": "claude-haiku-5.5"}, {"opus": "gateway/haiku"},
                         {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
                         {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
                         {"neon": "gateway/a", "haiku": "gateway/A"}):
@@ -444,7 +444,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 8)
+        self.assertEqual(len(models), 7)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"haiku": {"free_oss": True}}}, {"oss_only": False},

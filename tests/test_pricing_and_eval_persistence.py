@@ -104,6 +104,8 @@ class PricingMathTests(unittest.TestCase):
                 self.assertNotIn("glm", mid.lower())
                 self.assertNotEqual(alias, "ds-v4-flash")
                 self.assertNotEqual(mid, "deepseek/deepseek-v4-flash")
+                self.assertNotEqual(alias, "hydrogen")
+                self.assertNotEqual(mid, "google/gemini-4-hydrogen")
                 provider = mid.split("/", 1)[0]
                 self.assertIn(provider, closed_providers | allowed_oss_providers, f"Unexpected provider for {alias}: {mid}")
                 canon, rate, basis = pricing.lookup_rate(alias)

@@ -41,7 +41,7 @@ class TurnAblationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(formal, plan["matrix_sha256"].values())
         self.assertEqual(self.cfg, original)
         self.assertEqual(original["max_turns_per_agent"], 50)
-        self.assertEqual(len(settings.select_models(original)), 8)
+        self.assertEqual(len(settings.select_models(original)), 7)
         with self.assertRaises(ValueError):
             settings.select_models(original, ["terra"])
         # Confirm that a study model's baseline cannot satisfy a formal cell.
