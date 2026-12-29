@@ -267,6 +267,8 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
 
         async def fake_chat(req):
             seen_reqs.append(dict(req))
+            if cb := req.get("on_stream_output"):
+                cb()
             turn = sum(1 for m in req["messages"] if m["role"] == "tool")
             msg = ({"role": "assistant", "content": None,
                     "tool_calls": [{"id": "c1", "type": "function",

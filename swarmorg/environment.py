@@ -53,7 +53,7 @@ class _Adapter:
             if msg["role"] != "tool":
                 break
             replies.append(json.loads(msg["content"]))
-        with pilot_timing.step_scope():
+        with pilot_timing.step_scope(request.get("on_stream_output")):
             action = await self.steps[member](replies[::-1])
             usage = pilot_timing.current_usage()
         if isinstance(action, dict) and action.get("finish_reason") in ("length", "content_filter"):

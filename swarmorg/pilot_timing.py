@@ -10,7 +10,14 @@ from swarmorg.portfolio import separate_check
 
 
 _current = ContextVar("swarmorg_step", default=None)
+_heartbeat = ContextVar("swarmorg_heartbeat", default=None)
 _WAITS = ("model_slot_ms", "shared_slot_ms", "rpm_ms")
+
+
+def heartbeat() -> None:
+    """Keep the cohort idle watchdog alive while an external adapter receives streamed tokens."""
+    if (cb := _heartbeat.get()) is not None:
+        cb()
 
 
 def record_api(request_ms, *, status, throttle_ms=0, prompt_tokens=None, completion_tokens=None,
@@ -76,16 +83,17 @@ def current_usage() -> dict | None:
 
 
 @contextmanager
-def step_scope():
-    """Ensure `record_api` and `current_usage` work even outside `StepClock` (`environment.run`)."""
-    if _current.get() is not None:
-        yield
-        return
-    token = _current.set({"attempts": []})
+def step_scope(on_stream_output=None):
+    """Ensure `record_api`, `current_usage`, and stream heartbeats work in `_Adapter`."""
+    hb_tok = _heartbeat.set(on_stream_output) if on_stream_output is not None else None
+    step_tok = _current.set({"attempts": []}) if _current.get() is None else None
     try:
         yield
     finally:
-        _current.reset(token)
+        if step_tok is not None:
+            _current.reset(step_tok)
+        if hb_tok is not None:
+            _heartbeat.reset(hb_tok)
 
 
 @contextmanager
