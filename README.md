@@ -1,28 +1,27 @@
 # SwarmOrg
 
-One team works on three projects for one equally weighted score. Members decide how to organize. Each has a private workspace. Teams share files, Git, evaluation results and two messaging tools, `send(to, body)` and `read()`.
+SwarmOrg studies how a single swarm organizes its work as its size changes. Each run covers three equally weighted projects. Members have private workspaces and can share files, Git history, evaluation results and messages through `send(to, body)` and `read()`.
 
 ## Research questions and evidence
 
 Members receive ordinary project goals and shared resources. They choose how to divide work, exchange information and revise code.
 
 1. **Do members specialize?** Compare project separation against within-team shuffles that preserve activity and project frequencies ([project patterns](docs/project-patterns.md)).
-2. **Does adding members improve performance?** Compare interactive teams at N = 4, 8, 16 and 64 within the same model, bundle and seed. Report score gains alongside response and token budgets. Treat broadcast volume, duplicated work and early exits as candidate mechanisms. The [released data](docs/project-patterns.md) contain no N = 4 teams.
+2. **Does adding members improve performance?** Compare scores at **N = 1, 4, 8, 16, 64** within the same model, bundle and seed. N = 1 is the single-agent baseline. Report score gains alongside response and token budgets. Treat broadcast volume, duplicated work and early exits as candidate mechanisms. The [released data](docs/project-patterns.md) contain no N = 4 teams.
 3. **How do teammates use each other's work?** Distinguish revisions that beat their source from those that improve the team record at delivery ([peer revisions](docs/peer-revisions.md), [parallel revisions](docs/parallel-revisions.md)). Use file reads, action timing and public scores. Reasoning text is available only when the provider returns it.
-
-**N = 1 is a single-agent baseline only.** It has no peers, messaging or shared team workspace. Report it separately. Exclude it from swarm scaling, communication, specialization and peer-revision statistics. This environment measures coordination inside one team. Claims about interaction or harm between swarms need evidence from an environment with multiple interacting swarms.
 
 ## Default size pilot
 
-**60 runs** comprise **48 swarm runs and 12 single-agent baselines** across 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
+**60 runs** cover 3 models (`opus`, `sonnet`, `astra`) × 4 [three-project bundles](examples/portfolio-bundles.json) × 5 sizes (`1, 4, 8, 16, 64`). Every model sees all 12 projects at every size, in the same order within a bundle.
 
 | [Schedule](examples/size-pilot.json) | Settings |
 |---|---|
 | Default pilot models | `opus` (`anthropic/claude-opus-5.6`), `sonnet` (`anthropic/claude-sonnet-5.6`), `astra` (`openai/gpt-6.3-astra`) |
-| Members (`populations`) | `1` single-agent baseline and swarms of `4`, `8`, `16` and `64` |
+| Members (`populations`) | **N = 1, 4, 8, 16, 64** (N = 1 is the single-agent baseline) |
 | Program graders per team | `2`, `3`, `4`, `5` and `8` respectively, with a separate exact-check queue |
 | Seed | `7281`, with size order rotated across the 12 model–bundle blocks |
-| [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, 25-second initial arrival stagger (`stagger_seconds`), `high` reasoning, scoring stays open |
+| Reasoning effort | **`high`** (`SWARMORG_THINKING_LEVEL=high`) |
+| [Budget](examples/portfolio-main.json) | 50 turns per member, 7,200 seconds per run, 25-second initial arrival stagger (`stagger_seconds`), scoring stays open |
 
 ## 1. Environment & Docker setup
 
@@ -92,7 +91,7 @@ Check `capacity.fits` before collection. The `by_population` table separates san
 
 ### Built-in gateway adapter (`swarmorg.axonhub_agent`)
 
-`swarmorg.axonhub_agent` connects `portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The default reasoning level is `high`. Claude uses `/v1/messages` with summarized thinking. OpenAI models use `/v1/chat/completions`. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
+`swarmorg.axonhub_agent` connects `portfolio_pilot` to AxonHub or an OpenAI-compatible gateway. The adapter requests `reasoning_effort=high` on Chat Completions and `output_config.effort=high` on Claude Messages by default. The adapter verifies model identity, routes prefix caching and records attempt timings and reported usage. A gateway can omit reasoning text, service tier or billing data.
 
 ### Model lineup and run owners
 
@@ -115,12 +114,14 @@ The table lists all ten aliases from [`config.json`](config.json). The [default 
 
 ### Ten-model scale study
 
+**Reasoning effort = high** for all ten models at every size. Both Ayush and Rishit set `SWARMORG_THINKING_LEVEL=high`. This is the requested setting. Gateways can reject unsupported fields, and the adapter can retry with a compatible format.
+
 Each owner has a separate design and output directory. Both designs use the default pilot's tasks, grading capacity, seed, sizes and deadlines.
 
-| Owner | Design | Swarm runs | Single-agent baselines | Maximum responses |
-|---|---|---:|---:|---:|
-| Ayush | [size-ayush.json](examples/size-ayush.json) | 80 | 20 | 93,000 |
-| Rishit | [size-rishit.json](examples/size-rishit.json) | 80 | 20 | 93,000 |
+| Owner | Design | N | Runs | Maximum responses |
+|---|---|---|---:|---:|
+| Ayush | [size-ayush.json](examples/size-ayush.json) | 1, 4, 8, 16, 64 | 100 | 93,000 |
+| Rishit | [size-rishit.json](examples/size-rishit.json) | 1, 4, 8, 16, 64 | 100 | 93,000 |
 
 The two designs cover 200 distinct cells. All 60 default pilot cells occur in Ayush's design. Count them once. Keep an existing pilot directory with its original plan and revision. For a new study, use fresh directories for both owners.
 
@@ -128,6 +129,7 @@ Preview either design and check the intended collection host without provider ca
 
 ```sh
 OWNER=ayush  # or rishit
+export SWARMORG_THINKING_LEVEL=high
 DESIGN="examples/size-$OWNER.json"
 python3.12 -m swarmorg.portfolio_pilot --design "$DESIGN"
 python3.12 scripts/check-pilot --design "$DESIGN"
@@ -145,7 +147,7 @@ Store API keys and rollout trajectories strictly outside the Git repository:
 | `OPENAI_BASE_URL` | *(required)* | OpenAI-compatible gateway `/v1` endpoint (e.g. `https://lmportal.iefbr14.xyz/v1`) |
 | `OPENAI_API_KEY_FILE` | — | Path outside Git containing the gateway API key (recommended; `chmod 600`) |
 | `OPENAI_API_KEY` | — | Direct gateway bearer token when `OPENAI_API_KEY_FILE` is unset (`OPENROUTER_API_KEY` on OpenRouter) |
-| `SWARMORG_THINKING_LEVEL` | `high` | Reasoning effort sent on every turn (`high`, `medium`, `low`, or `none`) |
+| `SWARMORG_THINKING_LEVEL` | `high` | Requested reasoning effort (`high`, `medium`, `low`, or `none`) |
 | `SWARMORG_PROMPT_CACHE` | `axonhub` | Prefix cache routing (`axonhub`, `openrouter`, `auto`, `key`, or `off`) |
 | `SWARMORG_MODEL_MAP` | `{}` | JSON string or path to JSON file overriding `alias -> deployment_id` (e.g. `{"opus":"global.anthropic.claude-opus-5-6"}`) |
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output token ceiling |
@@ -220,6 +222,7 @@ For Phase-2 three-seed confirmation on a screened subset of sizes, pass `--selec
 ```sh
 OPENAI_BASE_URL=https://lmportal.iefbr14.xyz/v1 \
 OPENAI_API_KEY_FILE=../axonhub.key \
+SWARMORG_THINKING_LEVEL=high \
 python3.12 -m swarmorg.portfolio_pilot \
   --selected 1 16 64 --seeds 101 202 303 \
   --agent swarmorg.axonhub_agent --out ../confirm-results \
