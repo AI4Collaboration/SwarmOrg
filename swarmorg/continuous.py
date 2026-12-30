@@ -1,8 +1,10 @@
 """Continuous research witnesses. The workspace gets only its own objective and pure scorer."""
+from collections import Counter
 from decimal import Context, Decimal, MAX_EMAX, localcontext
 from fractions import Fraction
 from itertools import combinations
-from math import isqrt, lcm, sumprod
+from math import gcd, isqrt, lcm, sumprod
+from functools import cache
 import re
 
 from swarmorg.research_tasks import MAX_BINS, MAX_CANDIDATE_BYTES, OBJECTIVES, Objective
@@ -477,4 +479,226 @@ METHODS.update({
     "dispersion-square-50": (_dispersion, ("points",), [_values, _grid, _square]),
     "quantization-square-29": (_quantization, ("points",), [_values, _grid, _square, _cells]),
     "covering-square-31": (_cover, ("points",), [_values, _grid, _square, _cells, _root24]),
+})
+
+
+CATALOG.update({
+    "unimodular-energy-128": Objective(
+        "Flat unimodular polynomials of length 128", "Harmonic analysis",
+        "aperiodic autocorrelation energy", "minimize", """
+Choose 128 unit complex numbers z_j, j=0,...,127. Minimize
+sum_{k=1}^{127} |sum_{j=0}^{127-k} z_{j+k} conjugate(z_j)|^2.
+This measures the excess fourth moment of the polynomial on the unit circle.
+Use ordinary, nonperiodic shifts. Submit {"phases":[[a,b], ...]} with 128
+nonzero real pairs. Each encodes z=(a+ib)^2/(a^2+b^2), so the argument of
+the submitted pair is half the desired phase. All unit directions are accessible.
+The verifier encloses each component on a decimal grid and adds a proved rounding
+allowance before rounding the energy upper bound up to 24 places.
+""" + _NUMBERS),
+    "erasure-frame-4-12": Objective(
+        "Most erasure-robust frame of 12 directions in four dimensions", "Frame theory",
+        "worst squared normalized determinant", "maximize", """
+Find 12 nonzero real vectors in R^4. For each subset of four, form a 4 by 4 matrix
+A with those vectors as rows. Maximize the minimum, over all 495 subsets, of
+det(A)^2 divided by the product of the four squared row norms.
+Submit {"vectors":[[x1,x2,x3,x4], ...]}. All comparisons use exact rational arithmetic.
+""" + _NUMBERS),
+    "projection-design-4-16": Objective(
+        "Uniform two-factor projections of a 16-run four-factor design", "Experimental design",
+        "worst projected L2 star discrepancy", "minimize", """
+Choose 16 distinct points in [0,1]^4. For each of the six coordinate pairs project
+the points to (x_i,y_i), retaining multiplicity. Let F(u,v) be the fraction with
+x_i < u and y_i < v. The discrepancy for that pair is the square root of the
+integral of (F(u,v)-u*v)^2 over [0,1]^2. Minimize the largest of the six discrepancies.
+Submit {"points":[[x1,x2,x3,x4], ...]}. The verifier evaluates the integrals exactly
+and rounds the worst discrepancy up to 24 places.
+""" + _NUMBERS),
+    "grassmannian-5-20": Objective(
+        "Packing 20 planes in the real Grassmannian G(5,2)", "Discrete geometry",
+        "minimum squared chordal distance", "maximize", """
+Choose 20 two-dimensional linear subspaces of R^5. Submit
+{"planes":[[[a1,a2,a3,a4,a5],[b1,b2,b3,b4,b5]], ...]} with one pair of linearly
+independent spanning vectors per plane. If P_i is the orthogonal projection onto
+plane i, maximize min_{i<j} (2 - trace(P_i P_j)).
+The verifier builds the projections exactly. Bases need not be orthogonal.
+""" + _NUMBERS),
+    "kakeya-four-slopes": Objective(
+        "Four-slope Kakeya sums and differences", "Additive combinatorics",
+        "entropy lower bound on the exponent", "maximize", """
+Seek a large lower bound on the least exponent c such that every finite set of
+real pairs has at most M^c distinct differences x-y, where M is the largest
+number of distinct values in any of the projections x, y, x+y and x+2y.
+Submit {"pairs":[[x,y,w], ...]} with at least two triples of integers of absolute
+value at most 10^15. Require positive weights w and pairwise distinct x-y.
+Use probabilities proportional to w. The verifier certifies
+H(x-y) / max(H(x), H(y), H(x+y), H(x+2y)) to 40 decimal places from below.
+The bound follows by taking long words of fixed frequencies and encoding them
+in a sufficiently large base. Scaling all weights equally leaves it unchanged.
+"""),
+    "torus-cubature-3-32": Objective(
+        "Optimal 32-point equal-weight cubature on the three-torus", "Numerical integration",
+        "worst-case integration error", "minimize", """
+Choose 32 distinct points in [0,1)^3 with periodic coordinates. Minimize the
+square root of (sum_{i,j} K(x_i,x_j) / 32^2 - 1), with both orders and the
+diagonal included. K(x,y) is the product over coordinates of
+1 + 6 B2(frac(x_k-y_k)), where B2(t) = t^2 - t + 1/6.
+Submit {"points":[[x,y,z], ...]}. The sum is exact. Its resulting square root
+is rounded up to 24 decimal places.
+""" + _NUMBERS),
+    "mesh-ratio-square-37": Objective(
+        "Minimum mesh ratio of 37 points in a square", "Approximation theory",
+        "mesh ratio", "minimize", """
+Choose 37 distinct sites in [0,1]^2. Let h be the greatest Euclidean distance from
+any point in the square to its nearest site. Let s be the smallest distance between
+two sites. Minimize 2h/s. Submit {"points":[[x,y], ...]}. The verifier computes
+both squared distances exactly using clipped Voronoi cells and every pair of
+sites, then rounds the ratio up to 24 decimal places.
+""" + _NUMBERS),
+    "nearest-sum-square-47": Objective(
+        "Maximum sum of nearest-neighbor distances in a square", "Discrete geometry",
+        "sum of nearest-neighbor distances", "maximize", """
+Choose 47 distinct points in [0,1]^2. For each point take the Euclidean distance
+to its nearest other point. Maximize the sum of the 47 distances, counting a
+mutual nearest pair from both endpoints. Submit {"points":[[x,y], ...]}.
+The verifier rounds each nearest distance down to 24 decimal places before summing.
+""" + _NUMBERS),
+})
+
+
+def _unimodular(phases):
+    p, _ = _grid(phases, 128, 2)
+    s = 10**36
+    z = []
+    for a, b in p:
+        d = a*a+b*b
+        if not d:
+            raise ValueError("Undefined phase at zero")
+        z.append((s*(a*a-b*b)//d, s*2*a*b//d))
+    upper = 0
+    # Each component error is <1/s and all components lie in [-1,1].
+    # Each of the two products per component incurs at most 2/s error.
+    for k in range(1, 128):
+        re_part = im_part = 0
+        for (x, y), (a, b) in zip(z[k:], z):
+            re_part += x*a+y*b
+            im_part += y*a-x*b
+        allowance = 4*(128-k)*s
+        upper += (abs(re_part)+allowance)**2+(abs(im_part)+allowance)**2
+    return Fraction(-(-upper*10**24//s**4), 10**24)
+
+
+def _frame(vectors):
+    v, _ = _grid(vectors, 12, 4)
+    norms = [sumprod(x,x) for x in v]
+    if not all(norms):
+        raise ValueError("Zero direction")
+    minors = {(i,j): [v[i][u]*v[j][w]-v[i][w]*v[j][u] for u,w in combinations(range(4),2)]
+              for i,j in combinations(range(12),2)}
+    best = Fraction(1)
+    for i,j,k,l in combinations(range(12),4):
+        a,b,c,d,e,f = minors[i,j]
+        det = sumprod((f,-e,d,c,-b,a), minors[k,l])
+        best = min(best, Fraction(det*det, norms[i]*norms[j]*norms[k]*norms[l]))
+    return best
+
+
+def _projection(points):
+    p, q = _grid(points, 16, 4)
+    if len(set(p)) != 16 or any(not 0 <= x <= q for row in p for x in row):
+        raise ValueError("Expected distinct points in the closed unit hypercube")
+    worst = 0
+    for u,v in combinations(zip(*p), 2):
+        one = sum((q*q-x*x)*(q*q-y*y) for x,y in zip(u,v))
+        two = sum((q-max(x,a))*(q-max(y,b)) for x,y in zip(u,v) for a,b in zip(u,v))
+        worst = max(worst, Fraction(1,9)-Fraction(one, 32*q**4)+Fraction(two, 256*q*q))
+    return _root24(worst, True)
+
+
+def _planes(planes):
+    if not isinstance(planes, list) or len(planes) != 20:
+        raise ValueError("Expected 20 planes")
+    projections = []
+    for basis in planes:
+        (u,v), _ = _grid(basis, 2, 5)
+        a, b, c = sumprod(u,u), sumprod(u,v), sumprod(v,v)
+        den = a*c-b*b
+        if not den:
+            raise ValueError("Need independent basis vectors")
+        # U (U^T U)^(-1) U^T, flattened. Inner products give traces.
+        num = [x*(c*i-b*j)+y*(a*j-b*i) for x,y in zip(u,v) for i,j in zip(u,v)]
+        projections.append((num, den))
+    return 2-max(Fraction(sumprod(x,y), a*b) for (x,a),(y,b) in combinations(projections, 2))
+
+
+def _four_slopes(pairs):
+    if not isinstance(pairs, list):
+        raise ValueError("Expected a list")
+    rows = pairs
+    if len(rows) < 2:
+        raise ValueError("Expected at least two triples")
+    counts = [Counter() for _ in range(5)]
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3
+                or any(type(x) is not int or abs(x) > 10**15 for x in row)):
+            raise ValueError("Expected three integers of magnitude at most 10^15")
+        x, y, w = row
+        if w <= 0 or x-y in counts[-1]:
+            raise ValueError("Need positive weights and distinct differences")
+        for bucket,key in zip(counts, (x,y,x+y,x+2*y,x-y)):
+            bucket[key] += w
+    if any(len(c) == len(rows) for c in counts[:-1]):
+        return Fraction(1)
+    common = gcd(*counts[-1].values())
+    total = sum(counts[-1].values())//common
+    with localcontext(Context(prec=90)):
+        @cache
+        def term(n, up):
+            if n == 1:
+                return 0
+            x = Decimal(n).ln()
+            return n*Fraction(x.next_plus() if up else x.next_minus())
+
+        def entropy(bucket, up):
+            return term(total, up)-sum(term(w//common, not up) for w in bucket.values())
+
+        ratio = entropy(counts[-1], False)/max(entropy(c, True) for c in counts[:-1])
+    return Fraction(ratio*10**40//1, 10**40)
+
+
+def _torus(points):
+    p, q = _grid(points, 32, 3)
+    if len(set(p)) != 32 or any(not 0 <= x < q for row in p for x in row):
+        raise ValueError("Expected distinct points in [0,1)^3")
+    total = 32*8*q**6
+    for a,b in combinations(p, 2):
+        term = 1
+        for x,y in zip(a,b):
+            t = abs(x-y)
+            term *= 2*q*q-6*t*(q-t)
+        total += 2*term
+    return _root24(Fraction(total, 32**2*q**6)-1, True)
+
+
+def _mesh(points):
+    p, q = _square(points, 37)
+    sep = min((x-a)**2+(y-b)**2 for (x,y),(a,b) in combinations(p, 2))
+    h2 = max(x*x+y*y for cell in _cells(points, 37) for x,y in cell)
+    return _root24(h2*Fraction(4*q*q, sep), True)
+
+
+def _nearest(points):
+    p, q = _square(points, 47)
+    return sum(_root24(Fraction(min((x-a)**2+(y-b)**2 for a,b in p if (x,y) != (a,b)), q*q), False)
+               for x,y in p)
+
+
+METHODS.update({
+    "unimodular-energy-128": (_unimodular, ("phases",), [_values, _grid]),
+    "erasure-frame-4-12": (_frame, ("vectors",), [_values, _grid]),
+    "projection-design-4-16": (_projection, ("points",), [_values, _grid, _root24]),
+    "grassmannian-5-20": (_planes, ("planes",), [_values, _grid]),
+    "kakeya-four-slopes": (_four_slopes, ("pairs",), []),
+    "torus-cubature-3-32": (_torus, ("points",), [_values, _grid, _root24]),
+    "mesh-ratio-square-37": (_mesh, ("points",), [_values, _grid, _square, _cells, _root24]),
+    "nearest-sum-square-47": (_nearest, ("points",), [_values, _grid, _square, _root24]),
 })

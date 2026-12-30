@@ -57,6 +57,14 @@ class ContinuousTests(unittest.TestCase):
             "dispersion-square-50": dict(points=[[i/10, j/5] for i in range(10) for j in range(5)]),
             "quantization-square-29": dict(points=[[i/10, j/10] for i in range(3) for j in range(10)][1:]),
             "covering-square-31": dict(points=[[i/10, j/10] for i in range(4) for j in range(10)][:31]),
+            "unimodular-energy-128": dict(phases=[[i+1,i%7] for i in range(128)]),
+            "erasure-frame-4-12": dict(vectors=[[1,i,i*i,i**3] for i in range(12)]),
+            "projection-design-4-16": dict(points=list(product([0,1],repeat=4))),
+            "grassmannian-5-20": dict(planes=[[[1,i,i*i,0,0],[0,0,1,i,1]] for i in range(20)]),
+            "kakeya-four-slopes": dict(pairs=[[0,0,1],[0,1,1],[1,0,1],[2,0,1]]),
+            "torus-cubature-3-32": dict(points=[[i/32,0,0] for i in range(32)]),
+            "mesh-ratio-square-37": dict(points=[[i/40,0.5] for i in range(37)]),
+            "nearest-sum-square-47": dict(points=[[i/50,0] for i in range(47)]),
         }
         self.assertEqual(examples.keys(), continuous.METHODS.keys())
         for task, obj in examples.items():
@@ -179,3 +187,47 @@ class ContinuousTests(unittest.TestCase):
         for args in (dict(), dict(screen_pilot=[task], tie_break=True)):
             with self.assertRaises(ValueError):
                 research.build("ayush", **args, astra_round="primary")
+
+    def test_frames(self):
+        from itertools import combinations
+        from math import prod
+        p = [[1,i,i*i,i**3] for i in range(12)]
+        expected = min(Fraction(prod(j-i for i,j in combinations(t,2))**2,
+                                prod(sum(x*x for x in p[i]) for i in t))
+                       for t in combinations(range(12),4))
+        self.assertEqual(continuous._frame(p), expected)
+        planes = [[[1,i,i*i,0,0],[0,0,1,i,1]] for i in range(20)]
+        value = continuous._planes(planes)
+        self.assertGreater(value, 0)
+        self.assertEqual(continuous._planes([[v,[x+2*y for x,y in zip(u,v)]] for u,v in planes]), value)
+        planes[2] = planes[3]
+        self.assertEqual(continuous._planes(planes), 0)
+        planes[0][0] = planes[0][1]
+        with self.assertRaises(ValueError):
+            continuous._planes(planes)
+
+    def test_unimodular_bound(self):
+        target = sum(i*i for i in range(1,128))
+        for p in ([[1,0]]*128, [[1,i%2] if i%2 else [1,0] for i in range(128)]):
+            upper = continuous._unimodular(p)
+            if p[1][1]:
+                # Alternating 1 and i. Only one unmatched product on odd shifts.
+                target = sum(i*i if i%2 == 0 else 1 for i in range(1,128))
+            self.assertTrue(target <= upper <= target+Fraction(1,10**24))
+
+    def test_torus_and_projection(self):
+        designs = [("torus-cubature-3-32", [[i/32,0,0] for i in range(32)], 3+Fraction(4,32**2)),
+                   ("projection-design-4-16", list(product([0,1],repeat=4)), Fraction(7,144)),
+                   ("mesh-ratio-square-37", [[i/40,0.5] for i in range(37)], 80**2*Fraction(26,100))]
+        for name,p,expected in designs:
+            key = score(name, dict(points=p))
+            self.assertTrue((key-Fraction(1,10**24))**2 < expected <= key**2)
+        self.assertEqual(score("nearest-sum-square-47", dict(points=[[i/50,0] for i in range(47)])), Fraction(47,50))
+
+    def test_four_slopes(self):
+        rows = [[0,0,1],[0,1,1],[1,0,1],[2,0,1]]
+        val = continuous._four_slopes(rows)
+        self.assertTrue(val < Fraction(4,3) < val+Fraction(1,10**40))
+        self.assertEqual(continuous._four_slopes([[x,y,5*w] for x,y,w in rows]), val)
+        with self.assertRaises(ValueError):
+            continuous._four_slopes(rows+[[1,1,1]])
