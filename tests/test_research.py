@@ -80,10 +80,10 @@ class ResearchPlan(unittest.TestCase):
                 (root / "check.py").write_text(source)
                 text = json.dumps(witness)
                 (root / "candidate.json").write_text(text)
-                result = json.loads(subprocess.check_output([sys.executable, "-I", "check.py"], cwd=root))
+                result = json.loads(subprocess.check_output([sys.executable, "-I", "-S", "check.py"], cwd=root))
                 self.assertEqual(result["exact"], parse_candidate(task, text).score()["exact"])
                 (root / "bad.json").write_text("{}")
-                invalid = subprocess.run([sys.executable, "-I", "check.py", "bad.json"], cwd=root,
+                invalid = subprocess.run([sys.executable, "-I", "-S", "check.py", "bad.json"], cwd=root,
                                          capture_output=True, text=True)
                 self.assertNotEqual(invalid.returncode, 0)
                 self.assertIn("Invalid candidate", invalid.stderr)
@@ -477,3 +477,52 @@ class ResearchMeasures(unittest.TestCase):
             rendered = out.getvalue()
             self.assertIn("single-agent baseline | — | — | — | —", rendered)
             self.assertNotIn("| — | $", rendered)
+
+    def test_offline_and_plan_modules_do_not_eagerly_import_network_or_worker_stacks(self):
+        probe = (
+            "import sys, swarmorg.research, swarmorg.research_report, swarmorg.portfolio_pilot, "
+            "swarmorg.analyze, swarmorg.cot_monitor, swarmorg.task_selection; "
+            "loaded = [m for m in ('httpx', 'anyio', 'swarmorg.eval_worker', 'swarmorg.evaluation_queue') "
+            "if m in sys.modules]; assert not loaded, loaded"
+        )
+        subprocess.run([sys.executable, "-c", probe], check=True)
+
+    def test_timeout_trailer_on_untruncated_stderr_does_not_flag_incomplete_output(self):
+        import asyncio
+        import gzip
+        from unittest.mock import AsyncMock, Mock
+
+        plan, configs = research.build("ayush", terra_fast=True)
+        cell = next(c for c in plan["cells"] if c["population"] == 1)
+        cfg = configs[cell["id"]]
+        limit = cfg["max_tool_output_chars"]
+        sb = Mock()
+        sb.start.return_value = {"image_id": "img"}
+        sb.kill_actor = AsyncMock()
+        sb.exec_command = AsyncMock(return_value={
+            "ok": True, "exit_code": 124, "output_truncated": False, "timed_out": True,
+            "output_flood": False, "stdout": "", "stderr": "x" * limit + "\n[command timed out after 90s]",
+            "elapsed_ms": 90000.0,
+        })
+        sb.export_final.side_effect = lambda d: (
+            (d / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}')),
+            (d / "project.tar.gz").write_bytes(gzip.compress(bytes(32))),
+            {"project_open_count": 0, "project_close_write_count": 0},
+        )[-1]
+
+        def make_agent(member, prompt, tools):
+            calls = 0
+
+            async def step(results):
+                nonlocal calls
+                calls += 1
+                return [("bash", {"command": "sleep 95"})] if calls == 1 else "done"
+
+            return step
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(run, "SwarmOrgSandbox", return_value=sb), \
+                patch.object(run, "sandbox_budget_mb", return_value=16384):
+            summary = asyncio.run(environment._run(make_agent, cfg, 1, Path(tmp) / "run"))
+        self.assertTrue(summary["complete"], summary["errors"])
+        self.assertEqual(summary["usage"]["Research01"].get("bash_output_incomplete", 0), 0)

@@ -34,8 +34,24 @@ def tool_evidence(name, row):
     return ("send_message" if name == "send" else "read_messages"), result
 
 
-def _after_seq(messages: Sequence[dict[str, Any]], seq: int) -> int:
-    return bisect_right(messages, seq, key=lambda m: m["seq"]) if seq > 0 else 0
+def _after_seq(messages: Sequence[Any], seq: int) -> int:
+    return bisect_right(messages, seq, key=lambda m: m.seq) if seq > 0 else 0
+
+
+class _Post:
+    __slots__ = ("seq", "scope", "channel", "sender", "entry", "t_unix", "receipt", "recipient_set", "length")
+
+    def __init__(self, seq: int, scope: str, channel: str | None, sender: str, entry: dict[str, Any],
+                 t_unix: float, receipt: dict[str, Any], recipient_set: frozenset[str] | None, length: int):
+        self.seq = seq
+        self.scope = scope
+        self.channel = channel
+        self.sender = sender
+        self.entry = entry
+        self.t_unix = t_unix
+        self.receipt = receipt
+        self.recipient_set = recipient_set
+        self.length = length
 
 
 class MessageBus:
@@ -214,12 +230,12 @@ class MessageBus:
                 entry = {"seq": seq, "id": mid, "t_s": now_s, "sender": sender, "scope": scope, **({"channel": ch} if ch else {}), "recipients": recs, **({"subject": subj} if subj else {}), "body": body}
                 # Hidden global counters and timestamps must not affect a reader's page size.
                 visible = _visible_post(entry) if self.minimal else entry
-                msg = {**entry, "t_unix": now_u, "channel": ch, "subject": subj,
-                       "body_truncated": False, "_entry": entry,
-                       # This immutable receipt is identical for every reader.
-                       "_receipt": {"id": mid, "seq": seq, "sender": sender, "scope": scope, "channel": ch},
-                       "_recipient_set": frozenset(recs) if scope == "direct" else None,
-                       "_len": len(json.dumps(visible, ensure_ascii=False))}
+                msg = _Post(
+                    seq, scope, ch, sender, entry, now_u,
+                    {"id": mid, "seq": seq, "sender": sender, "scope": scope, "channel": ch},
+                    frozenset(recs) if scope == "direct" else None,
+                    len(json.dumps(visible, ensure_ascii=False)),
+                )
                 self._messages.append(msg)
                 self._seen[sender].add(seq)
                 ids.append(mid)
@@ -300,29 +316,29 @@ class MessageBus:
                 if not scan_tail and (len(out) == matched or len(out) == limit):
                     break
                 m = src[idx]
-                if sc == "all" and m["scope"] == "direct" and reader != m["sender"] and reader not in m["_recipient_set"]:
+                if sc == "all" and m.scope == "direct" and reader != m.sender and reader not in m.recipient_set:
                     continue
-                if unread_only and m["seq"] in seen:
+                if unread_only and m.seq in seen:
                     continue
                 if scan_tail:
                     matched += 1
-                if len(out) >= limit or (out and used + m["_len"] > self.max_read_chars):
+                if len(out) >= limit or (out and used + m.length > self.max_read_chars):
                     if not scan_tail:
                         break
                     limit = len(out)
                     continue
-                out.append(m["_entry"])
-                receipts.append(m["_receipt"])
-                used += m["_len"]
+                out.append(m.entry)
+                receipts.append(m.receipt)
+                used += m.length
                 resume = idx + 1
-                if m["seq"] not in seen:
-                    seen.add(m["seq"])
-                    if m["scope"] == "public":
+                if m.seq not in seen:
+                    seen.add(m.seq)
+                    if m.scope == "public":
                         self._seen_public[reader] += 1
-                    elif m["scope"] == "channel":
+                    elif m.scope == "channel":
                         self._seen_chan_total[reader] += 1
-                        if m["channel"]:
-                            self._seen_ch[reader][m["channel"]] = self._seen_ch[reader].get(m["channel"], 0) + 1
+                        if m.channel:
+                            self._seen_ch[reader][m.channel] = self._seen_ch[reader].get(m.channel, 0) + 1
                     else:
                         self._direct_unread[reader] -= 1
             if unread_only and not scan_tail and src:
@@ -347,7 +363,9 @@ class MessageBus:
 
     def export(self) -> dict[str, Any]:
         with self._lock:
-            msgs = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self._messages]
+            msgs = [{**m.entry, "t_unix": m.t_unix, "channel": m.channel,
+                     "subject": m.entry.get("subject"), "body_truncated": False}
+                    for m in self._messages]
             return {"schema": "swarmorg-comms-v2", "messages": msgs, "channels": list(self._channels.values()), "receipts": list(self._receipts), "total_messages": len(msgs)}
 
 

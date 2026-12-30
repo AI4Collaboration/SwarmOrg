@@ -3,24 +3,24 @@ import asyncio
 from collections import Counter
 from contextlib import nullcontext
 import gzip
+from hashlib import sha256
 import json
 from pathlib import Path
 import time
 from typing import Any
 
 from swarmorg import prompt_cache, traces
-from swarmorg.async_shell import AsyncShell
 from swarmorg.client import (
     ActorRequest, ContentFilterError, ContextLengthError, FatalProviderError, RequestRejected, RetryExhausted,
 )
 from swarmorg.comms import MessageBus
-from swarmorg.evaluation_queue import EvaluationQueue
 from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
 from swarmorg.pilot_timing import PilotTiming
 from swarmorg.pricing import estimate_cohort_cost, lookup_rate, resolve_cohort_model, step_cost_breakdown
 from swarmorg.progress import ProgressLog, checked_outcome
+from swarmorg.run import finish_io
 from swarmorg.scoring import unique_fields
 from swarmorg.settings import minimal_comms
 from swarmorg.telemetry import actor_counts, response_metrics, timing_counts, usage_counts
@@ -37,21 +37,9 @@ def _bound(text: str, limit: int) -> str:
     return text[:keep // 2] + marker + text[-(keep - keep // 2):]
 
 
-def _save_gzip(path: Path, data: Any):
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    compressed = gzip.compress(raw, compresslevel=1)
-    with path.open("xb") as fh:
-        fh.write(compressed)
-
-
-async def finish_io(awaitable):
-    """Don't tear down a sandbox or release the output lock while a worker still writes."""
-    worker = asyncio.ensure_future(awaitable)
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        await asyncio.gather(worker, return_exceptions=True)
-        raise
+def _save_comms_gzip(path: Path, bus: MessageBus):
+    with path.open("xb") as raw_fh, gzip.open(raw_fh, "wt", compresslevel=1, encoding="utf-8") as gz:
+        json.dump(bus.export(), gz, ensure_ascii=False, separators=(",", ":"))
 
 
 async def run_agents(inputs, registration, tools, sandbox, client, out_dir, journal, timeline: Timeline):
@@ -81,9 +69,13 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
     progress = ProgressLog(journal, inputs["task_id"], t0, objective=inputs["objective"] if joint or research else None,
                            timing=clock)
     if joint:
+        from swarmorg.async_shell import AsyncShell
+        from swarmorg.evaluation_queue import EvaluationQueue
         sandbox.start_releases(t0)
-    service = EvaluationQueue(registration, sandbox, progress, bus) if joint else None
-    shell = AsyncShell(service, timeline) if service and service.cfg.get("async_shell") else None
+        service = EvaluationQueue(registration, sandbox, progress, bus)
+        shell = AsyncShell(service, timeline) if service.cfg.get("async_shell") else None
+    else:
+        service = shell = None
     if service and service.history.shared:
         timeline.track_command_opens()
     max_turns = registration["max_turns_per_agent"]
@@ -148,8 +140,12 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                     pay[flag] = res[flag]
             for field in ("stdout", "stderr"):
                 if text := res.get(field):
-                    pay[field] = _bound(text, max_chars)
-                    if len(text) > max_chars:
+                    limit = max_chars
+                    if research and field == "stderr" and (res.get("timed_out") or res.get("output_flood")) and not res.get("output_truncated"):
+                        # Keep execd's short timeout/flood trailer without misclassifying an untruncated stream.
+                        limit = max_chars + 96
+                    pay[field] = _bound(text, limit)
+                    if len(text) > limit:
                         pay["output_truncated"] = True
             if res.get("output_truncated"):
                 pay["output_truncated"] = True
@@ -353,8 +349,11 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                     service.notice(actor, counts["responses"])
                 if repeat_limit:
                     # A silent optimizer may produce a different candidate on every invocation.
-                    signature = ([(c["function"], raw) for c, (raw, _, _) in zip(calls, paired)],
-                                 progress.last.get(actor))
+                    # Retain only a 32-byte digest so tool outputs are freed before the next LLM call.
+                    signature = sha256(json.dumps(
+                        ([(c["function"], raw) for c, (raw, _, _) in zip(calls, paired)], progress.last.get(actor)),
+                        sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                    ).encode()).digest()
                     streak = streak + 1 if signature == previous else 1
                     previous = signature
                     if streak >= repeat_limit:
@@ -461,7 +460,7 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
         if service:
             service.finish()
         saves["progress"] = asyncio.to_thread(journal.flush)
-        saves["comms"] = asyncio.to_thread(_save_gzip, out_dir / "comms.json.gz", bus.export())
+        saves["comms"] = asyncio.to_thread(_save_comms_gzip, out_dir / "comms.json.gz", bus)
         final_meta, *saved = await finish_io(asyncio.gather(
             asyncio.to_thread(sandbox.export_final, out_dir), *saves.values(), return_exceptions=True))
         if isinstance(final_meta, Exception):
