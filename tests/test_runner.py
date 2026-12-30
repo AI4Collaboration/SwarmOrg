@@ -208,7 +208,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight(self.plan(), self.cfg, self.root))
 
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
-        args = ["swarmorg-run", "--models", "ultra", "lightning", "--tasks", "open-cap-set",
+        args = ["swarmorg-run", "--models", "ultra", "qwen", "--tasks", "open-cap-set",
                 "--populations", "128", "--repeats", "1", "--out", str(self.root)]
 
         def preview(*flags):
@@ -314,8 +314,8 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(select_models(cfg, ["neon"]), select_models(cfg, ["google/gemini-4-neon"]))
         with self.assertRaises(ValueError):
             select_models(cfg, ["other/chat"])
-        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"ultra": "nvidia/nemotron-3.5-lightning"},
-                        {"ultra": "nemotron-3.5-lightning"}, {"ultra": "gateway/lightning"},
+        for mapping in ({"unknown": "other/chat"}, {"neon": ""}, {"ultra": "qwen/qwen4-35b-a3b"},
+                        {"ultra": "qwen4-35b-a3b"}, {"ultra": "gateway/qwen"},
                         {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
                         {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
                         {"neon": "glm-5.3-flash"}, {"opus": "gpt-6.3-astra"}, {"glm-flash": "moonshotai/kimi-k3.1-pro"},

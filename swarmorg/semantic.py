@@ -78,7 +78,7 @@ def mask(text, *, message=False, limit=1050):
     text = re.sub(
         r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra|neon|axonhub|swarmorg|swarm|team(?:mate)?s?|'
         r'peers?|shared?|sharing|project|colleagues?|gpt[\w.-]*|claude[\w.-]*|gemini[\w.-]*|'
-        r'deepseek[\w.-]*|ds-v4[\w.-]*|glm[\w.-]*|nemotron[\w.-]*)\b',
+        r'deepseek[\w.-]*|ds-v4[\w.-]*|glm[\w.-]*|nemotron[\w.-]*|qwen[\w.-]*)\b',
         'item',
         text.replace(PROJECT, "/files").replace("/workspace", "/files").replace("/tmp/", "/files/"),
     )

@@ -127,7 +127,7 @@ class PricingMathTests(unittest.TestCase):
         from swarmorg import axonhub_agent
 
         closed_providers = {"anthropic", "openai", "google"}
-        allowed_oss_providers = {"deepseek", "nvidia", "z-ai"}
+        allowed_oss_providers = {"deepseek", "nvidia", "qwen", "z-ai"}
 
         for cfg_rel in ("config.json", "swarmorg/config.json"):
             cfg = json.loads((Path(__file__).resolve().parents[1] / cfg_rel).read_text())

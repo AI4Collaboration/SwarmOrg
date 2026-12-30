@@ -1,7 +1,7 @@
 {
   "config": "portfolio-main.json",
   "bundles": "portfolio-bundles.json",
-  "models": ["neon", "ds-v4.1-flash", "glm-flash", "ultra", "lightning"],
+  "models": ["neon", "ds-v4.1-flash", "glm-flash", "ultra", "qwen"],
   "populations": [1, 4, 8, 16, 64],
   "pilot_seed": 7281,
   "graders": {"1": 2, "4": 3, "8": 4, "16": 5, "64": 8}

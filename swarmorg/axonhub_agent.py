@@ -572,6 +572,9 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     if router:
         # Never let the gateway silently drop the middle of an actor's history.
         req["plugins"] = [{"id": "context-compression", "enabled": False}]
+        req["provider"] = {"require_parameters": True}
+        if DEFAULT_MODELS.get(model, model_id).startswith("openai/"):
+            req["provider"]["ignore"] = ["amazon-bedrock"]
         if effort:
             req["reasoning"] = {"effort": effort}
     elif effort:

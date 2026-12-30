@@ -14,7 +14,7 @@ The [500-run plan](config.json) assigns **250 runs per person**, including 50 si
 | Owner | Assigned models and aliases | Set in your shell |
 |---|---|---|
 | **Ayush** | Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`)<br>GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`), GPT-6.1 Terra (`terra`) | `OWNER=ayush` |
-| **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Nemotron 3.5 Lightning (`lightning`) | `OWNER=rishit` |
+| **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Qwen4 35B A3B (`qwen`) | `OWNER=rishit` |
 
 ## Selection protocol
 

@@ -109,7 +109,7 @@ DEFAULT_RATES: dict[str, RateTier] = {
         1.00, 0.05, 1.00, 5.00,
         long_context_threshold=272_000, long_input=2.00, long_cached_input=0.10, long_cache_write=2.00, long_output=7.50,
     ),
-    # Additional catalog families (Google, DeepSeek, Z.ai, NVIDIA)
+    # Additional catalog families (Google, DeepSeek, Z.ai, NVIDIA, Qwen)
     "gemini-4-neon": RateTier(
         2.00, 0.20, 2.00, 12.00,
         long_context_threshold=200_000, long_input=4.00, long_cached_input=0.40, long_cache_write=4.00, long_output=18.00,
@@ -120,6 +120,8 @@ DEFAULT_RATES: dict[str, RateTier] = {
     # gateway publishes a separate invoice table for this deployment.
     "glm-5.3-flash": RateTier(0.60, 0.15, 0.60, 2.50),
     "nemotron-3-ultra-550b-a55b": RateTier(0.60, 0.15, 0.60, 1.80),
+    "qwen4-35b-a3b": RateTier(0.06, 0.003, 0.06, 0.36),
+    # Retain Lightning for historical cost reports.
     "nemotron-3.5-lightning": RateTier(0.15, 0.04, 0.15, 0.45),
 }
 
@@ -135,6 +137,7 @@ ALIAS_TO_CANONICAL: dict[str, str] = {
     "glm-flash": "glm-5.3-flash",
     "ultra": "nemotron-3-ultra-550b-a55b",
     "nemotron-ultra": "nemotron-3-ultra-550b-a55b",
+    "qwen": "qwen4-35b-a3b",
     "lightning": "nemotron-3.5-lightning",
     "nemotron-lightning": "nemotron-3.5-lightning",
 }

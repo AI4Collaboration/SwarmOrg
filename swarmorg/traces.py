@@ -79,7 +79,7 @@ def begin(protocol, body):
         return None
     # Record the settings actually sent on this attempt, including compatibility fallbacks.
     keys = ("model", "reasoning_effort", "reasoning", "thinking", "output_config", "max_tokens",
-            "max_completion_tokens", "service_tier", "session_id", "cache_control", "plugins")
+            "max_completion_tokens", "service_tier", "session_id", "cache_control", "plugins", "provider")
     row = {"protocol": protocol, "request": {k: body[k] for k in keys if k in body}}
     attempts.append(row)
     return row

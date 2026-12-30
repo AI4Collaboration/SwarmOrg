@@ -29,6 +29,8 @@ Review `missing_cot_cells` for runs with reasoning enabled and zero readable rea
 
 Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). On OpenRouter all ten use Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
 
+OpenRouter [routing](https://openrouter.ai/docs/guides/routing/provider-selection) requires support for the requested parameters and excludes Amazon Bedrock for GPT. Check `reasoning.supported_efforts` in the [catalog](https://openrouter.ai/api/v1/models) before changing the lineup. The request records the selected effort. A provider that offers only an on/off switch cannot establish a `high` condition.
+
 ### Environment variables
 
 Set the gateway URL and one key source before authorized collection. Keep secrets and output directories outside the checkout.

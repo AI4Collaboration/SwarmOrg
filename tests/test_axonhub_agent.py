@@ -120,6 +120,7 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["session_id"], json.loads(first.content)["session_id"])
         self.assertEqual(payload["session_id"], attempts[1]["request"]["session_id"])
         self.assertEqual(payload["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(payload["provider"], {"require_parameters": True})
         self.assertEqual(payload["plugins"], [{"id": "context-compression", "enabled": False}])
         self.assertEqual(payload["reasoning"], {"effort": "high"})
         self.assertNotIn("reasoning_effort", payload)
@@ -132,6 +133,19 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn["tool_calls"][1]["function"]["arguments"], raw)
         self.assertEqual((read["tool_call_id"], send["tool_call_id"]), ("a", "b"))
         self.assertEqual(json.loads(read["content"]), reply)
+
+    async def test_openrouter_excludes_bedrock_for_gpt_and_keeps_the_routing_evidence(self):
+        for alias in ("astra", "sol", "terra"):
+            with self.subTest(alias=alias):
+                client = self.router(alias)
+                client._client.send = AsyncMock(return_value=completion(model=agent.DEFAULT_MODELS[alias]))
+                step = agent.make_agent("A", "test", {}, model=alias, seed=7281, bundle=1)
+                with traces.capture() as attempts:
+                    await step([])
+                body = json.loads(client._client.send.await_args.kwargs["request"].content)
+                self.assertEqual(body["provider"], {"require_parameters": True, "ignore": ["amazon-bedrock"]})
+                self.assertEqual(body["provider"], attempts[0]["request"]["provider"])
+                self.assertEqual(body["reasoning"], {"effort": "high"})
 
     async def test_openrouter_limits_stop_before_tools_and_never_shorten_the_prompt(self):
         client = self.router("neon")
