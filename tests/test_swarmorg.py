@@ -54,7 +54,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
             "anthropic/claude-opus-5.6",
             "google/gemini-4-neon",
             "deepseek/deepseek-v4.1-flash-1017",
-            "moonshotai/kimi-k3.1-pro",
+            "z-ai/glm-5.3-flash",
             "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-lightning",
         })
         self.assertEqual([m["model_id"] for m in select_models(cfg, ["ultra", "lightning"])],

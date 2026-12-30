@@ -6,7 +6,7 @@
   "research": {
     "owners": {
       "ayush": ["opus", "sonnet", "astra", "sol", "terra"],
-      "rishit": ["neon", "ds-v4.1-flash", "kimi-k3.1-pro", "ultra", "lightning"]
+      "rishit": ["neon", "ds-v4.1-flash", "glm-flash", "ultra", "lightning"]
     },
     "populations": [1, 4, 8, 16, 64],
     "seed": 7281,
@@ -99,7 +99,7 @@
     "opus":          { "model_id": "anthropic/claude-opus-5.6" },
     "neon":          { "model_id": "google/gemini-4-neon" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
-    "kimi-k3.1-pro": { "model_id": "moonshotai/kimi-k3.1-pro" },
+    "glm-flash":     { "model_id": "z-ai/glm-5.3-flash" },
     "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
     "lightning":     { "model_id": "nvidia/nemotron-3.5-lightning" }
   },

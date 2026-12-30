@@ -10,7 +10,7 @@
 | Owner | Assigned models | Set in your shell |
 |---|---|---|
 | **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` |
-| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), Kimi (`kimi-k3.1-pro`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
+| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), GLM Flash (`glm-flash`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
 
 ## Tasks and progress
 

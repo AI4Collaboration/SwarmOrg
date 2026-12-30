@@ -98,11 +98,11 @@ class PricingMathTests(unittest.TestCase):
             assert rate is not None
             self.assertEqual(rate.output, 7.5)
 
-    def test_catalog_excludes_glm_and_restricts_oss_to_nemotron_kimi_deepseek(self):
+    def test_catalog_uses_supported_providers_and_pricing(self):
         from swarmorg import axonhub_agent
 
         closed_providers = {"anthropic", "openai", "google"}
-        allowed_oss_providers = {"deepseek", "moonshotai", "nvidia"}
+        allowed_oss_providers = {"deepseek", "nvidia", "z-ai"}
 
         for cfg_rel in ("config.json", "swarmorg/config.json"):
             cfg = json.loads((Path(__file__).resolve().parents[1] / cfg_rel).read_text())
@@ -111,8 +111,6 @@ class PricingMathTests(unittest.TestCase):
             all_entries.update(cfg["turn_ablation"]["extra_models"])
             for alias, entry in all_entries.items():
                 mid = entry["model_id"]
-                self.assertNotIn("glm", alias.lower())
-                self.assertNotIn("glm", mid.lower())
                 self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna"})
                 self.assertNotIn(
                     mid,
@@ -136,8 +134,6 @@ class PricingMathTests(unittest.TestCase):
         self.assertEqual(oss_providers_present, allowed_oss_providers)
 
         for alias, mid in axonhub_agent.DEFAULT_MODELS.items():
-            self.assertNotIn("glm", alias.lower())
-            self.assertNotIn("glm", mid.lower())
             self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna"})
             _, rate, _ = pricing.lookup_rate(alias)
             self.assertIsNotNone(rate, f"Missing rate for adapter model {alias}")

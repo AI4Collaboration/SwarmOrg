@@ -113,7 +113,9 @@ DEFAULT_RATES: dict[str, RateTier] = {
     ),
     "deepseek-v4.1-flash": RateTier(0.28, 0.028, 0.28, 0.42),
     "deepseek-v4.1-flash-1017": RateTier(0.28, 0.028, 0.28, 0.42),
-    "kimi-k3.1-pro": RateTier(0.60, 0.15, 0.60, 2.50),
+    # GLM-5.3-Flash uses the former Rishit OSS reference tier until the
+    # gateway publishes a separate invoice table for this deployment.
+    "glm-5.3-flash": RateTier(0.60, 0.15, 0.60, 2.50),
     "nemotron-3-ultra-550b-a55b": RateTier(0.60, 0.15, 0.60, 1.80),
     "nemotron-3.5-lightning": RateTier(0.15, 0.04, 0.15, 0.45),
 }
@@ -127,7 +129,7 @@ ALIAS_TO_CANONICAL: dict[str, str] = {
     "neon": "gemini-4-neon",
     "ds-v4.1-flash": "deepseek-v4.1-flash-1017",
     "deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
-    "kimi-k3.1-pro": "kimi-k3.1-pro",
+    "glm-flash": "glm-5.3-flash",
     "ultra": "nemotron-3-ultra-550b-a55b",
     "nemotron-ultra": "nemotron-3-ultra-550b-a55b",
     "lightning": "nemotron-3.5-lightning",

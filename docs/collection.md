@@ -110,7 +110,7 @@ Each owner has 250 single-problem runs. The assignments and aliases live in [con
 | Ayush | `terra` | `openai/gpt-6.1-terra` |
 | Rishit | `neon` | `google/gemini-4-neon` |
 | Rishit | `ds-v4.1-flash` | `deepseek/deepseek-v4.1-flash-1017` |
-| Rishit | `kimi-k3.1-pro` | `moonshotai/kimi-k3.1-pro` |
+| Rishit | `glm-flash` | `z-ai/glm-5.3-flash` |
 | Rishit | `ultra` | `nvidia/nemotron-3-ultra-550b-a55b` |
 | Rishit | `lightning` | `nvidia/nemotron-3.5-lightning` |
 
@@ -212,7 +212,7 @@ python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 
 ### Custom `--design` (adding `sol`, catalog models, or `N > 64`) & confirmation runs
 
-To run a different model subset (for example adding `sol` or `kimi-k3.1-pro`) or larger populations (`128`, `256`), create a design JSON outside Git and pass `--design ../custom-pilot.json` to preview, `check-pilot`, `--execute`, and `--check`:
+To run a different model subset (for example adding `sol` or `glm-flash`) or larger populations (`128`, `256`), create a design JSON outside Git and pass `--design ../custom-pilot.json` to preview, `check-pilot`, `--execute`, and `--check`:
 
 ```json
 {
