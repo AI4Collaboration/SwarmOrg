@@ -36,6 +36,17 @@ class ResearchPlan(unittest.TestCase):
     def setUpClass(cls):
         cls.plan, cls.configs = research.build("ayush")
 
+    def test_source_digests_are_reused_only_within_one_plan(self):
+        with patch.object(run, "file_sha256", wraps=run.file_sha256) as digest:
+            current, _ = research.build("ayush")
+            self.assertEqual(current, self.plan)
+            paths = [call.args[0] for call in digest.call_args_list]
+            self.assertTrue(paths)
+            self.assertEqual(len(paths), len(set(paths)))
+            digest.return_value = "0" * 64
+            fresh, _ = research.build("ayush")
+        self.assertNotEqual(current["cells"][0]["matrix_sha256"], fresh["cells"][0]["matrix_sha256"])
+
     def test_size_and_turn_study_is_separate_and_matched(self):
         pilot, configs = research.build("ayush", scale_pilot=True)
         self.assertEqual(pilot["models"], ["astra", "sol", "terra"])

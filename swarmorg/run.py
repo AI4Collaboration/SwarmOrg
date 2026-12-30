@@ -85,7 +85,7 @@ def portfolio_inputs(cfg, joint, population):
                                   **settings.response_bash_override(cfg))
 
 
-def _matrix_digest(cfg):
+def _matrix_digest(cfg, *, hash_source=file_sha256):
     """Bind every subset to the same inputs and deployments, independent of pacing and run caps."""
     study_settings = {k: cfg[k] for k in (
         "default_suite", "focused", "repeats", "comms", "prompt_cache",
@@ -98,14 +98,14 @@ def _matrix_digest(cfg):
     if cfg.get("ablation_mode"):
         study_settings["turn_ablation"] = [cfg["ablation_mode"], cfg["turn_ablation"]["arms"]]
     catalog = {m["alias"]: [m["catalog_id"], m["model_id"]] for m in select_models(cfg)}
-    inputs = [file_sha256(Path(__file__).with_name(f)) for f in (
+    inputs = [hash_source(Path(__file__).with_name(f)) for f in (
         "tasks.py", "objectives.py", "sandbox.py", "prompt_cache.py", "cohort.py", "comms.py", "timeline.py", "client.py",
         "traces.py",
     )]
     if "research_task" in cfg:
         study_settings.update(research_task=cfg["research_task"], size_cell=cfg["size_cell"],
                               stagger_seconds=cfg["research"]["stagger_seconds"], **settings.response_bash_override(cfg))
-        inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
+        inputs.extend(hash_source(Path(__file__).with_name(f)) for f in (
             "run.py", "research.py", "research_tasks.py", "research_scoring.py", "scoring.py", "progress.py",
             "environment.py", "pilot_scheduler.py", "pilot_timing.py", "axonhub_agent.py",
         ))
@@ -114,25 +114,25 @@ def _matrix_digest(cfg):
             study_settings["portfolio_inline_brief"] = True
         if override := settings.response_bash_override(cfg):
             study_settings.update(override)
-            inputs.append(file_sha256(Path(__file__)))
+            inputs.append(hash_source(Path(__file__)))
         # The order is an experimental treatment. JSON sort_keys otherwise
         # canonicalizes the project mapping independently of its presentation.
         study_settings["project_order"] = list(objective["projects"])
         study_settings["portfolio"] = objective
         if objective["settings"].get("async_shell"):
-            inputs.append(file_sha256(Path(__file__).with_name("async_shell.py")))
+            inputs.append(hash_source(Path(__file__).with_name("async_shell.py")))
             study_settings["bash_tool"] = cohort_tools(cfg)[0]
         if cfg.get("external_agent"):
             study_settings["external_agent"] = True
-            inputs.append(file_sha256(Path(__file__).with_name("environment.py")))
+            inputs.append(hash_source(Path(__file__).with_name("environment.py")))
             if "size_cell" in cfg:
-                inputs.extend(file_sha256(Path(__file__).with_name(name))
+                inputs.extend(hash_source(Path(__file__).with_name(name))
                               for name in ("pilot_scheduler.py", "pilot_timing.py"))
                 study_settings["size_cell"] = cfg["size_cell"]
         else:
             study_settings["service_tier"] = "default"
         study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
-        inputs.extend(file_sha256(Path(__file__).with_name(f)) for f in (
+        inputs.extend(hash_source(Path(__file__).with_name(f)) for f in (
             "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
         ))
     identity = [PROTOCOL, cfg["api_base"].rstrip("/"), catalog, study_settings, inputs, BASH_TOOL,

@@ -1,4 +1,5 @@
 """One mathematical problem per team. Preview by default."""
+from functools import cache
 from itertools import product
 import os
 import random
@@ -146,7 +147,10 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
     order = sizes.copy()
     random.Random(seed).shuffle(order)
     cells, configs = [], {}
+    # A single build uses one source snapshot. Re-read files on the next build.
+    hash_source = cache(run.file_sha256)
     for b, task in enumerate(tasks, 1):
+        openings = {}
         for index, model in enumerate(models):
             offset = (index + b - 1) % len(order)
             for n in order[offset:] + order[:offset]:
@@ -154,14 +158,15 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
                 c = dict(cfg, comms=cfg["comms"].copy(), size_cell=tag, research_task=task)
                 if n == 1:
                     settings.set_solo(c)
-                data = inputs_for(c, n)
-                objective = evidence.json_digest(data["objective"])
+                if n not in openings:
+                    data = inputs_for(c, n)
+                    objective = evidence.json_digest(data["objective"])
+                    openings[n] = dict(opening_sha256=data["opening_sha256"],
+                                       prompt_sha256=evidence.json_digest(data["prompts"]),
+                                       tools_sha256=evidence.json_digest(run.cohort_tools(c)),
+                                       shared_objective_sha256=objective, objective_sha256=objective)
                 configs[tag["id"]] = c
-                cells.append(dict(**tag, opening_sha256=data["opening_sha256"],
-                                  prompt_sha256=evidence.json_digest(data["prompts"]),
-                                  tools_sha256=evidence.json_digest(run.cohort_tools(c)),
-                                  shared_objective_sha256=objective, objective_sha256=objective,
-                                  matrix_sha256=run._matrix_digest(c)))
+                cells.append(dict(**tag, **openings[n], matrix_sha256=run._matrix_digest(c, hash_source=hash_source)))
     plan = dict(schema=SCHEMA, phase="research", owner=owner, models=models, tasks=tasks, terra_fast=terra_fast,
                 populations=sizes, seeds=[seed], turns=cfg["max_turns_per_agent"], seconds=cfg["cohort_seconds"],
                 command_timeout_seconds=cfg["command_timeout_seconds"], response_bash_seconds=cfg["response_bash_seconds"],

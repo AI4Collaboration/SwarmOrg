@@ -14,7 +14,7 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, research, run
+from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, research, run, telemetry
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
@@ -249,7 +249,7 @@ def validate_inputs(manifest, cell, reg, summary):
         raise ValueError(f"Wrong inputs for {cell['id']}")
 
 
-def _status(root, manifest, cell, images, timings=None):
+def _status(root, manifest, cell, images, timings=None, cache_totals=None):
     folder = root / cell["id"]
     if not folder.exists() and not folder.is_symlink():
         return "pending"
@@ -276,6 +276,14 @@ def _status(root, manifest, cell, images, timings=None):
     if not summary["complete"]:
         return "incomplete"
     evidence.require_complete_source(folder, summary)
+    if cache_totals is not None:
+        total = cache_totals.setdefault(cell["model"], {})
+        for actor in summary.get("usage", {}).values():
+            for k in (
+                "responses", "prompt_reports", "prompt_tokens", "cached_tokens", "cache_hit_responses",
+                "cache_read_reports", "cache_write_reports", "cache_write_tokens",
+            ):
+                total[k] = total.get(k, 0) + actor.get(k, 0)
     return "complete"
 
 
@@ -294,10 +302,13 @@ def _audit(root, manifest, images, *, max_population=None):
     _check_root(root, manifest)
     groups = dict(complete=[], pending=[], incomplete=[])
     timings = {}
+    cache_totals = {}
     by_id = {}
     for cell in manifest["cells"]:
         by_id[cell["id"]] = cell
-        groups[_status(root, manifest, cell, images, timings)].append(cell["id"])
+        groups[_status(root, manifest, cell, images, timings, cache_totals)].append(cell["id"])
+    for counts in cache_totals.values():
+        counts.update({k: v for k, v in telemetry.performance(counts).items() if k.startswith("cache_")})
     review = {k: row["review"] for k, row in timings.items() if row["review"]}
     by_model_usd: dict[str, float] = {}
     by_pop_usd: dict[str, float] = {}
@@ -320,15 +331,15 @@ def _audit(root, manifest, images, *, max_population=None):
         "priced_cells": len(timings) - len(unpriced_cells),
         "unpriced_cells": unpriced_cells,
     }
+    report = dict(**groups, review=review, cost_summary=cost_summary,
+                  prompt_cache_by_model=cache_totals, timing=timings)
     if max_population is None:
-        return dict(ready=not groups["pending"] and not groups["incomplete"], **groups,
-                    review=review, cost_summary=cost_summary, timing=timings)
+        return dict(ready=not groups["pending"] and not groups["incomplete"], **report)
     deferred = [cid for cid in groups["pending"] + groups["incomplete"]
                 if by_id[cid]["population"] > max_population]
     required_pending = [cid for cid in groups["pending"] if by_id[cid]["population"] <= max_population]
     return dict(ready=not required_pending and not set(groups["incomplete"]).difference(deferred),
-                max_population=max_population, deferred=deferred, **groups,
-                review=review, cost_summary=cost_summary, timing=timings)
+                max_population=max_population, deferred=deferred, **report)
 
 
 _RETRYABLE_REASONS = frozenset({"transient_error", "idle_timeout", "export_error", "incomplete_response"})

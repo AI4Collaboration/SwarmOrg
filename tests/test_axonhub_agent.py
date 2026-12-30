@@ -126,6 +126,85 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         api = self.clock.report({"A": 1, "B": 1})["api"]
         self.assertEqual((api["reported_attempts"], api["transport_errors"], api["peak_shared_inflight"]), (3, 1, 1))
 
+    async def test_messages_preserve_history_and_cache_affinity_across_long_tool_turns(self):
+        tools = {"read": {"description": "read", "parameters": {"type": "object"}}}
+        marked = {"type": "ephemeral"}
+        calls = [1, 10, 10, 1, 1]
+        headers = []
+
+        def respond(request):
+            headers.append((request.headers["ah-thread-id"], request.headers["ah-trace-id"]))
+            self.sent.append(json.loads(request.content))
+            turn = len(self.sent)
+            if turn > len(calls):
+                return messages()
+            return messages(
+                dict(type="content_block_start", index=0,
+                     content_block=dict(type="thinking", thinking="π", signature=f"signature{turn}")),
+                *(dict(type="content_block_start", index=i+1,
+                       content_block=dict(type="tool_use", name="read", id=f"{turn}-{i}", input={}))
+                  for i in range(calls[turn-1])), reason="tool_use")
+
+        make, _ = await self.pilot(StepLimits(["opus"], 2, 0, []), respond, "opus")
+        step = make("A", "A only", tools)
+        results, expected = [], {}
+        for turn, markers in enumerate(([0], [0, 2], [0, 2, 4], [0, 4, 6], [0, 8], [0, 10]), 1):
+            with self.clock.step("A", turn), traces.capture() as attempts:
+                await step(results)
+                self.assertEqual(attempts[0]["ah-thread-id"], headers[0][0])
+                self.assertNotIn("cache_read_input_tokens", attempts[0]["usage"])
+                self.assertNotIn("prompt_tokens_details", pilot_timing.current_usage())
+            sent = self.sent[-1]
+            self.assertNotIn("prompt_cache_key", sent)
+            self.assertEqual(sent["tools"][-1]["cache_control"], marked)
+            msgs = sent["messages"]
+            self.assertEqual(len(msgs), 2 * turn - 1)
+            self.assertEqual([i for i, m in enumerate(msgs) for b in m["content"]
+                              if b.get("cache_control") == marked], markers)
+            for i, msg in enumerate(msgs[1::2], 1):
+                self.assertEqual(msg["content"][0]["signature"], f"signature{i}")
+            self.assertEqual({b["tool_use_id"]: json.loads(b["content"]) for m in msgs[2::2]
+                              for b in m["content"]}, expected)
+            if turn <= len(calls):
+                results = [{"text": "结果🧪" * 250 + f"{turn}-{i}"} for i in range(calls[turn-1])]
+                expected.update({f"{turn}-{i}": r for i, r in enumerate(results)})
+        self.assertEqual(len(set(headers)), 1)
+        await make("B", "B only", tools)([])
+        for old, new in zip(headers[0], headers[-1], strict=True):
+            self.assertNotEqual(old, new)
+        self.assertEqual(len(self.sent[-1]["messages"]), 1)
+        self.assertNotIn("A only", json.dumps(self.sent[-1]))
+
+    async def test_messages_cache_off_and_negotiated_thinking_persist_per_member(self):
+        os.environ["SWARMORG_PROMPT_CACHE"] = "off"
+
+        def respond(request):
+            self.assertNotIn("ah-thread-id", request.headers)
+            self.assertNotIn("ah-trace-id", request.headers)
+            self.assertNotIn(b"cache_control", request.content)
+            self.sent.append(json.loads(request.content))
+            if len(self.sent) == 1:
+                return httpx.Response(400, json={"error": {"message": "unsupported adaptive"}})
+            return messages(dict(type="content_block_start", index=0,
+                                 content_block=dict(type="tool_use", name="read", id="t")), reason="tool_use")
+
+        make, _ = await self.pilot(StepLimits(["opus"], 2, 0, []), respond, "opus")
+        step = make("A", "test", {"read": {"description": "read", "parameters": {}}})
+        with traces.capture() as attempts:
+            await step([])
+            await step([{}])
+        await make("B", "new", {})([])
+        self.assertEqual([m["thinking"]["type"] for m in self.sent], ["adaptive", "enabled", "enabled", "adaptive"])
+        self.assertEqual([len(m["messages"]) for m in self.sent], [1, 1, 3, 1])
+        self.assertEqual(attempts[0]["request"]["output_config"]["effort"], "high")
+        self.assertNotIn("output_config", attempts[1]["request"])
+
+    def test_mixed_usage_on_retry_does_not_assume_cache_misses(self):
+        with self.clock.step("A", 1):
+            pilot_timing.record_api(2, status=500, prompt_tokens=10)
+            pilot_timing.record_api(5, status=200, prompt_tokens=50, cached_tokens=20, cache_write_tokens=5)
+            self.assertEqual(pilot_timing.current_usage(), {"prompt_tokens": 60})
+
     async def test_messages_rate_limits_apply_to_correct_window_and_recover(self):
         limits = StepLimits(["opus"], 8, 0, [])
         text = dict(type="content_block_start", index=0, content_block=dict(type="text", text="Done"))
@@ -235,6 +314,22 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((api["peak_shared_inflight"], api["min_shared_limit"]), (64, 256))
         for window in (route, limits.shared):
             self.assertEqual((window.stats["inflight"], window.stats["queued"], window._leased), (0, 0, 0))
+
+    async def test_adapter_releases_delivered_messages_and_keeps_call_ids_and_wire_history(self):
+        self.replies = [completion(tool=True, call_id=f"provider-{i}") for i in range(20)]
+        runner = environment._Adapter(self.make)
+        req = ActorRequest(messages=[{"role": "user", "content": "hello"}], tools=[])
+        req.actor = "A"
+        for i in range(20):
+            reply = await runner.chat_completion(req)
+            msg = reply["choices"][0]["message"]
+            self.assertEqual(req["messages"], [])
+            self.assertEqual(msg["tool_calls"][0]["id"], f"call-{2*i+1}-0")
+            self.assertEqual(len(self.sent[i]["messages"]), 2*i+1)
+            req["messages"].extend([msg, {"role": "tool", "content": json.dumps({"value": i})}])
+        for i, result in enumerate(self.sent[-1]["messages"][2::2]):
+            self.assertEqual(result["tool_call_id"], f"provider-{i}")
+            self.assertEqual(result["content"], json.dumps({"value": i}))
 
     async def test_priority_retry_cache_and_heartbeat_are_private_to_member(self):
         self.replies = [httpx.Response(429, headers={"retry-after": "0"}, json={"error": "overloaded"}),

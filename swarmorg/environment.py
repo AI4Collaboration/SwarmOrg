@@ -45,20 +45,26 @@ class _Adapter:
     """Keep the runner's transcript format out of the public agent interface while preserving full CoT."""
     def __init__(self, make_agent):
         self.make_agent = make_agent
-        self.steps = {}
 
     async def chat_completion(self, request):
         member = request.actor
         messages = request["messages"]
-        if member not in self.steps:
-            self.steps[member] = self.make_agent(member, messages[0]["content"], _tools(request["tools"]))
-        replies = []
-        for msg in reversed(messages):
-            if msg["role"] != "tool":
-                break
-            replies.append(json.loads(msg["content"]))
+        # The request lives exactly as long as this actor. Let early finishers
+        # release their provider histories while the rest of the team works.
+        if not hasattr(request, "step"):
+            request.step = self.make_agent(member, messages[0]["content"], _tools(request["tools"]))
+            request.message_count = 0
+        # Built-in gateway steps can forward the runner's exact JSON. Public
+        # agents still receive ordinary dictionaries.
+        encoded = getattr(request.step, "accepts_json_results", False) is True
+        replies = [msg["content"] if encoded else json.loads(msg["content"])
+                   for msg in messages if msg["role"] == "tool"]
+        # The transcript writer owns the evidence and step owns the model context.
+        # Only new tool results need to cross this interface. Keep call IDs stable.
+        request.message_count += len(messages)
+        messages.clear()
         with pilot_timing.step_scope(getattr(request, "on_stream_output", None)):
-            action = await self.steps[member](replies[::-1])
+            action = await request.step(replies)
             usage = pilot_timing.current_usage()
         meta = action if isinstance(action, dict) else {}
         if isinstance(action, dict) and action.get("finish_reason") in ("length", "content_filter"):
@@ -81,8 +87,9 @@ class _Adapter:
             for i, (name, args) in enumerate(raw_actions):
                 if not isinstance(name, str) or not name or not isinstance(args, dict):
                     raise ValueError("Expected (tool name, argument dict)")
-                calls.append({"id": f"call-{len(messages)}-{i}", "type": "function", "function": {
-                    "name": name, "arguments": json.dumps(args, allow_nan=False)}})
+                arguments = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                calls.append({"id": f"call-{request.message_count}-{i}", "type": "function",
+                              "function": {"name": name, "arguments": arguments}})
             message = {"role": "assistant", "content": text_content or None, "tool_calls": calls}
             _attach_cot(message, meta)
             finish = "tool_calls"

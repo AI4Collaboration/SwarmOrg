@@ -313,6 +313,10 @@ class MatchedSizes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(req["reasoning"], {"effort": "high", "summary": "auto"})
         self.assertEqual(res["usage"]["Research01"]["tokens"], 300)
         self.assertEqual(res["usage"]["Research01"]["cached_tokens"], 160)
+        stats = pilot.check(data, self.out)["prompt_cache_by_model"]["sol"]
+        self.assertEqual((stats["responses"], stats["cached_tokens"], stats["prompt_tokens"]), (2, 160, 240))
+        self.assertEqual((stats["cache_read_fraction"], stats["cache_read_coverage"]), (0.666667, 1.0))
+        self.assertEqual(stats["cache_write_coverage"], 0.0)
         rep = analyze.analyze_cohort(self.out / cell["id"], include_scores=True, audit_turns=True)
         self.assertIn("subscores", rep)
         self.assertEqual(rep["subscores"]["public"]["code_mean"], 0.0)

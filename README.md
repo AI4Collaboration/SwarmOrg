@@ -7,7 +7,11 @@
 3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
-| Owner | Assigned models and [aliases](config.json) | Set in your shell |
+## Model assignments
+
+The [500-run plan](config.json) assigns **250 runs per person**, including 50 single-agent baselines each.
+
+| Owner | Assigned models and aliases | Set in your shell |
 |---|---|---|
 | **Ayush** | Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`)<br>GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`), GPT-6.1 Terra (`terra`) | `OWNER=ayush` |
 | **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Nemotron 3.5 Lightning (`lightning`) | `OWNER=rishit` |
@@ -34,15 +38,16 @@ We study **self-organization and emergent specialization** within one swarm. We 
 | Erasure-robust frames, 12 vectors in 4D | Maximize worst squared normalized determinant | 2.1286× |
 | Four-factor design, 16 points | Minimize worst projected L² star discrepancy | 1.0928× |
 
-The [formal plan](config.json) has **500 fresh runs**. Each owner runs 250, including 50 single-agent baselines. Members get `bash`, `send` and `read`. Solo participants get `bash`. Everyone can discover, write, compile and check tools offline. Teammates can share files and Git repositories.
+Members get `bash`, `send` and `read`. Solo participants get `bash`. Everyone can discover, write, compile and check tools offline. Teammates can share files and Git repositories.
 
 ## Run your assignment
 
-Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview without inference.
+Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview without inference. Keep [prompt caching](docs/collection.md#prompt-caching) enabled for AxonHub.
 
 ```sh
 export SWARMORG_THINKING_LEVEL=high
-OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-headroom3"
+export SWARMORG_PROMPT_CACHE=axonhub
+OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-headroom3-v2"
 python3.12 -m swarmorg.research --owner "$OWNER"
 python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9

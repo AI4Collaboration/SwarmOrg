@@ -49,6 +49,12 @@ Set the gateway URL and one key source before authorized collection. Keep secret
 | `SWARMORG_MODEL_MAP` | `{}` | Optional deployment mapping as JSON or a file path |
 | `SWARMORG_PRICE_TABLE` | Unset | Optional rates per million tokens for cost estimates |
 
+### Prompt caching
+
+Keep `SWARMORG_PROMPT_CACHE=axonhub` for collection. Each member keeps its own [AxonHub thread and trace IDs](https://github.com/looplj/axonhub/blob/unstable/docs/en/guides/tracing.md) across turns and HTTP retries. A fresh attempt starts a new conversation. Chat Completions uses a stable [prompt cache key](https://developers.openai.com/api/docs/guides/prompt-caching) where supported. [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) marks the tools, opening and latest tool result, retaining the previous breakpoint across long turns. Every request includes the full conversation. The runner never replays a cached answer.
+
+Inspect `prompt_cache_by_model` in the `--check` output for completed runs. `cache_read_coverage` gives the share of responses with a reported cache read count. `cache_read_fraction` divides cached input tokens by total input tokens across those runs and stays `null` if coverage is incomplete. A reported zero counts as a measurement. Check gateway support and prompt length before expecting hits. Use `off` only for a separate diagnostic.
+
 ## Maximize throughput on your host
 
 Start with `--parallel auto` and automatic request limits. Check `capacity.fits` and `capacity.auto_max_inflight`. The Docker test measures host capacity. Measure gateway capacity during authorized collection. If you share a machine or gateway, split the available RAM (`--memory-gib`) and request quota (`--rpm`, `--max-inflight`) between processes. Each process enforces its own limits.

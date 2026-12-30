@@ -619,15 +619,19 @@ class ActorRequest(dict):
         self._parts: list[bytes] = []
         self._layout = None
 
-    def encode(self, adapted: dict) -> bytes:
-        # The runner never edits a previous message. Encode only the new turn,
-        # then join the existing bytes once for HTTPX. Keep no cross-actor state.
-        if adapted["messages"] is not self._history or len(self._history) < self._encoded:
+    def encode(self, adapted: dict, *, mutable_tail: int = 0) -> bytes:
+        # Native Messages moves its cache breakpoints. Only freeze the prefix
+        # that will never change, retaining the final marked results separately.
+        end = len(self._history) - mutable_tail
+        if adapted["messages"] is not self._history or not self._encoded <= end <= len(self._history):
             raise ValueError("Expected an append-only actor transcript")
-        if len(self._history) > self._encoded:
-            block = _compact_json(self._history[self._encoded:])[1:-1]
-            self._parts.append((b"," if self._encoded else b"") + block)
-            self._encoded = len(self._history)
+        if end > self._encoded:
+            block = _compact_json(self._history[self._encoded:end])[1:-1]
+            self._parts.append((b"," if self._parts else b"") + block)
+            self._encoded = end
+        tail = b""
+        if mutable_tail:
+            tail = (b"," if self._parts else b"") + _compact_json(self._history[end:])[1:-1]
 
         # Encode the tools and options once. Ordered items include the position
         # of the same message list; option changes invalidate the envelope.
@@ -638,7 +642,12 @@ class ActorRequest(dict):
             self._prefix = _compact_json(before)[:-1] + (b"," if before else b"") + b'"messages":['
             self._suffix = b"]" + (b"," if after else b"") + _compact_json(after)[1:]
             self._layout = layout
-        return b"".join((self._prefix, *self._parts, self._suffix))
+        return b"".join((self._prefix, *self._parts, tail, self._suffix))
+
+    def release_encoded(self) -> None:
+        """Drop duplicate Python objects only from an adapter's private wire buffer."""
+        del self._history[:self._encoded]
+        self._encoded = 0
 
 
 class ChatClient:

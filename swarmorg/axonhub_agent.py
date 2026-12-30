@@ -195,6 +195,10 @@ def _record_step_telemetry(data: dict[str, Any], *, requested_tier=None) -> None
                             requested_tier=requested_tier, service_tier=data.get("service_tier"), **kw)
 
 
+def _tool_output(result: str | dict) -> str:
+    return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
 def _tool_input(raw):
     """Keep malformed arguments distinct from a valid zero-argument read()."""
     try:
@@ -304,10 +308,10 @@ async def _parse_messages(resp, usage):
     return stop_reason, ordered, served_model, None
 
 
-async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, expected_ids, model_alias):
+async def _stream_anthropic_turn(client: ChatClient, url, payload: ActorRequest, headers, *,
+                                 expected_ids, model_alias, mutable_tail):
     """Share per-send rate limits, backoff and recovery with Chat Completions."""
-    use_budget_fallback = False
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    raw = payload.encode(payload, mutable_tail=mutable_tail)
     for attempt in range(1, client.max_retries + 1):
         status = response_headers = None
         usage = {}
@@ -315,6 +319,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
         async with client.admit(len(raw) // 4 + 2000, attempt) as epochs:
             t0 = perf_counter()
             provider = traces.begin("messages", payload)
+            if provider is not None:
+                provider.update({k.lower(): headers[k] for k in prompt_cache.AXONHUB_HEADERS if k in headers})
             try:
                 response = client.stream(url, raw, headers, shared_generation=epochs[1])
                 async with asyncio.timeout(client.request_timeout), response as resp:
@@ -343,9 +349,6 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
                                 f"Expected {client.model_id!r} response for {model_alias!r}, got {served!r}"
                             )
                         else:
-                            if "input_tokens" in usage and "prompt_tokens" not in usage:
-                                usage.setdefault("cache_read_input_tokens", 0)
-                                usage.setdefault("cache_creation_input_tokens", 0)
                             await client.accept(epochs, response_headers)
                             return stop, blocks, usage, served, round(1000 * (perf_counter() - t0), 3)
             except asyncio.CancelledError:
@@ -386,13 +389,13 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
             client.budget.check()
         if "context length" in low or "prompt is too long" in low or "too many tokens" in low:
             raise ContextLengthError(detail[:300])
-        if (status in (400, 422) and "thinking" in payload and not use_budget_fallback
+        if (status in (400, 422) and "output_config" in payload
                 and attempt < client.max_retries and any(k in low for k in ("adaptive", "output_config", "display"))):
-            use_budget_fallback = True
+            # Keep the negotiated format on this conversation's subsequent turns.
             budget_tok = max(1024, min(16384, payload["max_tokens"] // 2))
-            payload = dict(payload, thinking={"type": "enabled", "budget_tokens": budget_tok})
-            payload.pop("output_config", None)
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            payload["thinking"] = {"type": "enabled", "budget_tokens": budget_tok}
+            del payload["output_config"]
+            raw = payload.encode(payload, mutable_tail=mutable_tail)
             continue
         if any(w in low for w in ("content_filter", "usage policy", "safety", "blocked")):
             raise ContentFilterError(detail[:300])
@@ -400,10 +403,10 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload, headers, *, e
 
 
 def _make_anthropic_step(
-    member: str,
     prompt: str,
     tools: dict[str, dict],
     *,
+    cache_mode: str,
     api_base: str,
     api_key: str,
     model_alias: str,
@@ -415,12 +418,14 @@ def _make_anthropic_step(
     budget: RunBudget | None,
     pacing: RequestWindow | None,
 ):
-    del member
     url = _anthropic_messages_url(api_base)
     expected_ids = _expected_anthropic_ids(model_id)
     headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01",
                "anthropic-beta": "interleaved-thinking-2025-05-14"}
-    use_cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip() != "off"
+    use_cache = cache_mode != "off"
+    if cache_mode == "axonhub":
+        conversation = prompt_cache.new_conversation(("prompt_cache_key",))
+        headers.update(prompt_cache.routing_headers(cache_mode, conversation, {}))
 
     anth_tools = [
         {"name": name, "description": spec["description"], "input_schema": spec["parameters"]}
@@ -433,44 +438,43 @@ def _make_anthropic_step(
     if use_cache:
         first_block["cache_control"] = {"type": "ephemeral"}
     history: list[dict[str, Any]] = [{"role": "user", "content": [first_block]}]
+    payload = ActorRequest(model=model_id, max_tokens=max_tokens, stream=True, tools=anth_tools, messages=history)
+    if effort:
+        payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+        payload["output_config"] = {"effort": effort}
     pending_ids: list[str] = []
 
-    async def step(results: list[dict[str, Any]]):
+    async def step(results: list[dict | str]):
         nonlocal pending_ids
+        mutable_tail = 0
         if results:
             if len(results) != len(pending_ids):
                 raise ValueError("Mismatched tool result count in axonhub_agent")
-            # Only the latest tool result has a movable cache breakpoint.
-            if use_cache and len(history) > 2:
-                history[-2]["content"][-1].pop("cache_control", None)
             tool_blocks: list[dict[str, Any]] = []
             for tc_id, res in zip(pending_ids, results, strict=True):
                 tool_blocks.append({
                     "type": "tool_result",
                     "tool_use_id": tc_id,
-                    "content": json.dumps(res, ensure_ascii=False, separators=(",", ":")),
+                    "content": _tool_output(res),
                 })
-            if tool_blocks and use_cache:
+            if use_cache:
+                # The tools and opening have fixed breakpoints. Keep one extra
+                # result marked when a long turn exceeds Claude's 20-block lookup.
+                gap = len(history[-1]["content"]) + len(tool_blocks)
+                mutable_tail = 3 if len(history) >= 2 and gap >= 20 else 1
+                for previous in history[:-mutable_tail:2]:
+                    previous["content"][-1].pop("cache_control", None)
                 tool_blocks[-1]["cache_control"] = {"type": "ephemeral"}
             history.append({"role": "user", "content": tool_blocks})
             pending_ids = []
-
-        payload: dict[str, Any] = {
-            "model": model_id,
-            "max_tokens": max_tokens,
-            "stream": True,
-            "tools": anth_tools,
-            "messages": history,
-        }
-        if effort:
-            payload["thinking"] = {"type": "adaptive", "display": "summarized"}
-            payload["output_config"] = {"effort": effort}
 
         client = _client_for(api_base, api_key, model_id, max_retries=max_retries, request_timeout=request_timeout,
                              budget=budget, pacing=pacing)
         stop_reason, blocks, usage, served_model, http_ms = await _stream_anthropic_turn(
             client, url, payload, headers, expected_ids=expected_ids, model_alias=model_alias,
+            mutable_tail=mutable_tail,
         )
+        payload.release_encoded()
         _record_step_telemetry({"usage": usage, "http_ms": http_ms})
 
         cot_parts = [b["thinking"] for b in blocks if b["type"] == "thinking" and b.get("thinking")]
@@ -497,6 +501,7 @@ def _make_anthropic_step(
         history.append({"role": "assistant", "content": blocks})
         return {"actions": actions, "content": visible_text or None, **cot_meta}
 
+    step.accepts_json_results = True
     return step
 
 
@@ -516,7 +521,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
 
     if profile["protocol"] == "messages":
         return _make_anthropic_step(
-            member, prompt, tools,
+            prompt, tools, cache_mode=profile["prompt_cache"],
             api_base=api_base, api_key=api_key, model_alias=model, model_id=model_id,
             effort=effort, max_tokens=max_tokens, max_retries=max_retries, request_timeout=request_timeout,
             budget=budget, pacing=pacing,
@@ -549,7 +554,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     if tier:
         req["service_tier"] = tier
 
-    async def step(results: list[dict[str, Any]]):
+    async def step(results: list[dict | str]):
         nonlocal pending_ids
         if results:
             if len(results) != len(pending_ids):
@@ -558,7 +563,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
                 history.append({
                     "role": "tool",
                     "tool_call_id": tc_id,
-                    "content": json.dumps(res, ensure_ascii=False, separators=(",", ":")),
+                    "content": _tool_output(res),
                 })
             pending_ids = []
 
@@ -567,6 +572,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         attempts.clear()
         try:
             data = await client.chat_completion(req)
+            req.release_encoded()
         finally:
             for attempt in attempts:
                 _record_step_telemetry(attempt, requested_tier=tier)
@@ -604,12 +610,16 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         for tc in tcs:
             fn = tc["function"]
             name = fn["name"]
-            args = _tool_input(fn.get("arguments", "{}"))
+            raw_args = fn.get("arguments", "{}")
+            args = _tool_input(raw_args)
             actions.append((name, args))
             pending_ids.append(tc["id"])
+            if not isinstance(raw_args, str) or args.get("_invalid_arguments"):
+                raw_args = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
             clean_tcs.append({"id": tc["id"], "type": "function",
-                              "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
+                              "function": {"name": name, "arguments": raw_args}})
         history.append({"role": "assistant", "content": msg.get("content"), "tool_calls": clean_tcs})
         return {"actions": actions, "content": msg.get("content"), **cot_meta}
 
+    step.accepts_json_results = True
     return step

@@ -91,10 +91,9 @@ def current_usage() -> dict | None:
         elif "prompt_tokens" in usage and "completion_tokens" in usage:
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         details = {}
-        if any("cached_tokens" in a for a in metered):
-            details["cached_tokens"] = sum(a.get("cached_tokens", 0) for a in metered)
-        if any("cache_write_tokens" in a for a in metered):
-            details["cache_write_tokens"] = sum(a.get("cache_write_tokens", 0) for a in metered)
+        for key in ("cached_tokens", "cache_write_tokens"):
+            if all(key in a for a in metered):
+                details[key] = sum(a[key] for a in metered)
         if details:
             usage["prompt_tokens_details"] = details
         if any("reasoning_tokens" in a for a in metered):
