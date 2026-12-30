@@ -75,11 +75,22 @@ The [registered list](../config.json) defines the order. The [catalog](../swarmo
 
 ## How we chose the problems
 
-We set a target of ten to study how teams organize across different kinds of mathematical search. Every problem must admit a finite construction, deterministic verification, an ordered score without a fixed pass threshold and evidence of room for improvement. This follows the distinction between difficult discovery and tractable verification in [HorizonMath](https://arxiv.org/abs/2603.15617). The [Station](https://arxiv.org/abs/2608.23691) studied twelve mathematical constructions plus two case studies. These precedents support the method. They do not establish an optimal sample size.
+Our selection criterion is **open-ended research problems with measurable progress and uplift**. We apply two tests to the task itself.
+
+1. **Open-ended research.** The problem poses a difficult mathematical construction challenge. Participants choose the representation within the submission format, the search strategy and how to refine a candidate. A first valid answer leaves a meaningful research objective. There is no prescribed solution path or fixed score that ends the search.
+2. **Measurable progress and uplift.** A deterministic verifier assigns an ordered numerical score to intermediate constructions. We can measure how far a single team progresses and compare two teams or a team and its single-agent baseline under the same budget. Uplift can be positive, zero or negative.
+
+For example, Navier–Stokes participants can change the active Fourier modes or optimize the coefficients on an existing set. Each valid field gives a bound on the same instantaneous growth objective. The task is open-ended even with a fixed viscosity and a finite file format. We make no blanket claim that the exact optimum of every constrained benchmark instance is a recognized open conjecture.
+
+The environment gives participants freedom to organize. Coordination, reuse and specialization are outcomes to measure from traces. None is required to qualify a task.
+
+### Historical selection and calibration
+
+We set a target of ten. [HorizonMath](https://arxiv.org/abs/2603.15617) also pairs difficult discovery with tractable verification. The [Station](https://arxiv.org/abs/2608.23691) studied twelve mathematical constructions plus two case studies. These precedents inform the design but do not establish an optimal sample size.
 
 1. **Preserve the actual enrollment history.** Sidon already had a multi-model size pilot. For new candidates the initial paired-model plan changed to Astra alone after the first eight Astra pairs and before replication. We retained those eight completed pairs once. We added the enstrophy problem after seeing the Kato plateau, before collecting enstrophy results.
 2. **Apply the [two-round screen](#astra-screening) in enrollment order.** Of 26 new problems tested, 15 met the first endpoint threshold. Twelve received a fresh repeat. Two missed the repeat threshold and one reached a known local plateau. Nine qualified. Three first-round successes had no repeat when the target was filled. Their eligibility remains unresolved. The candidate catalog also contains untested instances.
-3. **Check the ten on a common basis.** Retrospectively inspect every complete 16-member, 16-turn pilot. Count strict improvements after the first valid result. Check whether at least one run per task has three records including the first and at least 0.01% improvement after response 192. Compare the best screening score with an independently verified stronger construction kept outside the workspace. This checks that there was progress and further room at screening time. Sidon has three models here, the other tasks have two Astra trials. Report the denominators.
+3. **Check for remaining progress.** Retrospectively inspect every complete 16-member, 16-turn screening run in the selection archive. Count strict improvements after the first valid result. Check whether at least one run per task has three records including the first and at least 0.01% improvement after response 192. Compare the best screening score with an independently verified stronger construction kept outside the workspace. This checks for progress and remaining room at screening time. Repeat the diagnostics on the 20-turn data before drawing conclusions about saturation. Sidon has three models here, the other tasks have two Astra trials. Report the denominators.
 4. **Keep the entire selected set.** The table shows complementary constraints, including a peak and a floor on densities, counting error and empty regions on point sets, and pairwise versus four-way bottlenecks on directions. This coverage describes the selected tasks. It was never a quota or a ranking by observed gain. Related instances may share algorithms.
 
 ### Interpreting organization and performance

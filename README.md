@@ -14,13 +14,11 @@
 
 ## Tasks and progress
 
-**3D Navier–Stokes leads the [ten problems](docs/research.md#ten-research-problems).** Search for a periodic initial velocity field that maximizes instantaneous enstrophy growth. The verifier scores the submitted Fourier coefficients. A team can improve the bound repeatedly without proving global regularity.
+We select **[open-ended research problems with measurable progress and uplift](docs/research.md#how-we-chose-the-problems)**. The [ten problems](docs/research.md#ten-research-problems) begin with 3D Navier–Stokes. A team chooses a periodic initial velocity field and tries to raise its instantaneous enstrophy growth rate. The [host](swarmorg/research_scoring.py) independently scores each submitted construction. There is no fixed pass score or manual grading.
 
-Every model gets all ten problems at all five sizes. Each owner has 250 runs including 50 single-agent baselines. That gives 500 runs and 400 paired comparisons. The [selection criteria](docs/research.md#how-we-chose-the-problems) favor problems with observable progress and prior size gains. Report every problem, including ties and losses, using fresh runs.
+**Progress** tracks improvements to one team’s best verified score over time. **Uplift** compares that score with a matched baseline at full budget or equal tokens, elapsed time or responses. Report ties, losses and missing results. The historical screen favored gains from larger teams, so use fresh runs for the study.
 
-Track how teammates take up each other’s work and whether individuals specialize across successive turns. Keep these observations separate from score gains.
-
-The host [verifies](swarmorg/research_scoring.py) each construction and tracks the best bound over time. There is no pass score or manual grading. Compare full runs and prefixes matched by tokens, elapsed time or responses. Inspect late gains, continued attempts without progress and missing results separately.
+Each owner has 250 runs including 50 single-agent baselines. The full study has 500 runs and 400 paired comparisons. Use traces to assess whether coordination and specialization emerge.
 
 Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Use `python3 check.py` to verify a candidate privately. Teammates can share and reuse them through files and Git.
 
