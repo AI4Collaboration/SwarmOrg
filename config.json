@@ -47,15 +47,15 @@
     "account_memory_min_mb": 192,
     "tasks": [
       "navier-stokes-enstrophy",
-      "open-erdos-autocorrelation",
-      "barnard-steinerberger",
-      "open-erdos-minimum-overlap",
-      "signed-autoconvolution",
       "heilbronn-square-20",
       "star-discrepancy-100",
-      "spherical-code-5-80",
       "komlos-lower",
-      "hardy-littlewood-squares"
+      "hardy-littlewood-squares",
+      "dispersion-square-50",
+      "covering-square-31",
+      "unimodular-energy-128",
+      "erasure-frame-4-12",
+      "projection-design-4-16"
     ]
   },
   "portfolio": {

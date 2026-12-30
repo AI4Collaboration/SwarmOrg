@@ -1,4 +1,4 @@
-"""Compare exact progress curves against matched single-agent baselines."""
+"""Compare verified progress curves across swarm sizes and against single-agent baselines."""
 import argparse
 from collections import Counter
 from fractions import Fraction
@@ -10,6 +10,7 @@ import tarfile
 from swarmorg import evidence, portfolio, research
 from swarmorg.portfolio_pilot import _root, validate_inputs
 from swarmorg.progress import JOURNAL, score_progress
+from swarmorg.task_selection import score_ratio
 
 
 def _score_archive(path, expected):
@@ -67,33 +68,41 @@ def gain(base, result, direction):
         else:
             diff /= base["value"] + result["value"]
             pct = 100*diff/base["value"] if a else None
+    ratio = score_ratio(a, b, direction, squared=base["exact"].startswith("sqrt("))
     return dict(baseline=base["exact"], swarm=result["exact"], gain=diff,
-                uplift_pct=pct,
+                uplift_pct=pct, ratio=finite_display(ratio) if ratio is not None else None,
                 outcome="win" if delta > 0 else "loss" if delta < 0 else "tie")
 
 
-def compare(baseline, swarm, budget=None):
-    if baseline is None or swarm is None:
+def compare(smaller, larger, budget=None):
+    """Match this pair directly, even when a third size has no usable result."""
+    if smaller is None or larger is None:
         return {"outcome": "missing_run"}
-    if (any(baseline[k] != swarm[k] for k in ("model", "seed", "task", "objective", "gateway", "image"))
-            or baseline["population"] != 1 or swarm["population"] <= 1):
-        raise ValueError("Unmatched single-agent baseline and swarm")
+    if (any(smaller[k] != larger[k] for k in ("model", "seed", "task", "objective", "gateway", "image"))
+            or not 1 <= smaller["population"] < larger["population"]):
+        raise ValueError("Unmatched runs or invalid size order")
+    solo = smaller["population"] == 1
     info = {}
     if budget:
-        if baseline[budget] is None or swarm[budget] is None:
+        if smaller[budget] is None or larger[budget] is None:
             return {"outcome": "missing_usage"}
-        cap = min(baseline[budget], swarm[budget])
+        cap = min(smaller[budget], larger[budget])
         info[budget] = cap
 
     def eligible(event):
         return not budget or event[budget] <= cap
 
     left, right = (next((e for e in reversed(row["best_so_far"]) if eligible(e)), None)
-                   for row in (baseline, swarm))
+                   for row in (smaller, larger))
     if left is None or right is None:
-        status = "baseline_only" if left else "swarm_only" if right else "neither_verified"
+        one_sided = ("baseline_only", "swarm_only") if solo else ("smaller_only", "larger_only")
+        status = one_sided[0] if left else one_sided[1] if right else "neither_verified"
         return dict(info, outcome=status)
-    return dict(info, **gain(left, right, swarm["direction"]))
+    info.update(gain(left, right, larger["direction"]))
+    if not solo:
+        info["smaller"] = info.pop("baseline")
+        info["larger"] = info.pop("swarm")
+    return info
 
 
 def trajectory(run, axis="tokens"):
@@ -169,8 +178,7 @@ def report(root, owner, *, terra_fast=False):
         runs[row["model"], row["task"], row["seed"], row["population"]] = row
     if not runs:
         raise ValueError(f"No sealed research runs under {root}")
-    pairs = []
-    by_size = {}
+    pairs, size_pairs = [], []
     modes = {"full": None, "matched_responses": "responses", "matched_tokens": "tokens",
              "matched_elapsed_ms": "elapsed_ms"}
     for plan in plans:
@@ -179,23 +187,40 @@ def report(root, owner, *, terra_fast=False):
             if n == 1:
                 continue
             key = cell["model"], cell["tasks"][0], cell["seed"]
-            baseline, swarm = runs.get((*key, 1)), runs.get((*key, n))
-            results = {label: compare(baseline, swarm, budget) for label, budget in modes.items()}
-            pairs.append(dict(model=key[0], task=key[1], seed=key[2], population=n, **results))
-    for n in sorted({p["population"] for p in pairs}):
-        by_size[n] = {}
+            for m in plan["populations"]:
+                if m >= n:
+                    continue
+                smaller, larger = runs.get((*key, m)), runs.get((*key, n))
+                results = {label: compare(smaller, larger, budget) for label, budget in modes.items()}
+                row = dict(model=key[0], task=key[1], seed=key[2], population=n, **results)
+                if m == 1:
+                    pairs.append(row)
+                else:
+                    size_pairs.append(dict(row, smaller_population=m))
+
+    def summarize(rows):
+        summary = {}
         for label in modes:
-            group = [p[label] for p in pairs if p["population"] == n]
+            group = [p[label] for p in rows]
             values = [p["uplift_pct"] for p in group if p.get("uplift_pct") is not None]
-            by_size[n][label] = dict(expected=len(group), outcomes=dict(Counter(p["outcome"] for p in group)),
-                                     relative_pairs=len(values), median_uplift_pct=median(values) if values else None)
+            ratios = [p["ratio"] for p in group if p.get("ratio") is not None]
+            summary[label] = dict(expected=len(group), outcomes=dict(Counter(p["outcome"] for p in group)),
+                                  relative_pairs=len(values), median_uplift_pct=median(values) if values else None,
+                                  ratio_pairs=len(ratios), median_ratio=median(ratios) if ratios else None)
+        return summary
+
+    sizes = [n for n in plans[0]["populations"] if n > 1]
+    by_size = {n: summarize([p for p in pairs if p["population"] == n]) for n in sizes}
+    by_size_pair = {f"{n}/{m}": summarize([p for p in size_pairs if p["smaller_population"] == m
+                                         and p["population"] == n]) for m in sizes for n in sizes if m < n}
     for row in runs.values():
         row["progress_by_budget"] = {axis: trajectory(row, axis) for axis in ("tokens", "responses", "elapsed_ms")}
     diagnostics = sensitivity(plans, runs, pairs)
     return dict(schema="swarmorg-research-report-v1", owner=owner, terra_fast=terra_fast,
                 complete_runs=len(runs),
                 missing_runs=sorted(expected), task_diagnostics=diagnostics, ready=not expected,
-                by_size=by_size, pairs=pairs, runs=list(runs.values()))
+                by_size=by_size, pairs=pairs, by_size_pair=by_size_pair, size_pairs=size_pairs,
+                runs=list(runs.values()))
 
 
 def main():
@@ -213,7 +238,8 @@ def main():
         evidence.write_json(out, results)
     except (ValueError, OSError, tarfile.TarError) as exc:
         parser.error(str(exc))
-    print(json.dumps({k: results[k] for k in ("ready", "complete_runs", "task_diagnostics", "by_size")}, indent=2))
+    fields = ("ready", "complete_runs", "task_diagnostics", "by_size_pair", "by_size")
+    print(json.dumps({k: results[k] for k in fields}, indent=2))
 
 
 if __name__ == "__main__":

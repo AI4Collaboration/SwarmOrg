@@ -12,15 +12,29 @@
 | **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` |
 | **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
 
-## Tasks and progress
+## Selection protocol
 
-We select **[open-ended research problems with measurable progress and uplift](docs/research.md#how-we-chose-the-problems)**. The [ten problems and their scoring rules](docs/problems.md) begin with 3D Navier–Stokes. A team chooses a periodic initial velocity field and tries to raise its instantaneous enstrophy growth rate. The [host](swarmorg/research_scoring.py) independently scores each submitted construction. There is no fixed pass score or manual grading.
+We study **self-organization and emergent specialization** within one swarm. We select **open-ended research problems with measurable progress**. Each admits many possible constructions and a deterministic [host verifier](swarmorg/research_scoring.py) that scores intermediate results. There is no pass score or manual grade.
 
-**Progress** tracks improvements to one team’s best verified score over time. **Uplift** compares that score with a matched baseline at full budget or equal tokens, elapsed time or responses. Report ties, losses and missing results. Task selection uses one 16-member Astra pilot per problem. Only the team’s own progress and a separately verified better construction enter numerical eligibility. Use fresh runs for all size comparisons.
+1. **Calibrate at one size.** Use only the first complete Astra pilot per problem at N = 16, 16 responses per member, seed 7281 and high reasoning effort. Of 32 candidates, 27 had a matching pilot. Exclude repeats.
+2. **Check continued progress.** Replay candidates in host order. Require at least two strict improvements after the first valid score and at least 0.01% improvement from team response 128 to 256 relative to the absolute nonzero midpoint score. Exclude known elementary plateaus.
+3. **Require at least 3% verified headroom.** Score a separate published or offline construction with the same verifier. For positive pilot best `S` and reference score `W`, require **H ≥ 1.03**, where `H = W/S` for maximization and `H = S/W` for minimization. This shows how much improvement is demonstrably possible from that endpoint. It gives no guarantee of a gain from larger teams. Keep reference files out of agent workspaces.
+4. **Freeze the first ten of 11 eligible problems.** Navier–Stokes leads if eligible. Then follow historical enrollment order. Selection excludes cross-size gains, communication patterns and specialization measures. We chose the threshold retrospectively. [Replay and sensitivity checks](docs/research.md#fixed-size-calibration) document the decision.
 
-Each owner has 250 runs including 50 single-agent baselines. The full study has 500 runs and 400 paired comparisons. Use traces to assess whether coordination and specialization emerge.
+| [Formal problem](docs/problems.md) | Verified objective | Headroom H |
+|---|---|---:|
+| 3D Navier–Stokes | Maximize instantaneous enstrophy growth | 1.3246× |
+| Heilbronn, 20 points | Maximize minimum triangle area | 1.2503× |
+| Star discrepancy, 100 points | Minimize worst anchored counting error | 1.0980× |
+| Komlós discrepancy | Maximize a lower bound on the constant | 1.0454× |
+| Centered Hardy–Littlewood | Maximize a certified planar weak (1,1) bound | 1.0568× |
+| Dispersion, 50 points | Minimize largest empty rectangle area | 1.1610× |
+| Square covering, 31 disks | Minimize covering radius | 1.0392× |
+| Unimodular sequences, length 128 | Minimize aperiodic autocorrelation energy | 1.0395× |
+| Erasure-robust frames, 12 vectors in 4D | Maximize worst squared normalized determinant | 2.1286× |
+| Four-factor design, 16 points | Minimize worst projected L² star discrepancy | 1.0928× |
 
-Members get `bash`, `send` and `read`. A solo participant gets `bash`. Everyone can discover installed tools, write programs and compile their own tools offline. Use `python3 check.py` to verify a candidate privately. Teammates can share and reuse them through files and Git.
+The [formal plan](config.json) has **500 fresh runs**. Each owner runs 250, including 50 single-agent baselines. Members get `bash`, `send` and `read`. Solo participants get `bash`. Everyone can discover, write, compile and check tools offline. Teammates can share files and Git repositories.
 
 ## Run your assignment
 
@@ -28,7 +42,7 @@ Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview w
 
 ```sh
 export SWARMORG_THINKING_LEVEL=high
-OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-reselected"
+OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-headroom3"
 python3.12 -m swarmorg.research --owner "$OWNER"
 python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9
@@ -43,7 +57,7 @@ python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
 
 ## Verify and retain traces
 
-Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Compare each size with its matching N = 1 result at [full and matched budgets](docs/research.md#measuring-uplift).
+Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. For performance, read `by_size_pair` for 600 direct swarm comparisons and `by_size` for 400 comparisons with N = 1. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sealed" &&

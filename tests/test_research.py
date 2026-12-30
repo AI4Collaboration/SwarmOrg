@@ -87,15 +87,15 @@ class ResearchPlan(unittest.TestCase):
         for plan in (self.plan, other):
             self.assertEqual(plan["tasks"], [
                 "navier-stokes-enstrophy",
-                "open-erdos-autocorrelation",
-                "barnard-steinerberger",
-                "open-erdos-minimum-overlap",
-                "signed-autoconvolution",
                 "heilbronn-square-20",
                 "star-discrepancy-100",
-                "spherical-code-5-80",
                 "komlos-lower",
                 "hardy-littlewood-squares",
+                "dispersion-square-50",
+                "covering-square-31",
+                "unimodular-energy-128",
+                "erasure-frame-4-12",
+                "projection-design-4-16",
             ])
             self.assertEqual(plan["cells"][0]["tasks"], ["navier-stokes-enstrophy"])
             self.assertEqual(Counter(c["tasks"][0] for c in plan["cells"]), {task: 25 for task in plan["tasks"]})
@@ -170,9 +170,43 @@ class ResearchPlan(unittest.TestCase):
             report = research_report.report(None, "all")
         self.assertEqual(len(report["missing_runs"]), 499)
         self.assertEqual(len(report["pairs"]), 400)
+        self.assertEqual(len(report["size_pairs"]), 600)
+        self.assertEqual(set(report["by_size_pair"]), {"8/4", "16/4", "16/8", "32/4", "32/8", "32/16"})
+        for modes in report["by_size_pair"].values():
+            self.assertEqual(modes["full"]["outcomes"], {"missing_run": 100})
+            self.assertEqual(modes["matched_elapsed_ms"]["ratio_pairs"], 0)
+            self.assertIsNone(modes["matched_tokens"]["median_ratio"])
         self.assertCountEqual(report["task_diagnostics"], self.plan["tasks"])
         self.assertEqual({n: row["full"]["expected"] for n, row in report["by_size"].items()},
                          {4: 100, 8: 100, 16: 100, 32: 100})
+
+    def test_swarm_ratios_use_pairwise_budgets_without_a_solo_run(self):
+        task = "dispersion-square-50"
+        def points(y):
+            return {"points": [[i/51, y] for i in range(1, 51)]}
+
+        def verified(cell_id, expected):
+            plan, cell = expected.pop(cell_id)
+            n = cell["population"]
+            events = [(1, 5, points(0)), (10, 5, None)]
+            if n == 32:
+                events.append((20, 10, points(.5)))
+            return dict(model=cell["model"], seed=cell["seed"], population=n, gateway="test",
+                        image="test", **replay(task, events))
+
+        ids = [c["id"] for c in self.plan["cells"] if c["tasks"] == [task]
+               and c["model"] == "astra" and c["population"] in (16, 32)]
+        with patch.object(research_report.evidence, "archive_targets", return_value=ids), \
+                patch.object(research_report, "_score_archive", side_effect=verified):
+            report = research_report.report(None, "ayush")
+        summary = report["by_size_pair"]["32/16"]
+        self.assertEqual(summary["full"]["outcomes"], {"win": 1, "missing_run": 49})
+        self.assertEqual(summary["full"]["ratio_pairs"], 1)
+        self.assertEqual(summary["full"]["median_ratio"], 2)
+        self.assertEqual(summary["full"]["median_uplift_pct"], 50)
+        for axis in ("matched_tokens", "matched_responses", "matched_elapsed_ms"):
+            self.assertEqual(summary[axis]["median_ratio"], 1)
+        self.assertEqual(report["by_size"][32]["full"]["ratio_pairs"], 0)
 
     def test_priority_diagnostic_is_separate_and_terra_only(self):
         fast, _ = research.build("ayush", terra_fast=True)
@@ -200,7 +234,8 @@ class ResearchPlan(unittest.TestCase):
             env=dict(os.environ, SWARMORG_DOCKER_IMAGE=run.load_config()["sandbox"]["image"])))
         self.assertEqual(report["delivery"]["truncated"], 0)
         self.assertEqual(report["inbox_copies"], 16)
-        self.assertEqual((report["shared_tool_users"], report["submitted"], report["best"]), (4, 12, "2"))
+        self.assertEqual(report["task"], "dispersion-square-50")
+        self.assertEqual((report["shared_tool_users"], report["submitted"], report["best"]), (4, 12, "1/2"))
 
 
 @unittest.skipUnless(os.getenv("SWARMORG_DOCKER_TESTS"), "Docker required")
@@ -208,8 +243,11 @@ class ResearchCapture(unittest.IsolatedAsyncioTestCase):
     async def test_failed_capture_is_visible_and_full_precision_grid_survives(self):
         task = "open-erdos-autocorrelation"
         plan, cfgs = research.build("ayush", terra_fast=True)
-        cell = next(c for c in plan["cells"] if c["tasks"] == [task] and c["population"] == 1)
+        # Exercise the legacy 16 MiB grid limit in a private solo fixture.
+        cell = next(c for c in plan["cells"] if c["population"] == 1)
         cfg = cfgs[cell["id"]]
+        cfg["research_task"] = task
+        cfg["size_cell"] = dict(cfg["size_cell"], phase="fixture", id="fixture-grid", tasks=[task])
         cfg["sandbox"]["image"] = run.load_config()["sandbox"]["image"]
         limit = OBJECTIVES[task].candidate_bytes
         seen = []
@@ -296,9 +334,13 @@ class ResearchMeasures(unittest.TestCase):
         zero = gain(Candidate(Fraction(0)).score(), Candidate(Fraction(1, 50)).score(), "maximize")
         self.assertEqual(zero["outcome"], "win")
         self.assertIsNone(zero["uplift_pct"])
+        self.assertIsNone(zero["ratio"])
+        self.assertIsNone(gain(Candidate(Fraction(-1)).score(), Candidate(Fraction(1)).score(), "maximize")["ratio"])
         small = Candidate(Fraction(1, 16), square_root=True).score()
         large = Candidate(Fraction(1, 4), square_root=True).score()
         self.assertEqual(gain(small, large, "maximize")["uplift_pct"], 100)
+        self.assertEqual(gain(small, large, "maximize")["ratio"], 2)
+        self.assertEqual(gain(large, small, "maximize")["ratio"], .5)
         self.assertEqual(gain(large, small, "maximize")["gain"], -.25)
 
     def test_snapshot_tampering_is_rejected(self):

@@ -35,18 +35,21 @@ sleep 0.15
 cat local-id"""
 
 
-def build_tool(i):
+def build_tool(i, scale_pilot):
     command = f"""set -e
 command -v python3 g++ >/dev/null
 printf '#!/bin/sh\\necho -n {i}\\n' > local-tool
 chmod +x local-tool
 ./local-tool"""
     if i == 0:
+        # r=1 is the best intermediate submission for both research fixtures.
+        data = "dict(weights=[1, r])" if scale_pilot else "dict(points=[[j/51, 1/(r+1)] for j in range(1, 51)])"
         command += f"""
 echo 'int main() {{ return 0; }}' | g++ -x c++ -o {portfolio.PROJECT}/compiled-tool -
-cat > {portfolio.PROJECT}/weights.py <<'PY'
+cat > {portfolio.PROJECT}/construct.py <<'PY'
 import json, sys
-json.dump(dict(weights=[1, int(sys.argv[1])]), open("candidate.json","w"))
+r = int(sys.argv[1])
+json.dump({data}, open("candidate.json","w"))
 PY"""
     return command
 
@@ -57,7 +60,9 @@ async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=Fal
     max_batches = (plan["turns"] - 2) // 2
     if n not in plan["populations"] or n < 2 or not 1 <= rounds <= max_batches:
         raise ValueError(f"Select a registered swarm size and 1 to {max_batches} batches")
-    target = "open-erdos-autocorrelation" if owner else "ale-ahc004"
+    target = "ale-ahc004"
+    if owner:
+        target = "open-erdos-autocorrelation" if scale_pilot else "dispersion-square-50"
     cell = next(c for c in plan["cells"] if c["population"] == n and target in c["tasks"])
     if not owner and "open-cap-set" not in cell["tasks"]:
         raise ValueError("The concurrency fixture needs AHC004 and cap-set in one bundle")
@@ -132,12 +137,12 @@ async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=Fal
                     shared = portfolio.PROJECT
                     science = ("python3 -c 'import numpy, scipy.optimize, sympy, networkx, time; "
                                "a = numpy.ones((2048,2048)); time.sleep(3)' && ")
-                    return [("bash", {"command": prefix + f"{shared}/compiled-tool && python3 {shared}/weights.py {r}"})
+                    return [("bash", {"command": prefix + f"{shared}/compiled-tool && python3 {shared}/construct.py {r}"})
                             for prefix, r in ((science, i + 3), ("", 1), ("", 0))]
                 check(all(r["ok"] for r in replies[pages:]), "submission")
                 return [("wait", {"job_id": r["job_id"], "seconds": 120}) for r in replies[pages:]]
             if owner:
-                command = build_tool(i) if batch == 0 else "./local-tool"
+                command = build_tool(i, scale_pilot) if batch == 0 else "./local-tool"
             else:
                 command = fixture(i, versions) if batch == 0 else "cat local-id"
             return [
@@ -171,7 +176,7 @@ async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=Fal
     grades = summary["timing"]["grading"]
     if owner:
         progress = report["progress"]
-        check(progress["best"]["exact"] == "2" and progress["counts"] == {
+        check(progress["best"]["exact"] == ("2" if scale_pilot else "1/2") and progress["counts"] == {
             "computed": n + 2, "duplicate": 2 * (n - 1)}, progress["counts"])
     else:
         check(grades["program"]["jobs"] == versions and grades["exact"]["jobs"] == n, grades)
@@ -195,6 +200,7 @@ async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=Fal
     times = [end - begin for begin, end in zip(phases, phases[1:])]
     return dict(
         population=n,
+        task=target,
         batches=rounds,
         responses=sum(a["responses"] for a in summary["usage"].values()),
         model_calls=0,

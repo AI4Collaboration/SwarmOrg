@@ -7,17 +7,27 @@ from math import isqrt
 from pathlib import Path
 
 KATO = "navier-stokes-kato-h3"
-THRESHOLD = Fraction(1, 10_000)
+MIN_PROGRESS = Fraction(1, 10_000)
+MIN_HEADROOM_RATIO = Fraction(103, 100)
+
+
+def score_ratio(before, after, direction, *, squared=False):
+    """Orient positive scores so that a larger ratio always means a better result."""
+    if before is None or after is None or before <= 0 or after <= 0:
+        return None
+    ratio = Fraction(after, before) if direction == "maximize" else Fraction(before, after)
+    if squared:
+        # Kato stores squared amplitudes. Both inclusive thresholds lie on this grid.
+        unit = 10**50
+        return Fraction(isqrt(ratio.numerator * unit**2 // ratio.denominator), unit)
+    return ratio
 
 
 def improvement(before, after, direction, *, squared=False):
     if not before or after is None:
         return None
     if squared:
-        # Kato compares amplitudes. The grid includes every decision threshold.
-        ratio = after / before
-        unit = 10**50
-        return Fraction(isqrt(ratio.numerator * unit**2 // ratio.denominator), unit) - 1
+        return score_ratio(before, after, direction, squared=True) - 1
     return (after - before if direction == "maximize" else before - after) / abs(before)
 
 
@@ -46,15 +56,17 @@ def assess(task, row, score, reference):
 
     end = at(256)
     second_half, last_quarter = gain(at(128), end), gain(at(192), end)
-    headroom = gain(end, reference)
+    ratio = score_ratio(end, reference, direction, squared=task == KATO)
     if len(records) < 3:
         status = "too_few_records"
-    elif second_half is None or second_half < THRESHOLD:
+    elif second_half is None or second_half < MIN_PROGRESS:
         status = "insufficient_progress"
     elif task == KATO and abs(end / Fraction(13689, 8000) - 1) <= Fraction(1, 10**12):
         status = "local_plateau"
-    elif headroom is None or headroom < THRESHOLD:
+    elif ratio is None:
         status = "unconfirmed_headroom"
+    elif ratio < MIN_HEADROOM_RATIO:
+        status = "insufficient_headroom"
     else:
         status = "eligible"
 
@@ -63,9 +75,11 @@ def assess(task, row, score, reference):
 
     return dict(task=task, status=status, records=[[n, str(k)] for n, k in records],
                 improvements=max(0, len(records) - 1), half_pct=percent(second_half),
-                quarter_pct=percent(last_quarter), headroom_pct=percent(headroom),
+                quarter_pct=percent(last_quarter),
+                headroom_ratio=float(ratio) if ratio is not None else None,
+                headroom_pct=percent(ratio - 1) if ratio is not None else None,
                 reference_key=str(reference) if reference is not None else None,
-                quarter_pass=last_quarter is not None and last_quarter >= THRESHOLD)
+                quarter_pass=last_quarter is not None and last_quarter >= MIN_PROGRESS)
 
 
 def select(order, decisions):
