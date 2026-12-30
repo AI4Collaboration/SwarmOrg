@@ -20,9 +20,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from swarmorg.scoring import unique_fields
 
 PRICING_EDITION = "2026-12-official"
 
@@ -106,7 +109,7 @@ DEFAULT_RATES: dict[str, RateTier] = {
         1.00, 0.05, 1.00, 5.00,
         long_context_threshold=272_000, long_input=2.00, long_cached_input=0.10, long_cache_write=2.00, long_output=7.50,
     ),
-    # Additional catalog families (Google, DeepSeek, Moonshot, NVIDIA)
+    # Additional catalog families (Google, DeepSeek, Z.ai, NVIDIA)
     "gemini-4-neon": RateTier(
         2.00, 0.20, 2.00, 12.00,
         long_context_threshold=200_000, long_input=4.00, long_cached_input=0.40, long_cache_write=4.00, long_output=18.00,
@@ -137,15 +140,30 @@ ALIAS_TO_CANONICAL: dict[str, str] = {
 }
 
 
+def _finite_rate(value: Any, label: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"Expected numeric rate for {label}")
+    num = float(value)
+    if not math.isfinite(num) or num < 0:
+        raise ValueError(f"Expected finite nonnegative rate for {label}")
+    return num
+
+
 def _load_overrides(price_table: dict[str, Any] | Path | str | None = None) -> dict[str, RateTier]:
     raw = price_table if price_table is not None else os.environ.get("SWARMORG_PRICE_TABLE", "").strip()
     if not raw:
         return {}
     if isinstance(raw, Path):
-        data = json.loads(raw.read_text(encoding="utf-8"))
+        data = json.loads(raw.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     elif isinstance(raw, str):
-        p = Path(raw).expanduser()
-        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else json.loads(raw)
+        if raw.lstrip().startswith("{"):
+            data = json.loads(raw, object_pairs_hook=unique_fields)
+        else:
+            p = Path(raw).expanduser()
+            data = (
+                json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+                if p.is_file() else json.loads(raw, object_pairs_hook=unique_fields)
+            )
     elif isinstance(raw, dict):
         data = raw
     else:
@@ -156,19 +174,26 @@ def _load_overrides(price_table: dict[str, Any] | Path | str | None = None) -> d
     for name, spec in data.items():
         if not isinstance(spec, dict):
             raise ValueError(f"Expected rate dict for {name!r}")
-        inp = float(spec["input"])
-        cached = float(spec.get("cached_input", inp * 0.1))
-        write = float(spec.get("cache_write", inp))
-        out_rate = float(spec["output"])
+        inp = _finite_rate(spec["input"], f"{name}.input")
+        cached = _finite_rate(spec.get("cached_input", inp * 0.1), f"{name}.cached_input")
+        write = _finite_rate(spec.get("cache_write", inp), f"{name}.cache_write")
+        out_rate = _finite_rate(spec["output"], f"{name}.output")
+        threshold = spec.get("long_context_threshold")
+        if threshold is not None and (isinstance(threshold, bool) or int(threshold) < 1):
+            raise ValueError(f"Expected positive integer long_context_threshold for {name!r}")
         out[name.strip().lower()] = RateTier(
             inp, cached, write, out_rate,
-            long_context_threshold=(
-                int(spec["long_context_threshold"]) if spec.get("long_context_threshold") is not None else None
+            long_context_threshold=int(threshold) if threshold is not None else None,
+            long_input=_finite_rate(spec["long_input"], f"{name}.long_input") if spec.get("long_input") is not None else None,
+            long_cached_input=(
+                _finite_rate(spec["long_cached_input"], f"{name}.long_cached_input")
+                if spec.get("long_cached_input") is not None else None
             ),
-            long_input=float(spec["long_input"]) if spec.get("long_input") is not None else None,
-            long_cached_input=float(spec["long_cached_input"]) if spec.get("long_cached_input") is not None else None,
-            long_cache_write=float(spec["long_cache_write"]) if spec.get("long_cache_write") is not None else None,
-            long_output=float(spec["long_output"]) if spec.get("long_output") is not None else None,
+            long_cache_write=(
+                _finite_rate(spec["long_cache_write"], f"{name}.long_cache_write")
+                if spec.get("long_cache_write") is not None else None
+            ),
+            long_output=_finite_rate(spec["long_output"], f"{name}.long_output") if spec.get("long_output") is not None else None,
         )
     return out
 
@@ -184,6 +209,11 @@ def canonical_model_key(raw_model: str | None) -> str | None:
         return ALIAS_TO_CANONICAL[clean]
     if "/" in clean:
         clean = clean.rsplit("/", 1)[-1]
+    clean = clean.split(":", 1)[0]
+    if ".anthropic." in clean:
+        clean = clean.split(".anthropic.", 1)[1]
+    elif clean.startswith("anthropic."):
+        clean = clean.removeprefix("anthropic.")
     if clean in ALIAS_TO_CANONICAL:
         return ALIAS_TO_CANONICAL[clean]
     if clean in DEFAULT_RATES:
@@ -543,10 +573,7 @@ def at_cost_usd(
     checkpoint: dict[str, Any] = {"cost_usd": budget_usd, "best": None}
     if not journal_replay.get("cost_known") or total_estimated_usd is None:
         return {**checkpoint, "status": "unknown_cost"}
-    if total_estimated_usd < budget_usd:
-        # Unlike token budgets where stopping early means total < budget, a completed cohort
-        # that finished all turns *under* budget_usd achieved its final score within budget_usd!
-        pass
+    # A completed cohort that finished all turns under budget_usd achieved its final score within budget_usd.
 
     by_job = journal_replay.get("by_job") or {}
     by_idx = journal_replay.get("by_candidate_index") or []

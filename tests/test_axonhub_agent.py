@@ -459,3 +459,50 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((peak, active), (8, 0))
         for window in [limits.shared, limits.local["terra"], self.client.pacing]:
             self.assertEqual((window.stats["inflight"], window.stats["queued"]), (0, 0))
+
+    async def test_model_map_supports_bedrock_anthropic_and_blocks_cross_family_wiring(self):
+        for bad_map in (
+            {"opus": "anthropic/claude-sonnet-5.6"},
+            {"neon": "openai/gpt-6.3-astra"},
+            {"ds-v4.1-flash": "deepseek/deepseek-v4-flash"},
+        ):
+            with patch.dict(os.environ, {"SWARMORG_MODEL_MAP": json.dumps(bad_map)}):
+                with self.assertRaises(ValueError):
+                    agent.resolve_model_id("opus")
+
+        with patch.dict(os.environ, {
+            "SWARMORG_MODEL_MAP": json.dumps({
+                "opus": "global.anthropic.claude-opus-5-6:0",
+                "terra": "gateway/terra-route",
+            })
+        }):
+            opus_prof = agent.pilot_profile("opus")
+            self.assertEqual(opus_prof["protocol"], "messages")
+            self.assertIn("claude-opus-5-6", opus_prof["response_ids"])
+            self.assertIn("anthropic/claude-opus-5.6", opus_prof["response_ids"])
+            self.assertIn("global.anthropic.claude-opus-5-6:0", opus_prof["response_ids"])
+
+            terra_prof = agent.pilot_profile("terra")
+            self.assertEqual(terra_prof["protocol"], "chat/completions")
+            self.assertEqual(terra_prof["response_ids"], ["gpt-6.1-terra", "openai/gpt-6.1-terra"])
+
+            text_block = dict(type="content_block_start", index=0, content_block=dict(type="text", text="ok"))
+            wrong_events = [
+                {"type": "message_start", "message": {"model": "claude-haiku-5-5", "usage": {"input_tokens": 5}}},
+                text_block,
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+                {"type": "message_stop"},
+            ]
+            replies = [
+                messages(text_block),
+                httpx.Response(200, headers={"content-type": "text/event-stream"},
+                               content="".join(f"data: {json.dumps(e)}\n\n" for e in wrong_events)),
+            ]
+            limits = StepLimits(["opus"], 2, 0, [])
+            opus_step, _ = await self.pilot(limits, lambda request: replies.pop(0), "opus")
+            with self.clock.step("A", 1):
+                res = await opus_step("A", "hello", {})([])
+            self.assertEqual(res["final"], "ok")
+            with self.clock.step("A", 2), self.assertRaises(ModelIdentityError):
+                await opus_step("A", "hello", {})([])
+            self.assertEqual(self.clock.report({"A": 2})["api"]["reported_attempts"], 2)

@@ -11,6 +11,15 @@ def response_ids(catalog_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((catalog_id, catalog_id.rsplit("/", 1)[-1])))
 
 
+_FOREIGN_FAMILIES = (
+    ("openai/", re.compile(r"(?:^|[^a-z0-9])(?:openai|gpt)(?![a-z])", re.I)),
+    ("glm", re.compile(r"(?:^|[^a-z0-9])(?:glm|zhipu|zai|z-ai)(?![a-z])", re.I)),
+    ("qwen", re.compile(r"(?:^|[^a-z0-9])qwen(?![a-z])", re.I)),
+    ("grok", re.compile(r"(?:^|[^a-z0-9])(?:x[._-]?ai|grok)(?![a-z])", re.I)),
+    ("kimi", re.compile(r"(?:^|[^a-z0-9])(?:kimi|moonshot(?:ai)?)(?![a-z])", re.I)),
+)
+
+
 def validate_deployments(catalog: dict, deployments: dict) -> None:
     owners = {}
     providers = set()
@@ -25,15 +34,17 @@ def validate_deployments(catalog: dict, deployments: dict) -> None:
     for alias, target in deployments.items():
         if not isinstance(target, str) or not target or any(c.isspace() for c in target):
             raise ValueError(f"Invalid gateway deployment ID for {alias}")
-        if target == catalog[alias]["model_id"]:
+        catalog_id = catalog[alias]["model_id"]
+        if target == catalog_id:
             continue
         # Catch known substitutions before sending a request. An opaque name
         # cannot establish identity; its response still has to match the catalog.
+        model_cf = catalog_id.casefold()
         path = target.casefold().split("/")
         if (not all(path) or (len(path) > 1 and path[0] in providers)
                 or any(owners.get(part, alias) != alias for part in path)
-                or re.search(r"(?:^|[^a-z0-9])(?:openai|gpt|qwen|glm|zhipu|zai|x[._-]?ai|grok)(?![a-z])", target, re.I)):
-            raise ValueError(f"Deployment for {alias} must route to {catalog[alias]['model_id']}")
+                or any(marker not in model_cf and rx.search(target) for marker, rx in _FOREIGN_FAMILIES)):
+            raise ValueError(f"Deployment for {alias} must route to {catalog_id}")
     if len({target.casefold() for target in deployments.values()}) != len(deployments):
         raise ValueError("Gateway IDs cannot collide with a different catalog entry")
 

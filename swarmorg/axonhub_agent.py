@@ -18,7 +18,7 @@ from swarmorg.client import (
     AUTH_FATAL, RESPONSE_ERRORS, RETRYABLE, ActorRequest, ChatClient, ContentFilterError, ContextLengthError,
     RequestRejected, RetryExhausted, RequestWindow, RunBudget, error_status,
 )
-from swarmorg.identity import ModelIdentityError, response_ids
+from swarmorg.identity import ModelIdentityError, response_ids, validate_deployments
 from swarmorg.scoring import unique_fields
 
 
@@ -34,6 +34,7 @@ def _default_models() -> dict[str, str]:
 
 
 DEFAULT_MODELS: dict[str, str] = _default_models()
+_DEFAULT_CATALOG: dict[str, dict[str, str]] = {alias: {"model_id": mid} for alias, mid in DEFAULT_MODELS.items()}
 _THINKING_MODES = ("high", "medium", "low", "none")
 _CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str, RequestWindow | None], ChatClient]] = (
     weakref.WeakKeyDictionary()
@@ -44,11 +45,12 @@ def resolve_model_id(alias: str) -> str:
     mapping = dict(DEFAULT_MODELS)
     if raw := os.environ.get("SWARMORG_MODEL_MAP", "").strip():
         override = (json.loads(Path(raw).expanduser().read_bytes(), object_pairs_hook=unique_fields)
-                    if not raw.startswith("{") else json.loads(raw, object_pairs_hook=unique_fields))
+                    if not raw.lstrip().startswith("{") else json.loads(raw, object_pairs_hook=unique_fields))
         if not isinstance(override, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
                                                      for k, v in override.items()):
             raise ValueError("SWARMORG_MODEL_MAP must map model aliases to nonempty deployment IDs")
         mapping.update({k: v.strip() for k, v in override.items()})
+        validate_deployments(_DEFAULT_CATALOG, {a: mapping[a] for a in DEFAULT_MODELS})
     if alias not in mapping:
         raise ValueError(f"Unknown pilot model alias {alias!r}; set SWARMORG_MODEL_MAP or use {sorted(mapping)}")
     return mapping[alias]
@@ -90,7 +92,12 @@ def _anthropic_messages_url(api_base: str) -> str:
 
 
 def _expected_anthropic_ids(model_id: str) -> set[str]:
-    tail = model_id.rsplit("/", 1)[-1]
+    tail = model_id.rsplit("/", 1)[-1].split(":", 1)[0]
+    low = tail.lower()
+    if ".anthropic." in low:
+        tail = tail[low.index(".anthropic.") + len(".anthropic."):]
+    elif low.startswith("anthropic."):
+        tail = tail[len("anthropic."):]
     alt = tail.replace(".", "-")
     dot = tail.replace("-5-6", "-5.6").replace("-5-5", "-5.5").replace("-4-5", "-4.5")
     return {model_id, tail, alt, dot, f"anthropic/{tail}", f"anthropic/{alt}", f"anthropic/{dot}"}
@@ -114,9 +121,10 @@ def _http2():
 def pilot_profile(model: str) -> dict:
     """Bind routing and inference settings without putting credentials in the registration."""
     base, deployment = _gateway(), resolve_model_id(model)
+    catalog_id = DEFAULT_MODELS.get(model, deployment)
     messages = _use_anthropic_messages(base, deployment)
     cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
-    prompt_cache.hint_fields(cache, base, deployment)
+    prompt_cache.hint_fields(cache, base, catalog_id)
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
     if max_tokens < 1:
         raise ValueError("SWARMORG_MAX_OUTPUT_TOKENS must be positive")
@@ -124,10 +132,13 @@ def pilot_profile(model: str) -> dict:
     request_timeout = float(os.environ.get("SWARMORG_REQUEST_TIMEOUT", "600"))
     if max_retries < 1 or not math.isfinite(request_timeout) or request_timeout <= 0:
         raise ValueError("Expected positive SWARMORG_MAX_RETRIES and finite positive SWARMORG_REQUEST_TIMEOUT")
+    expected_ids = _expected_anthropic_ids(catalog_id) if messages else response_ids(catalog_id)
+    if messages and _expected_anthropic_ids(deployment) & expected_ids:
+        expected_ids = expected_ids | {deployment}
     return dict(endpoint_sha256=sha256(base.encode()).hexdigest(), deployment=deployment,
                 http_attempts=max_retries, request_timeout_seconds=request_timeout,
                 protocol="messages" if messages else "chat/completions", http2_enabled=_http2(),
-                response_ids=sorted(_expected_anthropic_ids(deployment) if messages else response_ids(deployment)),
+                response_ids=sorted(expected_ids),
                 requested_tier=None if messages else resolve_service_tier(),
                 thinking_level=resolve_thinking_level(), prompt_cache=cache, max_output_tokens=max_tokens)
 
@@ -345,6 +356,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload: ActorRequest,
                                 provider.update(failure_kind="incomplete_stream", failure_stage="body")
                             client.stats["incomplete_streams"] += 1
                         elif not isinstance(served, str) or served not in expected_ids:
+                            _record_step_telemetry(dict(http_ms=round(1000 * (perf_counter() - t0), 3),
+                                                        status=200, usage=usage))
                             raise ModelIdentityError(
                                 f"Expected {client.model_id!r} response for {model_alias!r}, got {served!r}"
                             )
@@ -411,6 +424,7 @@ def _make_anthropic_step(
     api_key: str,
     model_alias: str,
     model_id: str,
+    expected_ids: set[str],
     effort: str | None,
     max_tokens: int,
     max_retries: int,
@@ -419,7 +433,6 @@ def _make_anthropic_step(
     pacing: RequestWindow | None,
 ):
     url = _anthropic_messages_url(api_base)
-    expected_ids = _expected_anthropic_ids(model_id)
     headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01",
                "anthropic-beta": "interleaved-thinking-2025-05-14"}
     use_cache = cache_mode != "off"
@@ -523,13 +536,14 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         return _make_anthropic_step(
             prompt, tools, cache_mode=profile["prompt_cache"],
             api_base=api_base, api_key=api_key, model_alias=model, model_id=model_id,
+            expected_ids=set(profile["response_ids"]),
             effort=effort, max_tokens=max_tokens, max_retries=max_retries, request_timeout=request_timeout,
             budget=budget, pacing=pacing,
         )
 
     expected = profile["response_ids"]
     cache_mode = profile["prompt_cache"]
-    hints = prompt_cache.hint_fields(cache_mode, api_base, model_id)
+    hints = prompt_cache.hint_fields(cache_mode, api_base, DEFAULT_MODELS.get(model, model_id))
     conv_hints = prompt_cache.new_conversation(hints)
 
     openai_tools = [

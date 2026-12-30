@@ -318,9 +318,17 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                         {"ultra": "nemotron-3.5-lightning"}, {"ultra": "gateway/lightning"},
                         {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
                         {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
+                        {"neon": "glm-5.3-flash"}, {"opus": "gpt-6.3-astra"}, {"glm-flash": "moonshotai/kimi-k3.1-pro"},
                         {"neon": "gateway/a", "opus": "gateway/A"}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 select_models({**cfg, "model_map": mapping})
+        for glm_target in ("glm-5.3-flash", "gateway/glm-5.3-flash"):
+            mapped, = select_models({**cfg, "model_map": {"glm-flash": glm_target}}, ["glm-flash"])
+            self.assertEqual((mapped["catalog_id"], mapped["model_id"]), ("z-ai/glm-5.3-flash", glm_target))
+        from swarmorg import settings as _settings
+        for oai_target in ("gpt-6.3-astra", "gateway/gpt-6.3-astra"):
+            _, selected = _settings.select_portfolio_models({**cfg, "model_map": {"astra": oai_target}}, ["astra"])
+            self.assertEqual((selected[0]["catalog_id"], selected[0]["model_id"]), ("openai/gpt-6.3-astra", oai_target))
 
     def test_duplicate_config_or_model_map_keys_fail_before_launch(self):
         for flag, content in (("--model-map", '{"neon":"a","neon":"b"}'),

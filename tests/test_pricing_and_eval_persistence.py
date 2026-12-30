@@ -4,14 +4,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from swarmorg import analyze, cot_monitor, environment, pilot_timing, portfolio_pilot, pricing, run, settings
+from swarmorg import analyze, cot_monitor, environment, pilot_timing, pricing, run, settings
 from swarmorg.benchmarks import BenchmarkEvaluator
 
 
@@ -97,6 +96,32 @@ class PricingMathTests(unittest.TestCase):
             self.assertEqual(basis, "override")
             assert rate is not None
             self.assertEqual(rate.output, 7.5)
+
+        # Inline JSON strings exceeding 255 bytes must not hit Linux ENAMETOOLONG on Path.is_file().
+        long_inline = json.dumps({
+            f"custom-model-{i:02d}": {"input": 1.0, "cached_input": 0.1, "cache_write": 1.0, "output": 4.0}
+            for i in range(10)
+        })
+        self.assertGreater(len(long_inline), 300)
+        with patch.dict("os.environ", {"SWARMORG_PRICE_TABLE": long_inline}):
+            key, rate, basis = pricing.lookup_rate("custom-model-07")
+            self.assertEqual((key, basis), ("custom-model-07", "override"))
+            assert rate is not None
+            self.assertEqual(rate.output, 4.0)
+        for bad_table in (
+            '{"opus":{"input":-1,"output":5}}',
+            '{"opus":{"input":1,"output":"NaN"}}',
+            '{"opus":{"input":1,"output":2},"opus":{"input":3,"output":4}}',
+        ):
+            with self.assertRaises(ValueError):
+                pricing.lookup_rate("opus", price_table=bad_table)
+        for bedrock_id, expected in (
+            ("global.anthropic.claude-opus-5-6", "claude-opus-5.6"),
+            ("us.anthropic.claude-sonnet-5-6-v1:0", "claude-sonnet-5.6"),
+        ):
+            canon, rate, basis = pricing.lookup_rate(bedrock_id)
+            self.assertEqual((canon, basis), (expected, pricing.PRICING_EDITION))
+            self.assertIsNotNone(rate)
 
     def test_catalog_uses_supported_providers_and_pricing(self):
         from swarmorg import axonhub_agent
