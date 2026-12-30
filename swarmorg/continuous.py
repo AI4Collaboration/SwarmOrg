@@ -772,3 +772,152 @@ def _enstrophy(modes):
 
 
 METHODS["navier-stokes-enstrophy"] = (_enstrophy, ("modes",), [])
+
+
+CATALOG.update({
+    "turan-power-sums": Objective(
+        "Turán power sums of 22 unit complex numbers", "Harmonic analysis",
+        "largest power-sum modulus", "minimize", """
+Choose 22 complex numbers of modulus 1. Minimize max_{1<=k<=968} |sum_j z_j^k|.
+The length is twice the square of the number of points. Multiplicities are allowed.
+Submit {"phases":[[a,b], ...]} with 22 nonzero real pairs. Each encodes
+z=(a+ib)^2/(a^2+b^2), so the argument of each pair is half the desired phase.
+The verifier checks every power with a rigorous rounding error bound, then rounds
+the certified upper estimate up to 24 decimal places.
+""" + _NUMBERS),
+    "squares-in-square-37": Objective(
+        "Packing 37 unit squares in a square", "Packing problems", "container side", "minimize", """
+Find the smallest square container holding 37 unit squares with disjoint interiors.
+Rotations are independent. Submit {"squares":[[x,y,a,b], ...]} with distinct centers
+strictly inside (0,1)^2. Each nonzero pair (a,b) describes a unit edge direction
+((a^2-b^2),2ab)/(a^2+b^2). Its angle is twice the argument of a+ib.
+The verifier computes the largest common side s compatible with all walls and
+all pairs using the separating axis test. The score for the rescaled packing is
+1/s rounded up to 24 decimal places.
+""" + _NUMBERS),
+    "complex-lines-4-25": Objective(
+        "Packing 25 complex lines in four dimensions", "Frame theory", "maximum coherence", "minimize", """
+Choose 25 nonzero complex vectors in C^4. Minimize the greatest absolute normalized
+Hermitian inner product between distinct entries. Submit
+{"vectors":[[a1,a2,a3,a4,b1,b2,b3,b4], ...]} with the four real coordinates
+followed by the four imaginary ones. Scaling and phase do not affect a line.
+The verifier computes all squared coherences exactly and rounds the maximum
+coherence up to 24 decimal places.
+""" + _NUMBERS),
+    "cube-diameter-43": Objective(
+        "Maximum separation of 43 points in the unit cube", "Packing problems",
+        "minimum pair distance", "maximize", """
+Choose 43 distinct points in the closed unit cube [0,1]^3 to maximize the minimum
+Euclidean distance between two of them. Submit {"points":[[x,y,z], ...]}.
+Every squared distance is computed exactly and the final distance is rounded
+down to 24 decimal places. A minimum distance d certifies a packing of 43
+congruent balls of radius d/(2+2d) in the unit cube by rescaling the centers.
+""" + _NUMBERS),
+    "fekete-triangle-8": Objective(
+        "Degree-eight Fekete points of the reference triangle", "Polynomial interpolation",
+        "absolute Bernstein Vandermonde determinant", "maximize", """
+Choose 45 distinct points in x>=0, y>=0, x+y<=1. Each gives a row of a 45 by 45
+matrix. Its columns, indexed by all nonnegative triples i+j+k=8, are
+8!/(i! j! k!) x^i y^j (1-x-y)^k. Maximize the absolute determinant.
+Submit {"points":[[x,y], ...]}. Use decimal coordinates with at most 18
+fractional places. The verifier computes the determinant by integer elimination
+and certifies a lower bound rounded down at 100 decimal places.
+""" + _NUMBERS),
+})
+
+
+def _turan(phases):
+    p, _ = _grid(phases, 22, 2)
+    z = [(a*a-b*b, 2*a*b, a*a+b*b) for a,b in p]
+    if not all(t for _,_,t in z):
+        raise ValueError("Zero phase vector")
+    scale, hi = 10**36, 0
+    w = [(scale, 0)]*22
+    for k in range(1,969):
+        # Multiply the previous approximation by the EXACT unit number.
+        # Existing error keeps its norm. Each step adds <2/scale per term.
+        w = [((a*u-b*v)//t, (a*v+b*u)//t) for (u,v),(a,b,t) in zip(w,z)]
+        x, y = map(sum, zip(*w))
+        norm = x*x+y*y
+        ceil = isqrt(norm-1)+1 if norm else 0
+        hi = max(hi, ceil+44*k)
+    return Fraction(-(-hi//10**12), 10**24)
+
+
+def _squares(squares):
+    rows, q = _grid(squares, 37, 4)
+    best, items = Fraction(1), []
+    for x,y,a,b in rows:
+        c,s = a*a-b*b, 2*a*b
+        norm = a*a+b*b
+        margin = min(x,y,q-x,q-y)
+        if not norm or margin <= 0:
+            raise ValueError("Use interior centers and nonzero orientation pairs")
+        best = max(best, Fraction((abs(c)+abs(s))*q, 2*margin*norm))
+        items.append((x,y,c,s,norm))
+    for (x,y,c,s,u),(a,b,d,t,v) in combinations(items,2):
+        i,j = x-a, y-b
+        # All four axes have the same combined projection half-width.
+        sep = max(v*abs(c*i+s*j), v*abs(c*j-s*i), u*abs(d*i+t*j), u*abs(d*j-t*i))
+        if not sep:
+            raise ValueError("Coincident centers")
+        best = max(best, Fraction(q*(u*v+abs(c*d+s*t)+abs(c*t-s*d)), 2*sep))
+    return Fraction(-(-best*10**24//1),10**24)
+
+
+def _complex_lines(vectors):
+    p, _ = _grid(vectors, 25, 8)
+    norms = [sumprod(a,a) for a in p]
+    if not all(norms):
+        raise ValueError("Zero vector")
+    peak = 0
+    for i,j in combinations(range(25),2):
+        a,b = p[i],p[j]
+        cross = sumprod(a[:4],b[4:])-sumprod(a[4:],b[:4])
+        peak = max(peak, Fraction(sumprod(a,b)**2+cross**2, norms[i]*norms[j]))
+    return _root24(peak, True)
+
+
+def _cube(points):
+    p, q = _grid(points, 43, 3)
+    if len(set(p)) != 43 or any(not 0 <= x <= q for row in p for x in row):
+        raise ValueError("Expected distinct points in the cube")
+    sep = min(sum((a-b)**2 for a,b in zip(u,v)) for u,v in combinations(p,2))
+    return _root24(Fraction(sep,q*q), False)
+
+
+def _bareiss(m):
+    """Absolute determinant of an integer matrix by fraction-free elimination."""
+    d = 1
+    for k in range(len(m)-1):
+        pivot = next((i for i in range(k,len(m)) if m[i][k]), None)
+        if pivot is None:
+            return 0
+        m[k], m[pivot] = m[pivot], m[k]
+        h = m[k][k]
+        for i in range(k+1,len(m)):
+            v = m[i][k]
+            for j in range(k+1,len(m)):
+                m[i][j] = (m[i][j]*h-v*m[k][j])//d
+        d = h
+    return abs(m[-1][-1])
+
+
+def _fekete(points):
+    p, q = _square(points, 45)
+    if 10**18 % q or any(x+y > q for x,y in p):
+        raise ValueError("Use points in the triangle and at most 18 decimal places")
+    fact = [1,1,2,6,24,120,720,5040,40320]
+    terms = [(i,j,8-i-j) for i in range(9) for j in range(9-i)]
+    m = [[(40320//(fact[i]*fact[j]*fact[k]))*x**i*y**j*(q-x-y)**k
+          for i,j,k in terms] for x,y in p]
+    return Fraction(_bareiss(m)*10**100//q**360, 10**100)
+
+
+METHODS.update({
+    "turan-power-sums": (_turan, ("phases",), [_values, _grid]),
+    "squares-in-square-37": (_squares, ("squares",), [_values, _grid]),
+    "complex-lines-4-25": (_complex_lines, ("vectors",), [_values, _grid, _root24]),
+    "cube-diameter-43": (_cube, ("points",), [_values, _grid, _root24]),
+    "fekete-triangle-8": (_fekete, ("points",), [_values, _grid, _square, _bareiss]),
+})

@@ -84,3 +84,19 @@ class ScreenTests(unittest.TestCase):
         for changed in (dict(plan, models=["astra"]), dict(plan, seconds=123)):
             with self.assertRaises(ValueError):
                 screen._match_prior(changed, plan, old)
+
+    def test_single_triad_plateau_is_not_an_unqualified_pass(self):
+        task = "navier-stokes-kato-h3"
+        rows = []
+        for seed in (7281, 7282):
+            def make(key, t):
+                return dict(point(key, t), exact=f"sqrt({key})")
+            a,b = (dict(r, task=task, seed=seed) for r in pair("astra", 10))
+            a["best"] = make("1", 1)
+            b["best"] = make("13689/8000", 16)
+            a["best_so_far"] = [a["best"]]
+            b["best_so_far"] = [make("1/4", 1), make("1", 10), b["best"]]
+            rows.extend([a,b])
+        self.assertEqual(screen.astra_decision(task, rows, 7281, 7282)["decision"], "local_plateau")
+        rows[-1]["best"] = rows[-1]["best_so_far"][-1] = make("2", 16)
+        self.assertEqual(screen.astra_decision(task, rows, 7281, 7282)["decision"], "pass")

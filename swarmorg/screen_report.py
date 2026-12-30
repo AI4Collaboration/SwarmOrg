@@ -111,6 +111,13 @@ def astra_decision(task, runs, primary_seed, repeat_seed):
         result = "missed_repeat"
     elif not any(p["late_ok"] for p in pairs):
         result = "insufficient_late_growth"
+    elif task == "navier-stokes-kato-h3" and all(
+        abs(Fraction(lookup[s, 16]["best"]["key"])/Fraction(13689,8000)-1) <= Fraction(1,10**12)
+        for s in seeds
+    ):
+        # A post-pilot exclusion, distinct from the numeric uplift gate.
+        # The single triad of squared lengths 1,2,5 attains this limit.
+        result = "local_plateau"
     else:
         result = "pass"
     return dict(task=task, decision=result, wins=wins, mean_pct=_pct(mean), pairs=pairs)

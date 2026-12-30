@@ -66,6 +66,11 @@ class ContinuousTests(unittest.TestCase):
             "torus-cubature-3-32": dict(points=[[i/32,0,0] for i in range(32)]),
             "mesh-ratio-square-37": dict(points=[[i/40,0.5] for i in range(37)]),
             "nearest-sum-square-47": dict(points=[[i/50,0] for i in range(47)]),
+            "turan-power-sums": dict(phases=[[1,i] for i in range(22)]),
+            "squares-in-square-37": dict(squares=self.squaregrid()),
+            "complex-lines-4-25": dict(vectors=[[1,i,2,1,0,-i,1,0] for i in range(25)]),
+            "cube-diameter-43": dict(points=[[i/50,0,0] for i in range(43)]),
+            "fekete-triangle-8": dict(points=[[i/8,j/8] for i in range(9) for j in range(9-i)]),
         }
         self.assertEqual(examples.keys(), continuous.METHODS.keys())
         for task, obj in examples.items():
@@ -281,3 +286,28 @@ class ContinuousTests(unittest.TestCase):
         for bad in (p+p, [[1,0,0,1,0,0,0,0,0]], [[0]*9]):
             with self.assertRaises(ValueError):
                 _enstrophy(bad)
+
+    def squaregrid(self):
+        return [[(2*i+1)/16,(2*j+1)/16,1,0] for i in range(8) for j in range(8)][:37]
+
+    def test_separating_axes_and_distances(self):
+        p = self.squaregrid()
+        self.assertEqual(score("squares-in-square-37", dict(squares=p)), 8)
+        p[0][-1] = .5
+        self.assertEqual(score("squares-in-square-37", dict(squares=p)), Fraction(56,5))
+        self.assertEqual(score("cube-diameter-43", dict(points=[[i/50,0,0] for i in range(43)])), Fraction(1,50))
+        self.assertEqual(continuous._complex_lines([[1,2,3,4,0,0,0,0], [0,0,0,0,1,2,3,4]]+[
+            [1,2,3,i,0,0,0,0] for i in range(5,28)]), 1)
+        self.assertEqual(continuous._turan([[1,0]]*22), 22+Fraction(1,10**24))
+
+    def test_fekete_grid_and_singular_matrix(self):
+        from math import factorial as f, prod
+        self.assertEqual(continuous._bareiss([[0,2],[3,4]]), 6)
+        self.assertEqual(continuous._bareiss([[1,2],[2,4]]), 0)
+        p = [(i,j) for i in range(9) for j in range(9-i)]
+        # Change from monomials to Bernstein polynomials. Falling factorials
+        # on the triangular grid give the determinant in the monomial basis.
+        target = prod(Fraction(f(8), f(8-i-j)*8**(i+j)) for i,j in p)
+        key = score("fekete-triangle-8", dict(points=[[i/8,j/8] for i,j in p]))
+        self.assertTrue(0 < key <= target < key+Fraction(1,10**100))
+        self.assertEqual(score("fekete-triangle-8", dict(points=[[i/50,0] for i in range(45)])), 0)
