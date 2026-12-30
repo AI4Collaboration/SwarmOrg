@@ -57,6 +57,7 @@ class ContinuousTests(unittest.TestCase):
             "dispersion-square-50": dict(points=[[i/10, j/5] for i in range(10) for j in range(5)]),
             "quantization-square-29": dict(points=[[i/10, j/10] for i in range(3) for j in range(10)][1:]),
             "covering-square-31": dict(points=[[i/10, j/10] for i in range(4) for j in range(10)][:31]),
+            "navier-stokes-enstrophy": dict(modes=self.fluid_modes()),
             "unimodular-energy-128": dict(phases=[[i+1,i%7] for i in range(128)]),
             "erasure-frame-4-12": dict(vectors=[[1,i,i*i,i**3] for i in range(12)]),
             "projection-design-4-16": dict(points=list(product([0,1],repeat=4))),
@@ -266,3 +267,17 @@ class ContinuousTests(unittest.TestCase):
             for delta in (0, Fraction(-1,10**72), Fraction(1,10**72)):
                 cand = type(initial)(target+delta, square_root=True).score()
                 self.assertEqual(relative(initial.score(), cand, "maximize") >= threshold, delta >= 0)
+
+    def fluid_modes(self):
+        return [[1,0,0,0,0,0,0,1,0],[0,1,0,0,0,1,0,0,0],[1,1,0,0,0,1,0,0,0]]
+
+    def test_enstrophy_example_and_invariance(self):
+        from swarmorg.continuous import _enstrophy
+        p = self.fluid_modes()
+        self.assertEqual(_enstrophy(p[:1]), Fraction(-1,100))
+        energy = _enstrophy(p)+Fraction(3,200)
+        self.assertTrue(energy**2 <= Fraction(4,8**3) < (energy+Fraction(1,10**24))**2)
+        self.assertEqual(_enstrophy(p), _enstrophy([a[:3]+[-71*x for x in a[3:]] for a in p]))
+        for bad in (p+p, [[1,0,0,1,0,0,0,0,0]], [[0]*9]):
+            with self.assertRaises(ValueError):
+                _enstrophy(bad)

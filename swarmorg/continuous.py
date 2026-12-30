@@ -715,3 +715,60 @@ A small legal example with squared score 49/162 is
 The example is a file format check. Submit your own best fields in candidate.json.
 The target is the optimal inequality constant, independent of the global regularity question.
 """)
+
+
+CATALOG["navier-stokes-enstrophy"] = Objective(
+    "Instantaneous enstrophy growth in three-dimensional Navier–Stokes", "Fluid mechanics",
+    "initial rate of enstrophy growth", "maximize", """
+Find a smooth, divergence-free, mean-zero initial velocity on the periodic cube
+(R / 2πZ)^3 which maximizes the instantaneous rate of enstrophy growth in unforced
+Navier–Stokes at viscosity 1/100 and enstrophy 1/2. Use normalized volume.
+Submit {"modes":[[kx,ky,kz,ax,ay,az,bx,by,bz], ...]} for Fourier coefficients
+u_k = a + i b. Use nine integers per row of magnitude at most 10^9. Each frequency
+must be unique, with first nonzero entry positive. Each coefficient must be nonzero
+and k·a = k·b = 0. The conjugate at -k is included automatically.
+Write A = sum_k |k|^2 |u_k|^2 and B = sum_k |k|^4 |u_k|^2, over both signs.
+Let T = -Re sum_{h+l=k} |k|^2 i (u_h · l) (u_l · conjugate(u_k)).
+The verifier uses the better of u and -u, normalized by sqrt(A). The certified
+growth rate is |T|/A^(3/2) - B/(100 A), with the first term rounded down to 24
+decimal places. It checks the full convolution without aliasing or time integration.
+A small example with A=8, B=12 and |T|=2 is
+{"modes":[[1,0,0,0,0,0,0,1,0],[0,1,0,0,0,1,0,0,0],[1,1,0,0,0,1,0,0,0]]}
+""")
+
+
+def _enstrophy(modes):
+    if not isinstance(modes, list) or not modes:
+        raise ValueError("Expected nonempty modes")
+    u = {}
+    energy = dissipation = 0
+    for row in modes:
+        if (not isinstance(row, list) or len(row) != 9
+                or any(type(x) is not int or abs(x) > 10**9 for x in row)):
+            raise ValueError("Expected nine integer entries of magnitude at most 10^9")
+        k, a, b = tuple(row[:3]), row[3:6], row[6:]
+        if k in u or k <= (0,0,0) or not any(row[3:]) or sumprod(k,a) or sumprod(k,b):
+            raise ValueError("Invalid mode or non-solenoidal coefficient")
+        u[k] = a, b
+        u[tuple(-x for x in k)] = a, tuple(-x for x in b)
+        q = sumprod(k,k)
+        e = 2*q*(sumprod(a,a)+sumprod(b,b))
+        energy += e
+        dissipation += q*e
+    stretch = 0
+    # Combine each triad with its complex conjugate once.
+    for (x,y,z), (a,b) in u.items():
+        if (x,y,z) < (0,0,0):
+            continue
+        for l, (c,d) in u.items():
+            k = (x+l[0], y+l[1], z+l[2])
+            if k not in u:
+                continue
+            r,s = u[k]
+            stretch += 2*sumprod(k,k)*(sumprod(a,l)*(sumprod(d,r)-sumprod(c,s))
+                                      +sumprod(b,l)*(sumprod(c,r)+sumprod(d,s)))
+    first = isqrt(stretch**2*10**48//energy**3)
+    return Fraction(first,10**24)-Fraction(dissipation,100*energy)
+
+
+METHODS["navier-stokes-enstrophy"] = (_enstrophy, ("modes",), [])
