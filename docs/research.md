@@ -54,28 +54,39 @@ Inspect host-ordered prefixes after 4, 8, 12, 14, 16 and 20 responses per member
 
 ## Ten research problems
 
-Use one construction problem, one team and one metric per run. The [catalog](../swarmorg/continuous.py) includes the [original objectives](../swarmorg/research_tasks.py) for replay. Only the tasks in [research.tasks](../config.json) enter the study. The mathematical targets include sharp constants and finite extremal problems. A verified candidate improves a bound on the specified problem. It does not establish optimality or a new literature record.
+**The lead problem is instantaneous enstrophy growth in [three-dimensional Navier–Stokes flow](https://arxiv.org/abs/1605.05742).** A team chooses the Fourier modes of a smooth, divergence-free initial velocity on the periodic cube of side 2π. We fix normalized volume, enstrophy 1/2 and viscosity 1/100. The verifier checks interactions among modes and subtracts viscous dissipation. It certifies an instantaneous rate for that field. The global regularity question remains open.
 
-| Problem and objective | Automatic verification |
-|---|---|
-| [Sidon](https://teorth.github.io/optimizationproblems/constants/1a.html) · minimize the peak of a nonnegative density’s autoconvolution | Full linear convolution on equal bins, including endpoint knots |
-| [Heilbronn, 20 points](https://leapsinbounds.org/constants/heilbronn-square-20/) · maximize the smallest triangle in the unit square | All 1,140 absolute determinants |
-| [Star discrepancy, 100 points](https://arxiv.org/abs/2407.11533) · minimize worst anchored rectangle error | Both sides of every jump and the outer boundaries |
-| [Dispersion, 50 points](https://arxiv.org/abs/0909.3127) · minimize the largest empty axis-aligned rectangle in the square | All candidate vertical boundaries and gaps between strictly interior points |
-| [3D Navier–Stokes](https://arxiv.org/abs/1605.05742) · maximize instantaneous enstrophy growth at fixed enstrophy | Integer divergence-free Fourier modes, exact interacting triads, conservative normalization |
-| [Erasure-robust frames](https://minmaxarena.com/en/problems/erasure-frames/p65-d4-n12-v1) · maximize the worst squared volume among 12 normalized directions in four dimensions | All 495 four-vector determinants and norm products |
-| [Barnard–Steinerberger](https://teorth.github.io/optimizationproblems/constants/1c.html) · maximize the minimum autocorrelation over shifts in [0,1] | Exact lag correlations at all knots |
-| [Spherical code](https://spherical-codes.org/) · maximize the minimum squared chord between 80 points on the unit sphere in ℝ⁵ | All pairs, normalized inner products rounded upward |
-| [Hardy–Littlewood](https://teorth.github.io/optimizationproblems/constants/47a.html) · raise the weak (1,1) lower bound for centered axis-aligned squares in ℝ² | Intersect squares for each atomic subset and measure the exact union of certified rectangles |
-| [Covering the square](https://minmaxarena.com/en/problems/circles-covering-a-square) · minimize the common radius of 31 disks | Clip Voronoi cells by exact bisectors, check all vertices and round radius upward |
+The lead problem makes it possible to distinguish a change in the modes from a refinement of their coefficients. A team can share a promising set of modes before it has working coefficients. Compare the message timestamp with the first independently verified improvement and any downstream use. All ten tasks have the same run count and budget. No participant is assigned a role.
 
-For Navier–Stokes we use normalized volume on the 2π-periodic cube, enstrophy 1/2 and viscosity 1/100. A finite initial velocity certifies an instantaneous rate. Global regularity remains outside this experiment. For densities the objective between adjacent knots is linear. The checker clears decimal denominators and includes every required knot. A candidate that only ties the current score leaves the earlier witness in place.
+| Problem | What can improve | What the host verifies |
+|---|---|---|
+| [3D Navier–Stokes](https://arxiv.org/abs/1605.05742) | Raise the initial rate of enstrophy growth by changing mode support and coefficients | Divergence constraints, all interacting triads and a lower bound after normalization and dissipation |
+| [Sidon](https://teorth.github.io/optimizationproblems/constants/1a.html) | Lower the peak of the autoconvolution of a nonnegative density | Exact linear convolution on equal bins at all knots |
+| [Barnard–Steinerberger](https://teorth.github.io/optimizationproblems/constants/1c.html) | Raise the worst autocorrelation over shifts in [0,1] | Exact lag correlations at all knots |
+| [Hardy–Littlewood](https://teorth.github.io/optimizationproblems/constants/47a.html) | Raise the planar weak (1,1) lower bound by choosing atoms and certifying subsets | Exact union area of rectangles certified by centered squares, divided by total mass |
+| [Heilbronn](https://leapsinbounds.org/constants/heilbronn-square-20/) | Raise the minimum area among triangles on 20 points in a square | All 1,140 absolute determinants |
+| [Star discrepancy](https://arxiv.org/abs/2407.11533) | Reduce the worst anchored rectangle counting error for 100 points | Both sides of every jump and the outer boundaries |
+| [Dispersion](https://arxiv.org/abs/0909.3127) | Reduce the largest empty axis-aligned rectangle among 50 points | All candidate vertical boundaries and gaps between strictly interior points |
+| [Covering the square](https://minmaxarena.com/en/problems/circles-covering-a-square) | Reduce the common radius of 31 covering disks | Exact Voronoi clipping and vertex distances with the radius rounded upward |
+| [Spherical code](https://spherical-codes.org/) | Increase the minimum squared chord between 80 directions in five dimensions | All 3,160 normalized pairs with inner products rounded upward |
+| [Erasure-robust frames](https://minmaxarena.com/en/problems/erasure-frames/p65-d4-n12-v1) | Raise the worst squared volume among 12 directions in four dimensions | All 495 normalized four-vector determinants |
 
-### Why these ten
+The [registered list](../config.json) defines the order. The [catalog](../swarmorg/continuous.py) also contains earlier objectives for replay. The [host](../swarmorg/research_scoring.py) checks mathematical data independently. The best verified result can improve until the deadline. A numerical improvement alone establishes neither optimality nor a new published record.
 
-We kept all ten selected problems to observe how teams organize across different search methods and different rates of progress. Each admits a concrete construction, independent automatic verification and a running best score without a fixed pass threshold. For nine problems we screened for repeated team-size gains and late progress. Sidon had separate multi-model pilot evidence. This selection favors problems where larger teams already showed promise. Estimate effects on these ten problems with fresh runs and report each one, including stalled searches.
+## How we chose the problems
 
-For self-organization, trace a request, a response and downstream use of the resulting work in a message, command or shared file. For specialization, check whether the same participant repeatedly performs a distinctive function across time windows, accounting for how often each participant acts. A single handoff can show coordination. Persistent specialization requires repeated evidence. The score report measures progress separately. A higher score alone establishes neither behavior.
+We set a target of ten to study how teams organize across different kinds of mathematical search. Every problem must admit a finite construction, deterministic verification, an ordered score without a fixed pass threshold and evidence of room for improvement. This follows the distinction between difficult discovery and tractable verification in [HorizonMath](https://arxiv.org/abs/2603.15617). The [Station](https://arxiv.org/abs/2608.23691) studied twelve mathematical constructions plus two case studies. These precedents support the method. They do not establish an optimal sample size.
+
+1. **Preserve the actual enrollment history.** Sidon already had a multi-model size pilot. For new candidates the initial paired-model plan changed to Astra alone after the first eight Astra pairs and before replication. We retained those eight completed pairs once. We added the enstrophy problem after seeing the Kato plateau, before collecting enstrophy results.
+2. **Apply the [two-round screen](#astra-screening) in enrollment order.** Of 26 new problems tested, 15 met the first endpoint threshold. Twelve received a fresh repeat. Two missed the repeat threshold and one reached a known local plateau. Nine qualified. Three first-round successes had no repeat when the target was filled. Their eligibility remains unresolved. The candidate catalog also contains untested instances.
+3. **Check the ten on a common basis.** Retrospectively inspect every complete 16-member, 16-turn pilot. Count strict improvements after the first valid result. Check whether at least one run per task has three records including the first and at least 0.01% improvement after response 192. Compare the best screening score with an independently verified stronger construction kept outside the workspace. This checks that there was progress and further room at screening time. Sidon has three models here, the other tasks have two Astra trials. Report the denominators.
+4. **Keep the entire selected set.** The table shows complementary constraints, including a peak and a floor on densities, counting error and empty regions on point sets, and pairwise versus four-way bottlenecks on directions. This coverage describes the selected tasks. It was never a quota or a ranking by observed gain. Related instances may share algorithms.
+
+### Interpreting organization and performance
+
+Use one swarm on one problem as the observation unit. For **self-organization**, look for unassigned coordination in time order, such as a request followed by a shared tool and its use by a teammate. For **emergent specialization**, check whether a participant repeatedly performs a distinctive function across time windows after accounting for their activity. An announcement, a read receipt and actual reuse are separate observations. Neither a communication hub nor a winning score establishes specialization.
+
+The screen favored gains from larger teams. Use fresh runs to describe behavior on these ten problems. Report full-budget and matched-budget results per problem, including failures, ties and missing scores. The four sizes share a baseline within each model and problem. They are dependent comparisons. One scheduling seed cannot estimate sampling variance within a cell. A score difference alone cannot isolate the causal contribution of communication.
 
 ## Astra screening
 

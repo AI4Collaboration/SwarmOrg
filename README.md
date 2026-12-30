@@ -14,9 +14,11 @@
 
 ## Tasks and progress
 
-The [study](config.json) uses the same [ten problems](docs/research.md#ten-research-problems) for every model and size. Each owner has 250 runs, including 50 single-agent baselines. Across both owners that gives 500 runs and 400 paired comparisons.
+**3D Navier–Stokes leads the [ten problems](docs/research.md#ten-research-problems).** Search for a periodic initial velocity field that maximizes instantaneous enstrophy growth. The verifier scores the submitted Fourier coefficients. A team can improve the bound repeatedly without proving global regularity.
 
-Look for coordination that emerges without assigned roles. Track how teammates take up each other’s work and whether individuals specialize across successive turns. Keep these observations separate from score gains. The pilot selected for measurable gains with larger teams, so report every task, including ties and losses, using fresh runs.
+Every model gets all ten problems at all five sizes. Each owner has 250 runs including 50 single-agent baselines. That gives 500 runs and 400 paired comparisons. The [selection criteria](docs/research.md#how-we-chose-the-problems) favor problems with observable progress and prior size gains. Report every problem, including ties and losses, using fresh runs.
+
+Track how teammates take up each other’s work and whether individuals specialize across successive turns. Keep these observations separate from score gains.
 
 The host [verifies](swarmorg/research_scoring.py) each construction and tracks the best bound over time. There is no pass score or manual grading. Compare full runs and prefixes matched by tokens, elapsed time or responses. Inspect late gains, continued attempts without progress and missing results separately.
 

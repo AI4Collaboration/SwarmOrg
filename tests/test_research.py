@@ -86,17 +86,19 @@ class ResearchPlan(unittest.TestCase):
         openings = {}
         for plan in (self.plan, other):
             self.assertEqual(plan["tasks"], [
+                "navier-stokes-enstrophy",
                 "open-erdos-autocorrelation",
                 "barnard-steinerberger",
+                "hardy-littlewood-squares",
                 "heilbronn-square-20",
                 "star-discrepancy-100",
-                "spherical-code-5-80",
-                "hardy-littlewood-squares",
                 "dispersion-square-50",
                 "covering-square-31",
-                "navier-stokes-enstrophy",
+                "spherical-code-5-80",
                 "erasure-frame-4-12",
             ])
+            self.assertEqual(plan["cells"][0]["tasks"], ["navier-stokes-enstrophy"])
+            self.assertEqual(Counter(c["tasks"][0] for c in plan["cells"]), {task: 25 for task in plan["tasks"]})
             self.assertEqual(plan["populations"], [1, 4, 8, 16, 32])
             self.assertEqual(plan["turns"], 20)
             self.assertEqual(plan["population_roles"]["1"], "single-agent baseline")
