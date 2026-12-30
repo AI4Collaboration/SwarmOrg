@@ -1,4 +1,4 @@
-"""Audit the registered continuous-objective screen from sealed, matched runs."""
+"""Replay the historical paired pilot only. Use swarmorg.task_selection for task selection."""
 import argparse
 from collections import defaultdict
 from fractions import Fraction

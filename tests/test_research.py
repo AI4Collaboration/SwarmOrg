@@ -89,13 +89,13 @@ class ResearchPlan(unittest.TestCase):
                 "navier-stokes-enstrophy",
                 "open-erdos-autocorrelation",
                 "barnard-steinerberger",
-                "hardy-littlewood-squares",
+                "open-erdos-minimum-overlap",
+                "signed-autoconvolution",
                 "heilbronn-square-20",
                 "star-discrepancy-100",
-                "dispersion-square-50",
-                "covering-square-31",
                 "spherical-code-5-80",
-                "erasure-frame-4-12",
+                "komlos-lower",
+                "hardy-littlewood-squares",
             ])
             self.assertEqual(plan["cells"][0]["tasks"], ["navier-stokes-enstrophy"])
             self.assertEqual(Counter(c["tasks"][0] for c in plan["cells"]), {task: 25 for task in plan["tasks"]})

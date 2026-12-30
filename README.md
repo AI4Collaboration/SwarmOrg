@@ -16,7 +16,7 @@
 
 We select **[open-ended research problems with measurable progress and uplift](docs/research.md#how-we-chose-the-problems)**. The [ten problems and their scoring rules](docs/problems.md) begin with 3D Navier–Stokes. A team chooses a periodic initial velocity field and tries to raise its instantaneous enstrophy growth rate. The [host](swarmorg/research_scoring.py) independently scores each submitted construction. There is no fixed pass score or manual grading.
 
-**Progress** tracks improvements to one team’s best verified score over time. **Uplift** compares that score with a matched baseline at full budget or equal tokens, elapsed time or responses. Report ties, losses and missing results. The historical screen favored gains from larger teams, so use fresh runs for the study.
+**Progress** tracks improvements to one team’s best verified score over time. **Uplift** compares that score with a matched baseline at full budget or equal tokens, elapsed time or responses. Report ties, losses and missing results. Task selection uses one 16-member Astra pilot per problem. Only the team’s own progress and a separately verified better construction enter numerical eligibility. Use fresh runs for all size comparisons.
 
 Each owner has 250 runs including 50 single-agent baselines. The full study has 500 runs and 400 paired comparisons. Use traces to assess whether coordination and specialization emerge.
 
@@ -28,7 +28,7 @@ Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview w
 
 ```sh
 export SWARMORG_THINKING_LEVEL=high
-OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20"
+OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-reselected"
 python3.12 -m swarmorg.research --owner "$OWNER"
 python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9
