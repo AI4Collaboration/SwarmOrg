@@ -27,7 +27,7 @@
         "circle-in-circle-31", "covering-square-31",
         "unimodular-energy-128", "erasure-frame-4-12", "projection-design-4-16",
         "grassmannian-5-20", "kakeya-four-slopes", "torus-cubature-3-32",
-        "mesh-ratio-square-37", "nearest-sum-square-47"
+        "mesh-ratio-square-37", "nearest-sum-square-47", "navier-stokes-kato-h3"
       ]
     },
     "scale_pilot": {

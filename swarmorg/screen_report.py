@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 from fractions import Fraction
+from math import isqrt
 import json
 from pathlib import Path
 import tarfile
@@ -17,11 +18,17 @@ def relative(a, b, direction):
     """Relative change in the beneficial direction, including negative energies."""
     if not a or not b:
         return None
-    if a["exact"].startswith("sqrt(") or b["exact"].startswith("sqrt("):
-        raise ValueError("This screen compares rational certificates only")
     x, y = Fraction(a["key"]), Fraction(b["key"])
     if not x:
         return None
+    if a["exact"].startswith("sqrt(") or b["exact"].startswith("sqrt("):
+        if not (a["exact"] == f"sqrt({x})" and b["exact"] == f"sqrt({y})" and direction == "maximize"):
+            raise ValueError("Incompatible score units")
+        # Compare amplitudes. Flooring on a grid divisible by 10,000 leaves
+        # both >= gate decisions exact, even right on a threshold.
+        ratio = y/x
+        scale = 10**50
+        return Fraction(isqrt(ratio.numerator*scale**2//ratio.denominator), scale)-1
     return (y-x if direction == "maximize" else x-y)/abs(x)
 
 

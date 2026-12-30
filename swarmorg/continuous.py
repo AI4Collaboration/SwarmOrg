@@ -702,3 +702,16 @@ METHODS.update({
     "mesh-ratio-square-37": (_mesh, ("points",), [_values, _grid, _square, _cells, _root24]),
     "nearest-sum-square-47": (_nearest, ("points",), [_values, _grid, _square, _root24]),
 })
+
+
+KATO_START = """{"v":[[1,0,0,0,0,0,0,1,0]],"w":[[0,1,0,0,0,1,0,0,0],[1,1,0,0,0,1,0,0,0]]}"""
+
+CATALOG["navier-stokes-kato-h3"] = Objective(
+    "Sharp H³ Kato constant for 3D Euler and Navier–Stokes", "Fluid mechanics",
+    "Kato lower bound", "maximize",
+    OBJECTIVES["navier-stokes-kato-3d"].statement + f"""
+A small legal example with squared score 49/162 is
+{KATO_START}
+The example is a file format check. Submit your own best fields in candidate.json.
+The target is the optimal inequality constant, independent of the global regularity question.
+""")

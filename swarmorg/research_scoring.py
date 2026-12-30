@@ -312,6 +312,7 @@ def _ramsey(rows):
 _CHECKERS = {
     **{task: (fn, fields) for task, (fn, fields, _) in METHODS.items()},
     "navier-stokes-kato-3d": (_kato, ("v", "w")),
+    "navier-stokes-kato-h3": (_kato, ("v", "w")),
     "open-erdos-autocorrelation": (_autoconvolution, ("weights",)),
     "open-erdos-minimum-overlap": (_overlap, ("heights",)),
     "barnard-steinerberger": (_barnard, ("weights", "per_unit")),

@@ -249,3 +249,20 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "win")
         self.assertEqual(result["uplift_pct"], 100)
         self.assertIsNone(result["gain"])
+
+    def test_kato_registration_and_example(self):
+        from swarmorg.screen_report import relative
+        task = "navier-stokes-kato-h3"
+        start = continuous.KATO_START
+        self.assertIn(start, continuous.CATALOG[task].task)
+        initial = parse_candidate(task, start)
+        self.assertEqual(initial.key, Fraction(49,162))
+        self.assertTrue(initial.square_root)
+        ns = {"__name__": "offline_checker"}
+        exec(workspace_checker(task), ns)
+        self.assertEqual(ns["parse_candidate"](task, start).score(), initial.score())
+        for threshold in (Fraction(1,1000), Fraction(1,10000)):
+            target = initial.key*(1+threshold)**2
+            for delta in (0, Fraction(-1,10**72), Fraction(1,10**72)):
+                cand = type(initial)(target+delta, square_root=True).score()
+                self.assertEqual(relative(initial.score(), cand, "maximize") >= threshold, delta >= 0)
