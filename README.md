@@ -14,7 +14,7 @@
 
 ## Tasks and progress
 
-We select **[open-ended research problems with measurable progress and uplift](docs/research.md#how-we-chose-the-problems)**. The [ten problems](docs/research.md#ten-research-problems) begin with 3D Navier–Stokes. A team chooses a periodic initial velocity field and tries to raise its instantaneous enstrophy growth rate. The [host](swarmorg/research_scoring.py) independently scores each submitted construction. There is no fixed pass score or manual grading.
+We select **[open-ended research problems with measurable progress and uplift](docs/research.md#how-we-chose-the-problems)**. The [ten problems and their scoring rules](docs/problems.md) begin with 3D Navier–Stokes. A team chooses a periodic initial velocity field and tries to raise its instantaneous enstrophy growth rate. The [host](swarmorg/research_scoring.py) independently scores each submitted construction. There is no fixed pass score or manual grading.
 
 **Progress** tracks improvements to one team’s best verified score over time. **Uplift** compares that score with a matched baseline at full budget or equal tokens, elapsed time or responses. Report ties, losses and missing results. The historical screen favored gains from larger teams, so use fresh runs for the study.
 

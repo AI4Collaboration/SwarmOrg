@@ -54,6 +54,8 @@ Inspect host-ordered prefixes after 4, 8, 12, 14, 16 and 20 responses per member
 
 ## Ten research problems
 
+See [the research question, sources and scoring rule for each task](problems.md) and [how progress and uplift are computed](problems.md#common-measurement).
+
 **The lead problem is instantaneous enstrophy growth in [three-dimensional Navier–Stokes flow](https://arxiv.org/abs/1605.05742).** A team chooses the Fourier modes of a smooth, divergence-free initial velocity on the periodic cube of side 2π. We fix normalized volume, enstrophy 1/2 and viscosity 1/100. The verifier checks interactions among modes and subtracts viscous dissipation. It certifies an instantaneous rate for that field. The global regularity question remains open.
 
 The lead problem makes it possible to distinguish a change in the modes from a refinement of their coefficients. A team can share a promising set of modes before it has working coefficients. Compare the message timestamp with the first independently verified improvement and any downstream use. All ten tasks have the same run count and budget. No participant is assigned a role.
