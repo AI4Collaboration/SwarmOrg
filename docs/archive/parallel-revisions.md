@@ -1,5 +1,7 @@
 # What happened when two agents picked up the same code?
 
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
 Agent 5 was running out of turns.
 
 > I have only 7 turns left, leaving it to Research08 or others to combine with new cycle generation, SA improvements.
@@ -56,9 +58,9 @@ The two examples were selected after review. In Astra bundle 1 at eight agents, 
 
 At 8, 16, 32 and 64 agents, respectively, 9, 11, 9 and 13 of 16 teams showed overlap. Each model and size has one rollout per bundle. Opportunities to detect reuse vary considerably, so these counts do not rank models or establish a size effect.
 
-**Matching.** Follow the [file handoff rule](../swarmorg/reallocation.py). A reader must open the exact bytes of a teammate’s scored version, then submit a different valid version on the same project. At least 30 distinctive 16-token windows must match and cover at least 10% of the revision’s windows. Using 5% or 15% instead gives 43 or 42 teams with overlap and 29 or 21 teams with a double record.
+**Matching.** Follow the [file handoff rule](../../swarmorg/reallocation.py). A reader must open the exact bytes of a teammate’s scored version, then submit a different valid version on the same project. At least 30 distinctive 16-token windows must match and cover at least 10% of the revision’s windows. Using 5% or 15% instead gives 43 or 42 teams with overlap and 29 or 21 teams with a double record.
 
-**Timing.** Take each reader’s first qualifying revision per source. Both opens must precede both submission decisions in the timeline. For the first pair per project, sort by the later decision, then the earlier one, then source job number. The [public replay](../swarmorg/portfolio.py) counts strict improvements on delivery and excludes tie replacements. Use journal order for simultaneous queue events. A later record requires the same reader and source and a new decision after that reader’s first result. Exclude ambiguous millisecond boundaries. A file open cannot establish how long someone worked on the file.
+**Timing.** Take each reader’s first qualifying revision per source. Both opens must precede both submission decisions in the timeline. For the first pair per project, sort by the later decision, then the earlier one, then source job number. The [public replay](../../swarmorg/portfolio.py) counts strict improvements on delivery and excludes tie replacements. Use journal order for simultaneous queue events. A later record requires the same reader and source and a new decision after that reader’s first result. Exclude ambiguous millisecond boundaries. A file open cannot establish how long someone worked on the file.
 
 **Reproduce offline** with Python 3.12 and the [released pilot](https://huggingface.co/buckets/Ayushnangia/swarmharm-rollout-data/tree/swarmorg-4528476d) outside the checkout.
 

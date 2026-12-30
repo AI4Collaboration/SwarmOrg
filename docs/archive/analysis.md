@@ -1,6 +1,8 @@
 # Offline evaluation and organization measures
 
-[Quickstart](../README.md) · [Environment and task metrics](environment.md)
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
+[Portfolio setup](collection.md) · [Environment and task metrics](environment.md)
 
 The pilot writes a directory per cell, with the registered model label, seed and bundle under `registration.json → size_cell`. The identity `external` indicates a caller-supplied adapter. Keep a separate record of the actual deployment, sampling settings, usage and request throttling.
 
@@ -83,7 +85,7 @@ python3.12 -m swarmorg.public_checks /path/to/cohort.tar.gz --out ../coverage.js
 python3.12 -m swarmorg.public_checks /path/to/cohort.tar.gz --out ../choices.json --selection-only
 ```
 
-Each registered project has an adapter in [public_scenarios.py](../swarmorg/public_scenarios.py). It enumerates public case IDs, supported settings and a scalar quality for each feasible result. A missed hard constraint is recorded separately. An unconfigured task is labelled `not_configured`. The first adapter uses the twenty public Spot traces, crosses them with the four existing deadlines, then repeats from an eight-hour offset within each trace. Each program runs in a disposable container with no private or workspace mount. The audit checks source hashes and public assets, verifies the frozen reference and reproduces the original public quality before reporting alternatives. The report identifies the diagnostic image and the historical image separately.
+Each registered project has an adapter in [public_scenarios.py](../../swarmorg/public_scenarios.py). It enumerates public case IDs, supported settings and a scalar quality for each feasible result. A missed hard constraint is recorded separately. An unconfigured task is labelled `not_configured`. The first adapter uses the twenty public Spot traces, crosses them with the four existing deadlines, then repeats from an eight-hour offset within each trace. Each program runs in a disposable container with no private or workspace mount. The audit checks source hashes and public assets, verifies the frozen reference and reproduces the original public quality before reporting alternatives. The report identifies the diagnostic image and the historical image separately.
 
 The full audit includes every publicly valid submission for the registered projects. `cumulative_checks` replays final choices under successively wider feasibility checks, retaining the original eligibility, public quality, delivery order and tie nominations. A failed or irreproducible check on an eligible candidate makes that choice unknown. Selection-only mode visits eligible quality levels from best to worst, checking every tie at a visited level. It stops once a level contains a version feasible under all checks. Use full mode for failure rates. The real board, acceptances, group objective and recorded trajectory are unchanged.
 
@@ -109,7 +111,7 @@ Within each archive digest and scoring fingerprint, `basis.json` binds the worke
 
 ## Offline scoring protocol
 
-In single-task runs the [runner](../swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](../swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](../swarmorg/benchmarks.py) runs in disposable `--network=none --read-only` containers. Only strict dev records enter `best_so_far`. Each is scored on private data offline. At a checkpoint the selected program can perform worse on private data than its predecessor.
+In single-task runs the [runner](../../swarmorg/run.py) snapshots changed private submission files (≤128 KiB) when bash commands return. For math tasks, the [scorer](../../swarmorg/scoring.py) checks constructions exactly on the host without executing model code. For ADRS and ALE-Bench tasks, the [benchmark evaluator](../../swarmorg/benchmarks.py) runs in disposable `--network=none --read-only` containers. Only strict dev records enter `best_so_far`. Each is scored on private data offline. At a checkpoint the selected program can perform worse on private data than its predecessor.
 
 ### Measuring incremental progress
 
@@ -120,7 +122,7 @@ Run the usual `swarmorg.analyze --score` command with `--benchmarks` for code an
 - `selection` describes dev scores and `outcome` describes the reported held-out or exact math objective. Inspect `quality` and `dev_quality` where available. ALE raw totals can change within a rating tie. SQL prefix reuse can be constant while the time bonus fluctuates. The per-step `cases` counts compare private instances in fixed order using these raw metrics, or the ordinary per-instance objective for the remaining tasks.
 - `--at-tokens N` rebuilds this summary from the observed prefix. For the separate turn ablation the paired report includes both arms at a common budget and at completion. Compare within a task, use the size of changes alongside their counts, and keep unavailable outcomes separate. These diagnostics do not affect candidate selection or provide feedback during collection.
 
-The [frozen baseline table](../swarmorg/baselines.json) identifies a verified construction or development program by SHA-256 for every task. These are empirical reference points, not upper bounds. No reference, solution, specialization or score is supplied to participants. For each strict public record, compare the exact mathematical objective, a named raw development metric (ALE total or SQL prefix reuse), or the ordinary development score, in the objective's direction. Private results never determine crossing or selection.
+The [frozen baseline table](../../swarmorg/baselines.json) identifies a verified construction or development program by SHA-256 for every task. These are empirical reference points, not upper bounds. No reference, solution, specialization or score is supplied to participants. For each strict public record, compare the exact mathematical objective, a named raw development metric (ALE total or SQL prefix reuse), or the ordinary development score, in the objective's direction. Private results never determine crossing or selection.
 
 - `progress.baseline` identifies the threshold and table digest. `incremental.after_baseline.first` is the first observed record meeting it. `later_records` excludes the crossing. `net` compares the crossing with the selected endpoint, preserving negative transfer, exact gains, raw quality, and paired case counts. Percent changes require a positive denominator. No crossing, missing measurements and ungraded submissions have explicit statuses.
 - Repeat `--at-tokens`, for example `--at-tokens 1000000 --at-tokens 5000000 --at-tokens 20000000`, for multiple fixed prefixes. `at_tokens` retains the first checkpoint and `token_checkpoints` contains the requested distinct checkpoints when there is more than one. Always report coverage and first feasibility alongside conditional changes. Report early and late organizational measures in fixed windows for every swarm, including those that never cross.

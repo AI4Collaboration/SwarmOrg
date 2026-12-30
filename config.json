@@ -1,8 +1,4 @@
 {
-  "api_base": "",
-  "prompt_cache": "auto",
-  "default_suite": "focused",
-  "repeats": 3,
   "research": {
     "owners": {
       "ayush": ["opus", "sonnet", "astra", "sol", "terra"],
@@ -13,34 +9,6 @@
     "seconds": 7200,
     "seed": 7281,
     "stagger_seconds": 25,
-    "screen_pilot": {
-      "models": ["astra", "terra"],
-      "tie_break": ["sol"],
-      "astra_repeat_seed": 7282,
-      "populations": [4, 16],
-      "turns": 16,
-      "seconds": 14400,
-      "tasks": [
-        "barnard-steinerberger", "open-erdos-minimum-overlap", "signed-autoconvolution",
-        "heilbronn-square-20", "star-discrepancy-100", "spherical-code-5-80",
-        "lennard-jones-98", "komlos-lower",
-        "hardy-littlewood-squares", "sum-radii-square-32", "dispersion-square-50",
-        "grothendieck-real", "spherical-covering-27", "quantization-square-29",
-        "circle-in-circle-31", "covering-square-31",
-        "unimodular-energy-128", "erasure-frame-4-12", "projection-design-4-16",
-        "grassmannian-5-20", "kakeya-four-slopes", "torus-cubature-3-32",
-        "mesh-ratio-square-37", "nearest-sum-square-47", "navier-stokes-kato-h3", "navier-stokes-enstrophy",
-        "turan-power-sums", "squares-in-square-37", "complex-lines-4-25",
-        "cube-diameter-43", "fekete-triangle-8"
-      ]
-    },
-    "scale_pilot": {
-      "models": ["astra", "sol", "terra"],
-      "populations": [16, 32],
-      "tasks": ["open-erdos-autocorrelation", "schur-7"],
-      "turns": 20,
-      "seconds": 14400
-    },
     "command_timeout_seconds": 90,
     "response_bash_seconds": 120,
     "image": "swarmorg-research:latest",
@@ -58,72 +26,18 @@
       "projection-design-4-16"
     ]
   },
-  "portfolio": {
-    "workers": 1,
-    "delivery_delay_seconds": 15,
-    "max_pending_per_member": 2,
-    "release_seconds": {},
-    "freeze_on_acceptance": false,
-    "targets": {}
-  },
-  "portfolio_main": {"solo": 1, "interactive": 8},
-  "portfolio_extra_models": {
-    "sonnet": { "model_id": "anthropic/claude-sonnet-5.6" },
-    "astra": { "model_id": "openai/gpt-6.3-astra" }
-  },
-  "turn_ablation": {
-    "arms": [50, 60],
-    "smoke_population": 2,
-    "extra_models": {
-      "terra": { "model_id": "openai/gpt-6.1-terra" },
-      "sol": { "model_id": "openai/gpt-6.2-sol" }
-    }
-  },
-  "focused": {
-    "populations": [16, 64],
-    "stress_population": 128,
-    "stress_tasks": [
-      "open-heilbronn-triangle", "open-cap-set",
-      "adrs-cant-be-late", "adrs-txn-scheduling",
-      "ale-ahc002", "ale-ahc004"
-    ]
-  },
+  "thinking_level": "high",
   "oss_only": true,
   "models": {
     "opus":          { "model_id": "anthropic/claude-opus-5.6" },
+    "sonnet":        { "model_id": "anthropic/claude-sonnet-5.6" },
+    "astra":         { "model_id": "openai/gpt-6.3-astra" },
+    "sol":           { "model_id": "openai/gpt-6.2-sol" },
+    "terra":         { "model_id": "openai/gpt-6.1-terra" },
     "neon":          { "model_id": "google/gemini-4-neon" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
     "glm-flash":     { "model_id": "z-ai/glm-5.3-flash" },
     "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
     "lightning":     { "model_id": "nvidia/nemotron-3.5-lightning" }
-  },
-  "thinking_level": "high",
-  "max_output_tokens": 65536,
-  "max_turns_per_agent": 50,
-  "cohort_seconds": 7200,
-  "cohort_idle_seconds": 600,
-  "command_timeout_seconds": 30,
-  "max_tool_output_chars": 24000,
-  "request_timeout_seconds": 300,
-  "max_retries": 8,
-  "max_attempts": 3,
-  "max_identical_tool_turns": 10,
-  "max_run_tokens": 0,
-  "max_run_cost_usd": 0,
-  "gateway_limits": { "max_inflight": 512, "initial_inflight": 128, "rpm_limit": 0, "tpm_limit": 0 },
-  "comms": { "mode": "native", "unread_badge": true, "max_read_chars": 24000, "minimal": false },
-  "sandbox": {
-    "image": "swarmorg-sci:latest",
-    "account_memory_default_mb": 512,
-    "account_memory_min_mb": 64,
-    "host_memory_fraction": 0.75,
-    "command_memory_limit_mb": 2048,
-    "command_nproc_limit": 128,
-    "pids_per_agent": 64,
-    "workspace_tmpfs_mb": 128,
-    "tmp_tmpfs_mb": 128,
-    "exports_tmpfs_mb": 1024
-  },
-  "scheduler": { "cohort_concurrency": 10, "max_agents_per_model": 128, "max_concurrent_agents": 512, "status_interval_seconds": 15 },
-  "archiving": { "enabled": true, "remove_source": true, "concurrency": 2, "hash_workers": 16, "scratch_dir": null }
+  }
 }

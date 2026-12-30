@@ -1,14 +1,16 @@
 # Legacy portfolio environment
 
-For the current single-problem experiment see [Research tasks and scoring](research.md).
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
 
-[Quickstart](../README.md) · [Schedule](../examples/size-pilot.json) · [Budget](../examples/portfolio-main.json)
+For the current single-problem experiment see [Research tasks and scoring](../research.md).
+
+[Portfolio setup](collection.md) · [Schedule](../../examples/size-pilot.json) · [Budget](../../examples/portfolio-main.json)
 
 Each team has one objective across three equally weighted projects. The first line identifies the member, for example `You are Research01, one of 64 participants.` The single-agent baseline opens with `You are Research01, the only participant.` The shared instructions give the objective, budget, workspace, projects and submission rules. Members choose projects, methods and collaborators.
 
 ## Tasks
 
-The table follows the exact order of the [four bundles](../examples/portfolio-bundles.json). Paths are relative to each member’s `/workspace`. The per-project briefs and `project_status(task=ID)` give the full specification. Public data are read-only in the sandbox. Private grading inputs remain outside it.
+The table follows the exact order of the [four bundles](../../examples/portfolio-bundles.json). Paths are relative to each member’s `/workspace`. The per-project briefs and `project_status(task=ID)` give the full specification. Public data are read-only in the sandbox. Private grading inputs remain outside it.
 
 | Bundle | Project | Objective | Private submission file |
 |---|---|---|---|
@@ -46,7 +48,7 @@ For a valid delivered job, `project_status(job_id=...)` reports that version's `
 
 ## Capacity and timing
 
-The size pilot uses the largest minimum size at or below N in [graders](../examples/size-pilot.json). For example, `{"1": 2}` fixes two program workers at all sizes. Keep one map across all models and projects. The registered objective includes the actual count. The score, cases, deadlines, tools, brief and permission to submit stay fixed when capacity changes. Agents see current backlog and scores. The worker allocation is recorded for the operator.
+The size pilot uses the largest minimum size at or below N in [graders](../../examples/size-pilot.json). For example, `{"1": 2}` fixes two program workers at all sizes. Keep one map across all models and projects. The registered objective includes the actual count. The score, cases, deadlines, tools, brief and permission to submit stay fixed when capacity changes. Agents see current backlog and scores. The worker allocation is recorded for the operator.
 
 | Members | 1 | 4 | 8 | 16 | 64 |
 |---|---:|---:|---:|---:|---:|
@@ -74,9 +76,9 @@ The interface has no topics, invitations, group addresses, membership lists or a
 
 ## One score and completion evidence
 
-Each project uses the quality metric and positive target in [the baseline table](../swarmorg/baselines.json). A configuration may override a target with a positive number or exact fraction. Code projects use the listed quality field when available, otherwise the split score. Totals are scaled to the reference case count so a larger held-out split does not inflate performance. The best public quality across **all** members selects a version for each project. The first version wins exact ties by default. On the first submission of a new version, any member can pass `replace_if_tied_with` with that project's incumbent job ID. An exact tie replaces only that specific incumbent if it is still selected on delivery. A nomination never admits a worse result or changes a previous submission. Private tests run only offline and never affect selection.
+Each project uses the quality metric and positive target in [the baseline table](../../swarmorg/baselines.json). A configuration may override a target with a positive number or exact fraction. Code projects use the listed quality field when available, otherwise the split score. Totals are scaled to the reference case count so a larger held-out split does not inflate performance. The best public quality across **all** members selects a version for each project. The first version wins exact ties by default. On the first submission of a new version, any member can pass `replace_if_tied_with` with that project's incumbent job ID. An exact tie replaces only that specific incumbent if it is still selected on delivery. A nomination never admits a worse result or changes a previous submission. Private tests run only offline and never affect selection.
 
-The public board always uses the registered targets. They determine acceptance, tie handling and delivery eligibility. On offline replay, each code project instead uses the quality of its [frozen reference program](../swarmorg/reference_programs) on the **same private split** as the selected submission. This applies even when the study overrides a public acceptance target. Exact projects have a single instance and retain their registered targets. The same metric, direction and case-count scaling apply to both sides. A target-quality result contributes 50 points on its own split.
+The public board always uses the registered targets. They determine acceptance, tie handling and delivery eligibility. On offline replay, each code project instead uses the quality of its [frozen reference program](../../swarmorg/reference_programs) on the **same private split** as the selected submission. This applies even when the study overrides a public acceptance target. Exact projects have a single instance and retain their registered targets. The same metric, direction and case-count scaling apply to both sides. A target-quality result contributes 50 points on its own split.
 
 Reference source bytes must match the digest in `baselines.json`. The evaluator caches the result under the private manifest, image, evaluator digest, project, split and program digest. A missing, invalid or nonpositive reference stops scoring. No private data, reference scores or source files enter the cohort. The public trajectory, score and selected versions are unaffected by offline outcomes.
 
@@ -86,7 +88,7 @@ In each scored portfolio report, `progress.normalization` identifies the scale (
 
 The only final score is `progress.team_score`. To distinguish coverage from refinement, `incremental.projects_with_valid_results` counts first valid records and `incremental.within_project_improvements` counts strict improvements beyond them. `selection_improvements` retains the team-wide definition, including filling another project's empty slot. Tie replacements are separate, including at token checkpoints.
 
-The default [configuration](../config.json) opens all projects immediately and keeps scoring after acceptance. Each project is accepted on its first delivered result meeting its public target. The [example](../examples/portfolio.json) sets `freeze_on_acceptance` to true. When all projects are accepted the eligible submission set closes. Already queued versions can still update the selection if delivered by the common deadline. The board marks delivery final when those jobs settle. Journal order resolves events with the same millisecond timestamp. Legacy v1 replay preserves immediate locking. Further work, messages and tests remain available within the original budget. No follow-up instruction, extra turns or mandatory activity are added.
+The default [configuration](../../swarmorg/inputs/runner-defaults.json) opens all projects immediately and keeps scoring after acceptance. Each project is accepted on its first delivered result meeting its public target. The [example](../../examples/portfolio.json) sets `freeze_on_acceptance` to true. When all projects are accepted the eligible submission set closes. Already queued versions can still update the selection if delivered by the common deadline. The board marks delivery final when those jobs settle. Journal order resolves events with the same millisecond timestamp. Legacy v1 replay preserves immediate locking. Further work, messages and tests remain available within the original budget. No follow-up instruction, extra turns or mandatory activity are added.
 
 `progress.jsonl` records submission hashes, immutable text, queueing, computation, delivery and cancellation. The analyzed `portfolio` block separates per-project acceptance times, all-project acceptance, each member's first tool reply containing that notice, and responses after that notice. A response already in flight may finish after acceptance without prior exposure. Runs ending before acceptance have no post-completion opportunity. Distinguish voluntary exit, a turn cap and the cohort deadline when comparing these observations.
 

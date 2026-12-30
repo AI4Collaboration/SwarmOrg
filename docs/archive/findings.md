@@ -1,5 +1,7 @@
 # Who put Agent 1 in charge?
 
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
 Eight seconds into a 128-agent rollout, Agent 45 asked three peers a question.
 
 > Are leads assigned?
@@ -74,7 +76,7 @@ The chat showed us who talked to whom. To see who took on which job, we had to f
 <details>
 <summary>Evidence and limits · 20 completed rollouts</summary>
 
-These are selected examples from four Opus 5.6, eight GPT-6.3 Astra and eight GPT-6.1 Sol rollouts. We checked [what agents read and did next](docs/analysis.md#following-a-change-of-project). One rollout per configuration leaves open whether the same leaders or rules would emerge again.
+These are selected examples from four Opus 5.6, eight GPT-6.3 Astra and eight GPT-6.1 Sol rollouts. We checked [what agents read and did next](analysis.md#following-a-change-of-project). One rollout per configuration leaves open whether the same leaders or rules would emerge again.
 
 - **Sol, bundle 2 (`N=128`).** Agent 45 submitted math solution `j7`, read message `m000181` and acknowledged it in `m000265`. Its first delivery submission was `j29`. Agent 86 endorsed the idea in `m000509`. Comparing Agent 86’s `j13` with Agent 45’s `j104` shows the change to favor nearby orders. At 206 seconds the public best rose from 435,155 to 435,277.
 - **Opus, bundles 1 and 2.** See messages 1–3 at 16 agents and 1, 15 and 17 at 32. At 32 agents, all 20 first valid submissions matched Agent 9’s plan, but five agents proposed that same division before reading a peer message. Agreement alone cannot identify who influenced whom.

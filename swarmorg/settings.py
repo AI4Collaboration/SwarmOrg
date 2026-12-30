@@ -26,14 +26,31 @@ def _expand(obj: Any) -> Any:
     return {k: _expand(v) for k, v in obj.items()} if isinstance(obj, dict) else obj
 
 
+def _runner_config(study):
+    """Keep earlier schedules reproducible without duplicating deployment IDs."""
+    path = Path(__file__).with_name("inputs") / "runner-defaults.json"
+    cfg = json.loads(path.read_bytes(), object_pairs_hook=unique_fields) | study
+    cfg["research"] = study["research"] | cfg.pop("archived_pilots")
+    # The generic runner uses a smaller catalog and opts into extra models by design.
+    models = study["models"].copy()
+    cfg["portfolio_extra_models"] = {a: models.pop(a) for a in cfg["portfolio_extra_models"]}
+    ablation = cfg["turn_ablation"]
+    ablation["extra_models"] = {a: models.pop(a) for a in ablation["extra_models"]}
+    cfg["models"] = models
+    return cfg
+
+
 def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) -> dict[str, Any]:
-    cfg = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
+    study = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
+    cfg = _runner_config(study)
     if for_portfolio:
         # A partial overrides file must not silently enable topic tools.
         # Explicit legacy comparisons can still set comms.minimal to false.
         cfg["comms"]["minimal"] = True
     if path is not None:
         overrides = json.loads(Path(path).expanduser().read_bytes(), object_pairs_hook=unique_fields)
+        if overrides == study:
+            overrides = {}
         if not isinstance(overrides, dict) or overrides.keys() - cfg.keys() - {"response_bash_seconds"}:
             raise ValueError("Expected a JSON object with settings from config.json")
         for key, value in overrides.items():

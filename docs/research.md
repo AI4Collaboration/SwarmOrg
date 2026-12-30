@@ -2,7 +2,7 @@
 
 ## Setup
 
-Use Linux with Docker Engine and Python 3.12 or later. Run from the repository root. Use the same revision and image for all sizes. The research target builds without fetching the legacy benchmark datasets.
+Use Linux with Docker Engine and Python 3.12 or later. Run from the repository root. Use the same revision and image for all sizes. Build the `research` target on each collection host.
 
 ```sh
 python3.12 -m venv .venv
@@ -12,45 +12,9 @@ python3.12 scripts/check-ci
 docker build --target research -t swarmorg-research:latest .
 ```
 
-Follow the [owner commands](../README.md#run-your-assignment). `check-pilot --owner` probes 50 distinct task/size settings and 610 workspaces per owner. It checks each task/size combination once because all five models receive the same setup. The 50-point dispersion concurrency test uses nine batches of two turns and two final turns to exercise the full 20-turn budget. The scheduler reserves at least 192 MiB per member, with a 2 GiB floor per team. An N = 32 sandbox needs at least 6 GiB within the default 75% pool. No live grader containers are required. Use the printed host forecast for sizing. The N = 32 stress test includes simultaneous scientific imports and arrays, local executable creation, reuse of a compiled program and a script, message pagination and three successive candidates per participant.
+Follow the [owner commands](../README.md#run-your-assignment). `check-pilot --owner` probes 50 distinct task/size settings and 610 workspaces per owner. It checks each task/size combination once because all five models receive the same setup. The 50-point dispersion concurrency test uses nine batches of two turns and two final turns to exercise the full 20-turn budget. The scheduler reserves at least 192 MiB per member, with a 2 GiB floor per team. An N = 32 sandbox needs at least 6 GiB within the default 75% pool. Use the printed host forecast for sizing. The N = 32 stress test includes simultaneous scientific imports and arrays, local executable creation, reuse of a compiled program and a script, message pagination and three successive candidates per participant.
 
 Each member starts with an identity such as `You are Research01, one of 32 participants.` The [opening](../swarmorg/research.py) supplies one research goal, the deadline and resources. Participants choose tools and methods. Each has a private `/workspace`. Swarms also share `/var/tmp/exports/project` and `shared.git`. Shell files persist between commands. Commands run for up to 90 seconds each and share 120 seconds per response. Run `python3 check.py [path]` for private feedback in the workspace. The host independently checks the saved `candidate.json` at each command boundary. A local check has no effect on the official result. Starts span the first 25 seconds of a multi-member run. The scheduling seed controls launch order. It does not guarantee deterministic model inference.
-
-## OpenAI size pilot
-
-Use `--owner ayush --scale-pilot` for a separate 12-run diagnostic. It crosses Astra, Sol and Terra with 16 and 32 members on each of two tasks. Each participant has up to 20 turns. Each run has a four-hour wall limit to accommodate gateway queues. Also compare results at the two-hour main-study deadline. All calls request high reasoning effort and priority service. Distinguish requested service from the tier actually reported. Use a fresh output directory.
-
-- Sidon autoconvolution is a continuous minimization problem. Earlier large groups made late improvements, even when a smaller group finished ahead.
-- Schur S(7) is discrete. Earlier groups sometimes improved very late, with a substantial gap to published lower bounds. A valid longer coloring is an improvement.
-- Schur remains a discrete control for the size pilot. The ten-problem matrix uses continuous objectives. Keep the two plans in separate directories.
-
-Preview and preflight without inference.
-
-```sh
-python3.12 -m swarmorg.research --owner ayush --scale-pilot
-python3.12 scripts/check-pilot --owner ayush --scale-pilot --parallel auto
-for n in 16 32; do
-  python3.12 scripts/check-concurrency --owner ayush --scale-pilot --population "$n" --rounds 9
-done
-```
-
-After authorization use the same selection with `--execute --allow-paid --agent swarmorg.axonhub_agent --out "$OUT"`. Use `SWARMORG_SERVICE_TIER=priority` and `SWARMORG_THINKING_LEVEL=high`. Optional HTTP/2 support uses `python3.12 -m pip install -e '.[http2]'` and `SWARMORG_HTTP2=1`. HTTP/1.1 is the default. Before enabling HTTP/2 at scale, check sustained delivery on long streams. An interrupted connection can affect multiple concurrent replies. The transport trace records the negotiated protocol. For external AxonHub runs, read the actual per-attempt timeout and maximum number of HTTP attempts from `pilot_limits.gateway` and the rollout attempt cap from `pilot_limits.max_cell_attempts`. Top-level retry settings describe the built-in runner. Use `--check "$OUT" --seal "$OUT-sealed"` with the same pilot selection.
-
-Replay all 12 sealed runs together. Save the report outside the repository.
-
-```sh
-python3.12 -m swarmorg.scale_report "$OUT-sealed" --out "$OUT-scale-report.json"
-```
-
-For each budget axis the report compares both sizes at the lower observed usage. Token counts include inputs and outputs, including cached input. A run finished before two hours retains its last result at the two-hour checkpoint. Prefixes with fewer responses than the cap have `reached=false`. Read these together with the turn histogram, the number of later verified candidates and the model's actual stopping reasons.
-
-**Decision measures.** Compare exact best bounds within each model and task. Count a new best for N = 32 only when it strictly improves on the N = 16 result. Report improvements at full budgets, common usage and time cutoffs. Keep missing results separate. Count distinct higher-quality records and contributors as supporting evidence. Multiple revisions of a bound do not establish multiple independent discoveries.
-
-Use `turn_sensitivity` to compare every prefix with the full run. Check whether the same sizes win, whether the complete ordering holds and how often the final bound has already been attained. Missing scores prevent a ranking. Treat the savings in reported tokens as a descriptive estimate. A fresh run with a shorter announced deadline may follow another strategy.
-
-Use `schur_reference` to check for an elementary plateau. Starting with the empty string of length n = 0, concatenate the current string, n + 1 copies of an unused color, and the current string again. Seven iterations give length 1,093. The report validates this construction offline. It never seeds the workspace or changes the score. Equal length alone does not imply identical colorings. Inspect late verified attempts and progress above this reference before treating the task as evidence of frontier search.
-
-Inspect host-ordered prefixes after 4, 8, 12, 14, 16 and 20 responses per member on average. Also report the best submissions by their author's turn. Peer messages may come from members at later turns. Neither prefix recreates an independent experiment with a shorter announced deadline. For Sidon report exact gains and sensitivity at 0.01% and 0.1%. For Schur report absolute coloring length gains. Do not require a minimum improvement for acceptance. One scheduling seed provides a pilot comparison, with no estimate of between-seed variance.
 
 ## Ten research problems
 
@@ -60,7 +24,7 @@ See [the research question, sources and scoring rule for each task](problems.md)
 
 The lead problem makes it possible to distinguish a change in the modes from a refinement of their coefficients. A team can share a promising set of modes before it has working coefficients. Compare the message timestamp with the first independently verified improvement and any downstream use. All ten tasks have the same run count and budget. No participant is assigned a role.
 
-The [selection table](../README.md#selection-protocol) shows all ten objectives and their verified headroom in [registered order](../config.json). The [catalog](../swarmorg/continuous.py) also contains earlier objectives for replay. The [host](../swarmorg/research_scoring.py) checks mathematical data independently. The best verified result can improve until the deadline. A numerical improvement alone establishes neither optimality nor a new published record.
+The [selection table](../README.md#selection-protocol) shows all ten objectives and their verified headroom in [registered order](../config.json). The [host](../swarmorg/research_scoring.py) checks mathematical data independently. The best verified result can improve until the deadline. A numerical improvement alone establishes neither optimality nor a new published record.
 
 ## How we chose the problems
 
@@ -77,10 +41,10 @@ The environment gives participants freedom to organize. Coordination, reuse and 
 
 The target of ten gives each problem the same 50 formal runs. It is a study budget choice. This is a retrospective selection from a research catalog, with the earlier pilot outcomes already known. The [selection code](../swarmorg/task_selection.py) uses only one complete Astra run per candidate and a separate mathematical construction. No score from another team size enters the rule or its inputs. The candidate pool itself grew during earlier pilots.
 
-1. Review the mathematical source and the verifier for each candidate. Use the original Astra primary at N = 16, scheduling seed 7281, 16 responses per member, 256 total. Sidon contributes the same single cell from an earlier size pilot. Exclude selective repetitions, other models and other sizes. Only problems with a complete primary can enter. Keep missing pilots separate from failed tasks.
+1. Review the mathematical source and the verifier for each candidate. Use the original Astra primary at N = 16, scheduling seed 7281, 16 responses per member, 256 total. Exclude selective repetitions, other models and other sizes. Only problems with a complete primary can enter. Keep missing pilots separate from failed tasks.
 2. Replay the valid constructions in host order. Require two strict improvements after the first valid score. Require at least 0.01% improvement between cumulative responses 128 and 256, measured relative to the absolute nonzero score at 128. This measures continued search beyond the midpoint with only one trial per problem. Report 192 to 256 separately as a stricter sensitivity check. The final-quarter check does not determine eligibility.
 3. Exclude known elementary plateaus. Verify one separate construction with the same scorer. Use a published example or offline optimization from this primary or a mathematical construction. Keep it outside the workspaces. For positive endpoint S and reference W, require **H ≥ 103/100**. Use `W/S` for maximization and `S/W` for minimization. Apply the threshold before display rounding. `headroom_pct` is 100 × (H − 1). A missing or nonpositive score leaves the ratio undefined.
-4. Take the first ten eligible problems. Navier–Stokes enstrophy leads if eligible. The rest follow historical enrollment order starting with Sidon. Preserve the order regardless of gain magnitude. No coordination measure, specialization label or cross-size comparison enters selection.
+4. Take the first ten eligible problems. Navier–Stokes enstrophy leads if eligible. The rest follow the archived enrollment order. Preserve the order regardless of gain magnitude. No coordination measure, specialization label or cross-size comparison enters selection.
 
 **Calibration results.** Of 32 candidates, five lacked a complete primary. Of the 27 replayed, one lacked two strict improvements, four fell short after the midpoint and one reached a known local plateau. Of the remaining 21, ten lacked a verified 1.03× improvement. Eleven qualified. The 37-point mesh ratio was eleventh in order. It is outside the ten-problem budget.
 
@@ -92,7 +56,7 @@ Use one swarm on one problem as the observation unit. For **self-organization**,
 
 Use fresh runs to describe behavior on these ten problems. Report full-budget and matched-budget results per problem, including failures, ties and missing scores. The six direct size pairs reuse the same four swarms. All four comparisons to N = 1 share one baseline. These comparisons are dependent. One scheduling seed cannot estimate sampling variance within a cell. A score difference alone cannot isolate the causal contribution of communication.
 
-## Astra screening
+### Reproduce the selection
 
 Replay the fixed-size selection from its separate evidence directory. The folder contains the ordered candidate IDs in `order.json`, numerical submission events in `primaries.json`, content-addressed files in `witnesses/` and offline constructions in `references/`. Run data stays outside Git.
 
@@ -100,9 +64,7 @@ Replay the fixed-size selection from its separate evidence directory. The folder
 python3.12 -m swarmorg.task_selection "$CALIBRATION_DIR"
 ```
 
-The historical [paired screen](../swarmorg/screen_report.py) used 4-member and 16-member results to decide which tasks received repetitions. It is retained for historical reproduction only. The current task list uses the [fixed-size rule](#fixed-size-calibration). Use the archived enrollment order and the separate evidence bundle to reproduce it.
-
-For the [H³ Kato problem](https://arxiv.org/abs/1009.2051), a three-mode family with squared wave numbers 1, 2 and 5 has squared amplitude ratio at most 13689/8000. A primary endpoint within relative 10⁻¹² of this value flags a local plateau. This statement applies only to that family. Keep informal derivations and any Lean certificates separately with their provenance. No free-text grade enters the result.
+For the [H³ Kato problem](https://arxiv.org/abs/1009.2051), a three-mode family with squared wave numbers 1, 2 and 5 has squared amplitude ratio at most 13689/8000. A primary endpoint within relative 10⁻¹² of this value flags a local plateau. This statement applies only to that family.
 
 ## Measuring uplift
 
@@ -113,8 +75,12 @@ For the [H³ Kato problem](https://arxiv.org/abs/1009.2051), a three-mode family
 5. Inspect `task_diagnostics` before interpreting gains. It lists distinct endpoints, valid runs, improvements after first success and each fully observed model’s spread across the five sizes. `flat_swarm_models` repeats the check for N = 4, 8, 16, 32. `flat_models` flags a range no larger than 0.1% of the largest value, including all-zero ties. Read the absolute ranges in `spread_by_model` and `swarm_spread_by_model` too. A narrow spread can include useful progress on a sharp constant. Only identical verified keys enter `tied_models` and `tied_swarm_models`. The flag never filters observations or proves saturation. Always report missing witnesses and ties. One scheduling seed is exploratory. No fixed pass target clips an improvement.
 6. Read `progress_by_budget` at 25%, 50% and 75% of realized tokens, responses and last observed journal time. Each checkpoint separates a missing result, a result with no later distinct verified attempt, and continued search with a measured gain. A flat endpoint with continued attempts is more informative about saturation than an early exit. Compare absolute gains too, especially for narrow ranges. One seed cannot rule out saturation at other budgets or isolate a causal effect of communication.
 
-For all 500 runs, 600 swarm size pairs and 400 swarm-to-baseline comparisons, place both owners’ sealed directories under a common directory and run `python3.12 -m swarmorg.research_report ../sealed --owner all --out ../combined.json`. The report lists missing runs even for partial inputs. Use a fresh report filename on a repeated check. Review [trace coverage](collection.md#reading-the-coverage-report) independently.
+## Combined report
 
-## Terra fast diagnostic
+Place the two owners’ sealed directories under a common directory containing only the formal study archives. Run the report with a fresh output path.
 
-Preview the isolated 50-run diagnostic with `python3.12 -m swarmorg.research --owner ayush --terra-fast`. This selects only Terra at all five sizes and ten tasks. For an authorized diagnostic use the same flag for collection, checks and scoring, a separate output directory and `SWARMORG_SERVICE_TIER=priority` scoped to that process. The runner checks the requested tier and high effort. A missing served tier remains unconfirmed. Do not pool diagnostic results with the main matrix. Scripted load tests use no model calls and cannot establish actual model uplift or gateway throughput.
+```sh
+python3.12 -m swarmorg.research_report ../sealed --owner all --out ../combined.json
+```
+
+The combined report covers 500 runs, 600 direct size pairs and 400 comparisons to N = 1. It lists missing runs for partial inputs. Check [trace coverage](collection.md#reading-the-coverage-report) separately.

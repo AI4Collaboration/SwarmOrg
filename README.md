@@ -3,7 +3,7 @@
 ## Run requirements
 
 1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
-2. **One swarm tackles one research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 32**, scheduling seed **7281**, up to 20 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only. The size scan stops at N = 32.
+2. **One swarm tackles one research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 32**, scheduling seed **7281**, up to 20 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
 3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
@@ -19,7 +19,7 @@ We study **self-organization and emergent specialization** within one swarm. We 
 1. **Calibrate at one size.** Use only the first complete Astra pilot per problem at N = 16, 16 responses per member, seed 7281 and high reasoning effort. Of 32 candidates, 27 had a matching pilot. Exclude repeats.
 2. **Check continued progress.** Replay candidates in host order. Require at least two strict improvements after the first valid score and at least 0.01% improvement from team response 128 to 256 relative to the absolute nonzero midpoint score. Exclude known elementary plateaus.
 3. **Require at least 3% verified headroom.** Score a separate published or offline construction with the same verifier. For positive pilot best `S` and reference score `W`, require **H ≥ 1.03**, where `H = W/S` for maximization and `H = S/W` for minimization. This shows how much improvement is demonstrably possible from that endpoint. It gives no guarantee of a gain from larger teams. Keep reference files out of agent workspaces.
-4. **Freeze the first ten of 11 eligible problems.** Navier–Stokes leads if eligible. Then follow historical enrollment order. Selection excludes cross-size gains, communication patterns and specialization measures. We chose the threshold retrospectively. [Replay and sensitivity checks](docs/research.md#fixed-size-calibration) document the decision.
+4. **Freeze the first ten of 11 eligible problems.** Navier–Stokes leads if eligible. Then follow historical enrollment order. Selection excludes cross-size gains, communication patterns and specialization measures. The [retrospective calibration](docs/research.md#fixed-size-calibration) gives the same ten at thresholds from 2% through 3.5%.
 
 | [Formal problem](docs/problems.md) | Verified objective | Headroom H |
 |---|---|---:|
@@ -48,7 +48,7 @@ python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9
 ```
 
-Check `capacity.fits` and [gateway credentials](docs/collection.md#environment-variables). After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep [pilot data](docs/research.md#astra-screening) separate.
+Check `capacity.fits` and [gateway credentials](docs/collection.md#environment-variables). After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep calibration files outside the run directory.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
@@ -57,7 +57,7 @@ python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
 
 ## Verify and retain traces
 
-Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. For performance, read `by_size_pair` for 600 direct swarm comparisons and `by_size` for 400 comparisons with N = 1. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
+Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. Each owner gets 300 direct size comparisons in `by_size_pair` and 200 comparisons with N = 1 in `by_size`. The [combined report](docs/research.md#combined-report) covers all 500 runs. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sealed" &&
@@ -66,4 +66,4 @@ python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sea
   python3.12 -m swarmorg.research_report "$OUT-sealed" --owner "$OWNER" --out "$OUT-progress.json"
 ```
 
-[Problem statements](swarmorg/continuous.py) · [Scoring and calibration](docs/research.md) · [Retries and resume](docs/collection.md#scheduling-retries-and-resuming-for-all-designs) · [Legacy portfolio replication](docs/collection.md#other-schedules)
+[Problems and verifiers](docs/problems.md) · [Scoring and calibration](docs/research.md) · [Retries and resume](docs/collection.md#retries-and-resume)

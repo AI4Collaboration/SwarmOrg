@@ -106,9 +106,8 @@ class PricingMathTests(unittest.TestCase):
 
         for cfg_rel in ("config.json", "swarmorg/config.json"):
             cfg = json.loads((Path(__file__).resolve().parents[1] / cfg_rel).read_text())
-            all_entries = dict(cfg["models"])
-            all_entries.update(cfg["portfolio_extra_models"])
-            all_entries.update(cfg["turn_ablation"]["extra_models"])
+            all_entries = cfg["models"]
+            self.assertEqual({a: m["model_id"] for a, m in all_entries.items()}, axonhub_agent.DEFAULT_MODELS)
             for alias, entry in all_entries.items():
                 mid = entry["model_id"]
                 self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna"})

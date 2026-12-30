@@ -42,15 +42,37 @@ class HandoffTests(unittest.TestCase):
                                       cwd=self.root, env={"PYTHONPATH": str(ROOT)})
         schedule = json.loads(raw)
         self.assertEqual(schedule, pilot.plan(ROOT / "examples/size-pilot.json"))
-        legacy = (ROOT / "docs/collection.md").read_text()
+        legacy = (ROOT / "docs/archive/collection.md").read_text()
         self.assertIn(f"**{len(schedule['cells'])} runs**", legacy)
         self.assertIn(f"{schedule['max_member_responses']:,}", legacy)
-        self.assertIn(str(schedule["seeds"][0]), README)
+        self.assertIn(str(schedule["seeds"][0]), legacy)
         self.assertEqual(Counter(c["arm"] for c in schedule["cells"]), {"solo": 12, "interactive": 48})
         for model in schedule["models"]:
-            self.assertIn(model, README)
+            self.assertIn(model, legacy)
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_research_handoff_contains_only_the_formal_schedule(self):
+        from swarmorg import research
+
+        config = json.loads((ROOT / "config.json").read_text())
+        self.assertEqual(settings.load_config(ROOT / "config.json"), settings.load_config())
+        study = config["research"]
+        self.assertFalse({"screen_pilot", "scale_pilot"} & study.keys())
+        self.assertEqual(set(config["models"]), {m for group in study["owners"].values() for m in group})
+        self.assertIn(str(study["seed"]), README)
+        for owner, models in study["owners"].items():
+            plan, _ = research.build(owner)
+            self.assertEqual(plan["models"], models)
+            self.assertEqual(plan["tasks"], study["tasks"])
+            self.assertEqual(plan["populations"], study["populations"])
+            self.assertEqual(len(plan["cells"]), 250)
+            for model in models:
+                self.assertIn(f"`{model}`", README)
         for path in (ROOT / "README.md", *(ROOT / "docs").glob("*.md")):
+            self.assertNotRegex(path.read_text(), r"swarmorg\.portfolio_pilot|--(?:scale-pilot|screen-pilot|terra-fast)")
+
+    def test_documentation_links(self):
+        for path in (ROOT / "README.md", ROOT / "examples/README.md", *(ROOT / "docs").rglob("*.md")):
             for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):
                 if not link.startswith(("https://", "http://", "#")):
                     self.assertTrue((path.parent / link.split("#")[0]).exists(), (path, link))
@@ -109,7 +131,7 @@ class HandoffTests(unittest.TestCase):
         self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
         self.enterContext(patch.dict(sys.modules, {"my_agent": SimpleNamespace(Agent=StubAgent)}))
         # Import the exact copyable example from a clean operator directory.
-        guide = (ROOT / "docs/collection.md").read_text()
+        guide = (ROOT / "docs/archive/collection.md").read_text()
         source = guide.split("```" + "python\n", 1)[1].split("```", 1)[0]
         (self.root / "my_adapter.py").write_text(source)
         self.enterContext(patch.object(sys, "path", [str(self.root), *sys.path]))

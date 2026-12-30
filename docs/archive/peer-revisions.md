@@ -1,5 +1,7 @@
 # When does a revision of a teammate’s code improve the team’s best result?
 
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
 In an eight-member Astra team, two agents opened the same teammate’s solution to AHC004.
 Both submitted revisions that beat it. While the second revision was waiting for a result,
 the first became the team’s best. The second then beat that higher score and became the
@@ -24,14 +26,14 @@ grader or execution of submitted programs is needed.
 
 ## What counts as a revision?
 
-Within one programming project, use the [existing handoff rule](../swarmorg/reallocation.py).
+Within one programming project, use the [existing handoff rule](../../swarmorg/reallocation.py).
 A teammate’s valid version must have a public result before the reader opens its exact
 bytes. A later response by the reader must submit a different valid version. At least
 30 distinctive, identifier-bearing 16-token windows from the source must match, covering
 at least 10% of the later version’s windows. This can miss advice and substantial rewrites.
 
 Count the later version once. If several versions match, compare it with the strongest
-matching source on that project. Use the [public replay](../swarmorg/portfolio.py) for
+matching source on that project. Use the [public replay](../../swarmorg/portfolio.py) for
 quality, eligibility and tie replacements. Read the event log in recorded order, including
 when two events share a timestamp. A queue comparison uses the best public result just
 before submission entered the queue. A delivery comparison uses the best just before

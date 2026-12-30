@@ -1,5 +1,7 @@
 # Which projects did teammates submit to, and whose code did they use?
 
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
 The [ownership report](analysis.md#project-ownership) follows individual members over time. This analysis compares pairs of teammates over a full run. Two people can submit to different projects and still work on the same code.
 
 ## Replay the public release
@@ -27,7 +29,7 @@ This measures separation in submissions. An agent's own project preference could
 
 ## Code reuse within a project
 
-Count a pair once for each programming project both submitted to. Use the [handoff rule](../swarmorg/reallocation.py) to link an exact file open to a later decision to submit a distinct valid version of that project. Of 9,664 pair–project observations, 7,209 lack a qualifying comparison. Leave them unclassified.
+Count a pair once for each programming project both submitted to. Use the [handoff rule](../../swarmorg/reallocation.py) to link an exact file open to a later decision to submit a distinct valid version of that project. Of 9,664 pair–project observations, 7,209 lack a qualifying comparison. Leave them unclassified.
 
 Of the remaining 2,455 observations, 1,692 had no detected match, 732 had a match in one direction and 31 had matches in both. A connected return requires the same middle version in both links from A to B and back to A. This held for 26 of those 31 observations.
 
@@ -47,7 +49,7 @@ All thresholds require at least 30 matching distinctive 16-token windows. A miss
 | Local work spans disjoint project sets | 62.9% | 0.4% | 62 |
 | Reader opens the same bytes again | 63.4% | 23.8% | 23 |
 
-Use [work_turns](../swarmorg/ownership.py) to identify successful local technical turns with a single project. Exclude every turn with a submission attempt.
+Use [work_turns](../../swarmorg/ownership.py) to identify successful local technical turns with a single project. Exclude every turn with a submission attempt.
 
 1. Compare the unique most frequent project before the first attempt to the valid project submitted on that attempt. Include repeated valid files. Require three eligible members per team. The comparison permutes first submissions among those members. Across all teams, 1,086 of 1,158 eligible agents matched.
 2. Compare disjoint local work among pairs with separate submissions (5,692 pairs) to pairs sharing a submitted project (9,154 pairs). Require two labeled local turns per member and both groups in the same team.

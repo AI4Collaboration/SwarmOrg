@@ -1,16 +1,18 @@
 # Optional experiments
 
-The [60-run size pilot](../README.md) uses the built-in gateway adapter (`swarmorg.axonhub_agent`) or a custom adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
+> **Archived study.** For the current ten problems and run commands, see the [formal study](../../README.md).
+
+The [60-run size pilot](collection.md#default-size-pilot) uses the built-in gateway adapter (`swarmorg.axonhub_agent`) or a custom adapter. The following utilities are separate experiments with their own output directories. Run commands from the checkout. All commands shown here are previews or offline checks.
 
 ## Built-in gateway
 
-The generic runner uses the catalog in [config.json](../config.json). Preview with `python3.12 -m swarmorg.run --models opus --tasks open-cap-set --populations 16 --repeats 1`. With `--portfolio`, all listed tasks share one objective. The general runner restricts its optional stress size to the configured subset. These restrictions are local to the gateway runner.
+The generic runner uses the catalog in [config.json](../../config.json). Preview with `python3.12 -m swarmorg.run --models opus --tasks open-cap-set --populations 16 --repeats 1`. With `--portfolio`, all listed tasks share one objective. The general runner restricts its optional stress size to the configured subset. These restrictions are local to the gateway runner.
 
 For a separately approved collection, supply `--base-url` or `OPENAI_BASE_URL`, a private key file via `--key-file`, and a fresh `--out` outside Git. Keep credentials private. The generic runner requires `--formal`, explicit `--populations`, `--execute` and paid consent. Retain the same deployment map, image, inputs and output root for resumes. Check the selected model IDs, costs and rate limits before launch. Use `--help` on the specific runner for its controls.
 
 ### N = 1 single-agent baseline and N = 8 swarm
 
-This optional [gateway example](../examples/portfolio-main.json) compares a single-agent baseline with an eight-member swarm. Keep the baseline separate from comparisons among swarms. Use the [size pilot](../README.md) for the full five-size screen (`1, 4, 8, 16, 64`). The following preview reads local files only.
+This optional [gateway example](../../examples/portfolio-main.json) compares a single-agent baseline with an eight-member swarm. Keep the baseline separate from comparisons among swarms. Use the [size pilot](../../README.md) for the full five-size screen (`1, 4, 8, 16, 64`). The following preview reads local files only.
 
 ```bash
 python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
@@ -18,13 +20,13 @@ python3.12 -m swarmorg.portfolio_study --config examples/portfolio-main.json \
   --seed 7281 --out ../portfolio-main
 ```
 
-Each [bundle](../examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains one single-agent baseline and one fully interactive team of eight.
+Each [bundle](../../examples/portfolio-bundles.json) has three simultaneous, equally weighted projects and one score. The four disjoint bundles cover all 12 tasks. There are no prescribed owners, roles, channels or teams within the group. One block holds the model, project order, repeat and environment fixed. It contains one single-agent baseline and one fully interactive team of eight.
 
 Both sizes use a public results board, two program evaluation workers, a separate serial queue for exact checks, 5 seconds of additional delivery delay and 45 seconds of cumulative bash time per response. Acceptance leaves the score open. Each participant gets up to 50 responses within the common 7,200-second deadline. The swarm also shares Git, files and peer messaging. No history event is injected.
 
 The main and T50 coverage configurations set `portfolio.dev_case_workers` to 2. Each program worker can grade two independent inputs concurrently within its existing 4 GiB container. The ALE backend compiles once, checks all 20 public cases, enforces CPU, wall and memory limits separately and reports scores and errors in input order. ADRS keeps its sequential solver calls and shared state. Local quick checks and private grading remain serial. Other configurations default to 1.
 
-Allow for four simultaneous case processes per active team in addition to shell work. Host contention can change the output of time-budgeted searches and cause timeouts. Keep CPU capacity and settings comparable across conditions. The new worker changes the benchmark manifest. Prepare a fresh benchmark pair, rebuild the image and use a fresh run root as described in the [setup instructions](../README.md). Retain previous assets with their original runs.
+Allow for four simultaneous case processes per active team in addition to shell work. Host contention can change the output of time-budgeted searches and cause timeouts. Keep CPU capacity and settings comparable across conditions. The new worker changes the benchmark manifest. Prepare a fresh benchmark pair, rebuild the image and use a fresh run root as described in the [setup instructions](../../README.md). Retain previous assets with their original runs.
 
 Three repeats rotate project positions. Launch order balances the two sizes across bundles. This preview has 24 matched blocks, 48 runs and at most 10,800 responses. A seed controls order only. Collection also requires a gateway, credentials and `--formal --execute --allow-paid`. Use `--max-blocks` for bounded collection. A `PAUSE` file stops launches between blocks. Resume with the original arguments, environment, image and plan.
 
@@ -58,7 +60,7 @@ For sealed portfolios, `--score --audit-turns` reports `progress.feedback.action
 
 ### Optional asynchronous shell
 
-Set `portfolio.async_shell` to `true` to let a member use non-file tools while a long command runs. The default is `false`. [The asynchronous T50 example](../examples/portfolio-t50-async-shell.json) differs from [the synchronous example](../examples/portfolio-t50-coverage.json) only in this flag. The setting is registered for the whole cohort. It changes the environment and tool fingerprints without changing the goal, project order or permissions.
+Set `portfolio.async_shell` to `true` to let a member use non-file tools while a long command runs. The default is `false`. [The asynchronous T50 example](../../examples/portfolio-t50-async-shell.json) differs from [the synchronous example](../../examples/portfolio-t50-coverage.json) only in this flag. The setting is registered for the whole cohort. It changes the environment and tool fingerprints without changing the goal, project order or permissions.
 
 - If the last tool in a response is `bash` and the command is still running after 3 seconds, the reply includes `shell_running.turn`. Earlier tools in the response and commands in the last two turns finish synchronously to preserve call order and final feedback.
 - A member can use status, messages when enabled, or `wait` during execution. A general wait also wakes on that member's command finishing. A wait for a specific evaluation still waits for that evaluation or its timeout. The member's first tool reply after completion includes a private `shell_result` with the launch turn, exit status and bounded output. The event creates no model request. Reading a result in a later response uses the usual turn budget.
@@ -101,7 +103,7 @@ The base configuration uses one shared FIFO queue. The main and T50 coverage con
 
 To compare queue widths without model calls, run `python3.12 -m swarmorg.queue_replay /path/to/cohort.tar.gz --workers 1 2`. Each schedule holds submission times, measured computation and delivery delays fixed. It includes invalid jobs and rejects unfinished jobs. Compare the recorded width against observed timestamps to check the approximation. Changes in queue waiting time do not directly predict team runtime or quality. The four portfolios have different tasks, so comparisons between them are descriptive.
 
-Use [the optional diagnostic configuration](../examples/portfolio-diagnostic.json) to preview a one-worker environment with a cumulative shell budget.
+Use [the optional diagnostic configuration](../../examples/portfolio-diagnostic.json) to preview a one-worker environment with a cumulative shell budget.
 
 ```bash
 python3.12 -m swarmorg.portfolio_coverage --config examples/portfolio-diagnostic.json --models sol --bundles examples/portfolio-bundles.json

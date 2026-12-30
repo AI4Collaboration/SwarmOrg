@@ -496,11 +496,12 @@ def main(*, research_mode=False):
     parser = argparse.ArgumentParser(description=research.__doc__ if research_mode else __doc__, allow_abbrev=False)
     if research_mode:
         parser.add_argument("--owner", choices=("ayush", "rishit"), required=True)
-        parser.add_argument("--screen-pilot", nargs="+", metavar="TASK", help="Paired N=4/16 task screen")
-        parser.add_argument("--astra-round", choices=("primary", "repeat"), help="Astra-only screening round")
-        parser.add_argument("--tie-break", action="store_true", help="Run the separate Sol confirmation pair")
-        parser.add_argument("--scale-pilot", action="store_true", help="Separate N=16/32 OpenAI priority study")
-        parser.add_argument("--terra-fast", action="store_true", help="Separate Terra-only priority diagnostic")
+        pilots = parser.add_argument_group("Separate pilots", "Omit these options for the formal study.")
+        pilots.add_argument("--screen-pilot", nargs="+", metavar="TASK", help="Paired N=4/16 task screen")
+        pilots.add_argument("--astra-round", choices=("primary", "repeat"), help="Astra-only screening round")
+        pilots.add_argument("--tie-break", action="store_true", help="Run the separate Sol confirmation pair")
+        pilots.add_argument("--scale-pilot", action="store_true", help="Separate N=16/32 OpenAI priority study")
+        pilots.add_argument("--terra-fast", action="store_true", help="Separate Terra-only priority diagnostic")
     else:
         parser.add_argument("--design", type=Path, default=DEFAULT)
         parser.add_argument("--selected", type=int, nargs="+", help="Confirmation sizes only")
