@@ -7,10 +7,10 @@
 3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
-| Owner | Assigned models | Set in your shell |
+| Owner | Assigned models and [aliases](config.json) | Set in your shell |
 |---|---|---|
-| **Ayush** | Claude (`opus`, `sonnet`) and OpenAI (`astra`, `sol`, `terra`) | `OWNER=ayush` |
-| **Rishit** | Gemini (`neon`), DeepSeek (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`) and Nemotron (`ultra`, `lightning`) | `OWNER=rishit` |
+| **Ayush** | Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`)<br>GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`), GPT-6.1 Terra (`terra`) | `OWNER=ayush` |
+| **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Nemotron 3.5 Lightning (`lightning`) | `OWNER=rishit` |
 
 ## Selection protocol
 
