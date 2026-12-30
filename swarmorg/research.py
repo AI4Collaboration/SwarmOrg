@@ -10,6 +10,7 @@ from swarmorg.research_scoring import workspace_checker
 from swarmorg.tasks import member_prompts
 
 SCHEMA = "swarmorg-research-v1"
+TASK_SETS = ("main", "additional")
 
 
 def inputs_for(cfg, n):
@@ -65,7 +66,9 @@ def _tag(model, seed, b, task, n, terra_fast, scale_pilot=False, screen=False):
                 seed=seed, bundle=b, population=n, arm=arm, tasks=[task], graders=0)
 
 
-def _design(study, owner, terra_fast, scale, screen, tie_break, astra_round):
+def _design(study, owner, terra_fast, scale, screen, tie_break, astra_round, task_set):
+    if task_set is not None and (task_set not in TASK_SETS or scale or screen is not None or terra_fast):
+        raise ValueError("Task sets apply only to the ten-problem study")
     if astra_round is not None and (astra_round not in ("primary", "repeat") or not screen or tie_break):
         raise ValueError("Astra rounds require a screen without a Sol tie-break")
     if screen is not None:
@@ -85,15 +88,27 @@ def _design(study, owner, terra_fast, scale, screen, tie_break, astra_round):
         return study["scale_pilot"]
     if terra_fast and owner != "ayush":
         raise ValueError("Terra belongs to Ayush")
-    return dict(study, models=["terra"] if terra_fast else study["owners"][owner])
+    tasks = study["tasks"]
+    if task_set:
+        main = set(study["main_tasks"])
+        tasks = [t for t in tasks if (t in main) == (task_set == "main")]
+    return dict(study, tasks=tasks, models=["terra"] if terra_fast else study["owners"][owner])
+
+
+def _bundles(study, design, task_set):
+    # Preserve the full matrix's task indices, launch rotations and cell hashes across both subsets.
+    tasks = study["tasks"] if task_set else design["tasks"]
+    return {i: t for i, t in enumerate(tasks, 1) if t in design["tasks"]}
 
 
 def check_matrix(plan):
     study = settings.load_config()["research"]
     scale = plan.get("scale_pilot", False)
     screen = plan.get("screen_pilot", False)
+    task_set = plan.get("task_set")
     design = _design(study, plan["owner"], plan["terra_fast"], scale,
-                     plan["tasks"] if screen else None, plan.get("tie_break", False), plan.get("astra_round"))
+                     plan["tasks"] if screen else None, plan.get("tie_break", False),
+                     plan.get("astra_round"), task_set)
     models = design["models"]
     if (plan["schema"] != SCHEMA or plan["phase"] != "research" or plan["stagger_seconds"] != study["stagger_seconds"]
             or plan["models"] != models or plan["seeds"] != [design.get("seed", study["seed"])]
@@ -104,14 +119,15 @@ def check_matrix(plan):
             or plan["turns"] != design.get("turns", 50) or plan["seconds"] != design.get("seconds", 7200)
             or plan["thinking_level"] != "high"):
         raise ValueError("Changed research design")
-    expected = set(product(plan["models"], range(1, len(plan["tasks"]) + 1), plan["populations"]))
+    bundles = _bundles(study, design, task_set)
+    expected = set(product(plan["models"], bundles, plan["populations"]))
     openings = {}
     for cell in plan["cells"]:
         model, b, n = key = cell["model"], cell["bundle"], cell["population"]
         if key not in expected:
             raise ValueError("Unexpected or duplicate research run")
         expected.remove(key)
-        task = plan["tasks"][b - 1]
+        task = bundles[b]
         tag = _tag(model, plan["seeds"][0], b, task, n, plan["terra_fast"], scale, screen)
         if any(cell[k] != v for k, v in tag.items()):
             raise ValueError("Expected one registered problem per team")
@@ -125,10 +141,10 @@ def check_matrix(plan):
 
 
 def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_break=False,
-          astra_round=None):
+          astra_round=None, task_set=None):
     cfg = settings.load_config(for_portfolio=True)
     study = cfg["research"]
-    design = _design(study, owner, terra_fast, scale_pilot, screen_pilot, tie_break, astra_round)
+    design = _design(study, owner, terra_fast, scale_pilot, screen_pilot, tie_break, astra_round, task_set)
     models, tasks, sizes, seed = design["models"], design["tasks"], design["populations"], design.get("seed", study["seed"])
     if scale_pilot or screen_pilot:
         cfg.update(max_turns_per_agent=design["turns"], cohort_seconds=design["seconds"])
@@ -145,7 +161,7 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
     order = sizes.copy()
     random.Random(seed).shuffle(order)
     cells, configs = [], {}
-    for b, task in enumerate(tasks, 1):
+    for b, task in _bundles(study, design, task_set).items():
         for index, model in enumerate(models):
             offset = (index + b - 1) % len(order)
             for n in order[offset:] + order[:offset]:
@@ -174,6 +190,8 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
         plan.update(screen_pilot=True, tie_break=tie_break)
     if astra_round:
         plan["astra_round"] = astra_round
+    if task_set:
+        plan["task_set"] = task_set
     check_matrix(plan)
     return plan, configs
 

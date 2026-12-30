@@ -16,7 +16,7 @@ from swarmorg import environment, portfolio_pilot, research, research_report, ru
 from swarmorg.axonhub_agent import DEFAULT_MODELS
 from swarmorg.progress import PROTOCOL, score_progress
 from swarmorg.research_scoring import Candidate
-from swarmorg.research_tasks import OBJECTIVES
+from swarmorg.continuous import CATALOG as OBJECTIVES
 
 
 def replay(task, rows, **kwargs):
@@ -84,7 +84,18 @@ class ResearchPlan(unittest.TestCase):
         self.assertEqual(Counter(self.plan["models"] + other["models"]), Counter(DEFAULT_MODELS.keys()))
         openings = {}
         for plan in (self.plan, other):
-            self.assertEqual(plan["tasks"], list(OBJECTIVES))
+            self.assertEqual(plan["tasks"], [
+                "open-erdos-autocorrelation",
+                "barnard-steinerberger",
+                "heilbronn-square-20",
+                "star-discrepancy-100",
+                "spherical-code-5-80",
+                "hardy-littlewood-squares",
+                "dispersion-square-50",
+                "covering-square-31",
+                "navier-stokes-enstrophy",
+                "erasure-frame-4-12",
+            ])
             self.assertEqual(plan["populations"], [1, 4, 8, 16, 64])
             self.assertEqual(plan["population_roles"]["1"], "single-agent baseline")
             self.assertEqual((len(plan["cells"]), plan["max_member_responses"]), (250, 232500))
@@ -134,6 +145,27 @@ class ResearchPlan(unittest.TestCase):
     def test_dry_run_does_not_require_provider_or_docker(self):
         result = subprocess.check_output([sys.executable, "-m", "swarmorg.research", "--owner", "ayush"])
         self.assertEqual(json.loads(result), self.plan)
+
+    def test_task_sets_reassemble_the_full_matrix_without_changes(self):
+        for owner in ("ayush", "rishit"):
+            full, _ = research.build(owner)
+            parts = []
+            for label, count in (("main", 6), ("additional", 4)):
+                plan, configs = research.build(owner, task_set=label)
+                self.assertEqual(plan["task_set"], label)
+                self.assertEqual(len(plan["tasks"]), count)
+                self.assertEqual(len(configs), count * 25)
+                self.assertEqual(plan["max_member_responses"], 23250 * count)
+                self.assertEqual(plan["cells"], [c for c in full["cells"] if c["tasks"][0] in plan["tasks"]])
+                parts.extend(plan["tasks"])
+                with self.assertRaises(ValueError):
+                    research.check_matrix(dict(plan, task_set=None))
+            self.assertCountEqual(parts, full["tasks"])
+        for kwargs in (dict(scale_pilot=True), dict(terra_fast=True), dict(screen_pilot=["star-discrepancy-100"])):
+            with self.assertRaises(ValueError):
+                research.build("ayush", task_set="main", **kwargs)
+        with self.assertRaises(ValueError):
+            research.build("ayush", task_set="unknown")
 
     def test_priority_diagnostic_is_separate_and_terra_only(self):
         fast, _ = research.build("ayush", terra_fast=True)

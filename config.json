@@ -44,16 +44,24 @@
     "image": "swarmorg-research:latest",
     "account_memory_min_mb": 192,
     "tasks": [
-      "navier-stokes-kato-3d",
       "open-erdos-autocorrelation",
-      "open-erdos-minimum-overlap",
       "barnard-steinerberger",
-      "kakeya-sums-differences",
-      "shannon-c7",
-      "kissing-11",
-      "schur-7",
-      "ramsey-6-6",
-      "van-der-waerden-2-7"
+      "heilbronn-square-20",
+      "star-discrepancy-100",
+      "spherical-code-5-80",
+      "hardy-littlewood-squares",
+      "dispersion-square-50",
+      "covering-square-31",
+      "navier-stokes-enstrophy",
+      "erasure-frame-4-12"
+    ],
+    "main_tasks": [
+      "heilbronn-square-20",
+      "star-discrepancy-100",
+      "open-erdos-autocorrelation",
+      "dispersion-square-50",
+      "navier-stokes-enstrophy",
+      "erasure-frame-4-12"
     ]
   },
   "portfolio": {
