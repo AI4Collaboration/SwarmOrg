@@ -1,4 +1,4 @@
-"""Built-in OpenAI-compatible / AxonHub adapter with provider-reported reasoning and tool calls (`--agent swarmorg.axonhub_agent`)."""
+"""OpenRouter and AxonHub adapter with provider-reported reasoning and tool calls."""
 import asyncio
 from functools import partial
 from hashlib import sha256
@@ -79,7 +79,7 @@ def _is_anthropic_model(model_id: str) -> bool:
 def _use_anthropic_messages(api_base: str, model_id: str) -> bool:
     if os.environ.get("SWARMORG_ANTHROPIC_MESSAGES", "1").strip() == "0":
         return False
-    if prompt_cache.is_openrouter(api_base):
+    if prompt_cache.is_openrouter(api_base) or _cache_mode(api_base) == "openrouter":
         return False
     return _is_anthropic_model(model_id)
 
@@ -118,12 +118,19 @@ def _http2():
     return os.environ.get("SWARMORG_HTTP2", "0") == "1"
 
 
+def _cache_mode(base: str) -> str:
+    mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
+    if prompt_cache.is_openrouter(base) and mode in ("auto", "axonhub"):
+        return "openrouter"
+    return mode
+
+
 def pilot_profile(model: str) -> dict:
     """Bind routing and inference settings without putting credentials in the registration."""
     base, deployment = _gateway(), resolve_model_id(model)
     catalog_id = DEFAULT_MODELS.get(model, deployment)
     messages = _use_anthropic_messages(base, deployment)
-    cache = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
+    cache = _cache_mode(base)
     prompt_cache.hint_fields(cache, base, catalog_id)
     max_tokens = int(os.environ.get("SWARMORG_MAX_OUTPUT_TOKENS", "65536"))
     if max_tokens < 1:
@@ -164,7 +171,7 @@ def _client_for(api_base: str, api_key: str, model_id: str, *, max_retries: int,
     client = pool.get(key)
     if client is None:
         max_inflight = pacing.ceiling if pacing is not None else client_limit()
-        cache_mode = os.environ.get("SWARMORG_PROMPT_CACHE", "axonhub").strip()
+        cache_mode = _cache_mode(api_base)
         client = ChatClient(
             api_base=api_base, api_key=api_key, model_id=model_id,
             max_retries=max_retries, request_timeout=request_timeout,
@@ -524,8 +531,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
     del seed, bundle
     api_base = _gateway()
     profile = pilot_profile(model)
-    key_file_env = os.environ.get("OPENAI_API_KEY_FILE", "").strip()
-    api_key = settings.resolve_api_key(Path(key_file_env) if key_file_env else None, api_base=api_base)
+    api_key = settings.resolve_api_key(api_base=api_base)
     model_id = profile["deployment"]
     effort = profile["thinking_level"]
     max_tokens = profile["max_output_tokens"]
@@ -543,6 +549,7 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
 
     expected = profile["response_ids"]
     cache_mode = profile["prompt_cache"]
+    router = prompt_cache.is_openrouter(api_base) or cache_mode == "openrouter"
     hints = prompt_cache.hint_fields(cache_mode, api_base, DEFAULT_MODELS.get(model, model_id))
     conv_hints = prompt_cache.new_conversation(hints)
 
@@ -562,7 +569,12 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         stream_options={"include_usage": True}, max_tokens=max_tokens, **conv_hints,
     )
     req.actor = member
-    if effort:
+    if router:
+        # Never let the gateway silently drop the middle of an actor's history.
+        req["plugins"] = [{"id": "context-compression", "enabled": False}]
+        if effort:
+            req["reasoning"] = {"effort": effort}
+    elif effort:
         req.update(reasoning_effort=effort, reasoning={"effort": effort, "summary": "auto"})
     tier = profile["requested_tier"]
     if tier:
@@ -621,18 +633,31 @@ def make_agent(member: str, prompt: str, tools: dict[str, dict], *, model: str, 
         actions: list[tuple[str, dict[str, Any]]] = []
         clean_tcs: list[dict[str, Any]] = []
         pending_ids = []
-        for tc in tcs:
+        decoded = data.get("_decoded_arguments") if router else None
+        for i, tc in enumerate(tcs):
             fn = tc["function"]
             name = fn["name"]
             raw_args = fn.get("arguments", "{}")
-            args = _tool_input(raw_args)
+            args = _tool_input(raw_args) if decoded is None else decoded[i]
+            if not isinstance(args, dict):
+                args = {"_invalid_arguments": True}
             actions.append((name, args))
             pending_ids.append(tc["id"])
             if not isinstance(raw_args, str) or args.get("_invalid_arguments"):
                 raw_args = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
-            clean_tcs.append({"id": tc["id"], "type": "function",
-                              "function": {"name": name, "arguments": raw_args}})
-        history.append({"role": "assistant", "content": msg.get("content"), "tool_calls": clean_tcs})
+            call = {"id": tc["id"], "type": "function", "function": {"name": name, "arguments": raw_args}}
+            if router and "extra_content" in tc:
+                call["extra_content"] = tc["extra_content"]
+            clean_tcs.append(call)
+        turn = {"role": "assistant", "content": msg.get("content"), "tool_calls": clean_tcs}
+        if router:
+            # OpenRouter requires the original ordered blocks, including signatures,
+            # when continuing a tool call. Never duplicate a plaintext mirror.
+            if msg.get("reasoning_details"):
+                turn["reasoning_details"] = msg["reasoning_details"]
+            elif isinstance(text := msg.get("reasoning") or msg.get("reasoning_content"), str) and text:
+                turn["reasoning"] = text
+        history.append(turn)
         return {"actions": actions, "content": msg.get("content"), **cot_meta}
 
     step.accepts_json_results = True

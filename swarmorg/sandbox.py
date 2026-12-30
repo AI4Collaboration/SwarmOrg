@@ -20,7 +20,7 @@ from swarmorg.objectives import CANDIDATE_PATH, MAX_CANDIDATE_BYTES, OBJECTIVES
 
 EXECD_PY = r'''#!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-import ctypes, gzip, hashlib, json, os, resource, select, signal, stat, struct, subprocess, sys, threading, time
+import ctypes, gzip, hashlib, json, os, resource, select, signal, stat, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 PROJECT = Path("/var/tmp/exports/project")
@@ -576,6 +576,26 @@ def capture_candidate(msg):
     LAST_CAPTURE[actor] = digest
     return {"candidate": text}
 
+def output_stream(result, name, raw, limit, ns_pid, uid):
+    text = raw.decode("utf-8", "replace")
+    if limit and len(text) > limit:
+        # Store the actual bytes privately. Only a bounded preview crosses the
+        # daemon socket and enters the member's accumulating prompt.
+        ws = f"/proc/{ns_pid}/root/workspace"
+        try:
+            with tempfile.NamedTemporaryFile(dir=ws, prefix=f".{name}-", delete=False) as out:
+                out.write(raw)
+                out.flush()
+                os.fchown(out.fileno(), uid, uid)
+            result.setdefault("output_files", {})[name] = "/workspace/" + Path(out.name).name
+        except OSError as exc:
+            result.setdefault("output_save_error", {})[name] = exc.strerror
+        marker = "\n...[preview]...\n"
+        keep = limit - len(marker)
+        text = (text[:keep // 2] + marker + text[-(keep - keep // 2):]) if keep > 0 else text[:limit]
+        result["output_truncated"] = True
+    result[name] = text
+
 def handle_exec(msg: dict) -> dict:
     if STOPPING.is_set():
         return {"ok": False, "error": "execd process closed"}
@@ -584,6 +604,9 @@ def handle_exec(msg: dict) -> dict:
     actor_lock = ACTOR_LOCKS[actor]
     timeout_s = float(msg.get("timeout", 30.0))
     max_b, kill_b = int(msg.get("max_output_bytes", 65536)), int(msg.get("hard_kill_output_bytes", 4 * 1024 * 1024))
+    preview = msg.get("preview_chars")
+    if preview:
+        max_b = kill_b
     pre = ["umask 000"]
     if SHARED_GID is not None:
         pre.insert(0, 'export PATH="/run/swarmorg/bin:$PATH"')
@@ -718,8 +741,15 @@ def handle_exec(msg: dict) -> dict:
             try: os.close(fd)
             except OSError: pass
     rc = 124 if timed_out else (137 if flood else (proc.returncode if proc.returncode is not None else -1))
-    stxt = err_b.decode("utf-8", "replace") + (f"\n[command timed out after {int(timeout_s)}s]" if timed_out else ("\n[command terminated: output exceeded 4 MiB safety limit]" if flood else ""))
-    return {"ok": True, "exit_code": rc, "stdout": out_b.decode("utf-8", "replace"), "stderr": stxt, "output_truncated": (tot_o > max_b or tot_e > max_b or flood), "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}
+    result = {"ok": True, "exit_code": rc, "output_truncated": (tot_o > max_b or tot_e > max_b or flood),
+              "timed_out": timed_out, "output_flood": flood, "elapsed_ms": round((time.monotonic() - t0) * 1000, 1)}
+    output_stream(result, "stdout", out_b, preview, ns_pid, uid)
+    output_stream(result, "stderr", err_b, preview, ns_pid, uid)
+    if timed_out:
+        result["stderr"] += f"\n[command timed out after {int(timeout_s)}s]"
+    elif flood:
+        result["stderr"] += "\n[command terminated: output exceeded 4 MiB safety limit]"
+    return result
 
 def stop_commands(pool, kill_pool=None, snap_pool=None) -> None:
     if STOPPING.is_set(): return
@@ -1204,6 +1234,7 @@ class SwarmOrgSandbox:
         sb = self.cfg["sandbox"]
         return await self._call({
             "op": "exec", "actor": actor, "turn": turn, "command": command, "timeout": timeout,
+            "preview_chars": self.cfg["max_tool_output_chars"] if "research_task" in self.cfg else None,
             "per_command_opens": self.cfg.get("portfolio", {}).get("history_trigger") == "shared_open",
             "cohort_elapsed": 0 if self._release_start is None else time.monotonic() - self._release_start,
             "candidate_path": candidate_path,

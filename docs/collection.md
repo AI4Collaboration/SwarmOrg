@@ -15,7 +15,7 @@ Keep each owner's entire output tree, sealed archives, manifests and reports out
 | `project.tar.gz` and `final_state.json.gz` | Shared files and Git repository, file hashes and an inventory of private workspace paths and sizes |
 | `summary.json` | Stops, errors, usage, cost estimates, timing, reasoning coverage and each transcript's size and SHA-256 digest |
 
-The AxonHub adapter retains the settings sent on each attempt, provider IDs, raw usage, retry timing, available partial output and provider-specific blocks under `_provider`. Chat fields that match the final assistant message are stored once on that message. Match original tool calls to the normalized calls by position and join each result by `tool_call_id`. A terminal `interrupted` record preserves an unfinished step without counting it as another assistant turn.
+The adapter retains the settings sent on each attempt, provider IDs, raw usage, retry timing, available partial output and provider-specific blocks under `_provider`. Chat fields that match the final assistant message are stored once on that message. Match original tool calls to the normalized calls by position and join each result by `tool_call_id`. A terminal `interrupted` record preserves an unfinished step without counting it as another assistant turn.
 
 Transcripts are compressed incrementally. A hard process kill can leave an unfinished `.gz.partial` file. The runner checks file sizes before marking a run complete and verifies transcript hashes when sealing. The [handoff commands](../README.md#verify-and-retain-traces) also verify the archive and compare each actor's response count with its transcript.
 
@@ -27,7 +27,7 @@ Review `missing_cot_cells` for runs with reasoning enabled and zero readable rea
 
 ## Gateway settings
 
-Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). It requests `reasoning_effort=high` on Chat Completions and `output_config.effort=high` on Claude Messages. The adapter verifies response model IDs and records usage and attempt timings.
+Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). On OpenRouter all ten use Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
 
 ### Environment variables
 
@@ -35,25 +35,32 @@ Set the gateway URL and one key source before authorized collection. Keep secret
 
 | Variable | Default | Use |
 |---|---|---|
-| `OPENAI_BASE_URL` | Required | AxonHub endpoint ending in `/v1` |
-| `OPENAI_API_KEY_FILE` | Unset | Path to the key file with mode `600` |
-| `OPENAI_API_KEY` | Unset | Bearer token when the key file is unset |
+| `OPENAI_BASE_URL` | Required | `https://openrouter.ai/api/v1` for OpenRouter |
+| `OPENROUTER_API_KEY` | Unset | Preferred credential on the OpenRouter endpoint |
+| `OPENAI_API_KEY_FILE` | Unset | Alternative key file with mode `600` |
+| `OPENAI_API_KEY` | Unset | Fallback bearer token |
 | `SWARMORG_THINKING_LEVEL` | `high` | Required effort for all ten models |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-research:latest` | Use the same image across sizes |
 | `SWARMORG_MAX_RETRIES` | `10` | Maximum HTTP attempts per turn including the first send |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Timeout in seconds per HTTP attempt |
 | `SWARMORG_CLIENT_MAX_INFLIGHT` | Automatic | Optional per-model HTTP pool ceiling |
 | `SWARMORG_MAX_OUTPUT_TOKENS` | `65536` | Per-turn output ceiling |
-| `SWARMORG_PROMPT_CACHE` | `axonhub` | Prefix cache routing |
+| `SWARMORG_PROMPT_CACHE` | By endpoint | `openrouter` on OpenRouter, otherwise `axonhub` |
 | `SWARMORG_SERVICE_TIER` | Unset | Affects every Chat Completions model in the process |
 | `SWARMORG_MODEL_MAP` | `{}` | Optional deployment mapping as JSON or a file path |
 | `SWARMORG_PRICE_TABLE` | Unset | Optional rates per million tokens for cost estimates |
 
 ### Prompt caching
 
-Keep `SWARMORG_PROMPT_CACHE=axonhub` for collection. Each member keeps its own [AxonHub thread and trace IDs](https://github.com/looplj/axonhub/blob/unstable/docs/en/guides/tracing.md) across turns and HTTP retries. A fresh attempt starts a new conversation. Chat Completions uses a stable [prompt cache key](https://developers.openai.com/api/docs/guides/prompt-caching) where supported. [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) marks the tools, opening and latest tool result, retaining the previous breakpoint across long turns. Every request includes the full conversation. The runner never replays a cached answer.
+Each member keeps its own [OpenRouter session](https://openrouter.ai/docs/guides/best-practices/prompt-caching) across turns and retries. Each fresh attempt gets a new session. Claude also uses automatic `cache_control`. Each request includes the full conversation. The runner disables response caching and rejects reported replays.
 
 Inspect `prompt_cache_by_model` in the `--check` output for completed runs. `cache_read_coverage` gives the share of responses with a reported cache read count. `cache_read_fraction` divides cached input tokens by total input tokens across those runs and stays `null` if coverage is incomplete. A reported zero counts as a measurement. Check gateway support and prompt length before expecting hits. Use `off` only for a separate diagnostic.
+
+### Message integrity
+
+- OpenRouter [context compression](https://openrouter.ai/docs/guides/features/message-transforms) is explicitly disabled. The adapter carries [reasoning blocks and signatures](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) through tool turns. A broken stream or incomplete tool batch is retried before dispatch. A provider output cap or exhausted context stops the affected member. Inspect `length` and `context_limit` in `--check` under `review`.
+- `send` accepts 8,000 characters per message. Longer messages are rejected with a split instruction. `read` returns whole messages in order. Subsequent calls retrieve the remaining pages while `remaining_unread` is positive.
+- In research runs each shell stream shows up to 24,000 characters. For longer output, `output_files` gives the private files available during the run. The transcript saves the delivered preview and paths. The 4 MiB combined output limit terminates a flooding command. Check `timing` for `bash_output_previews` and `review` for `bash_output_incomplete` if capture failed or hit that limit.
 
 ## Maximize throughput on your host
 

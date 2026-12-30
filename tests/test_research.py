@@ -251,6 +251,43 @@ class ResearchPlan(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("SWARMORG_DOCKER_TESTS"), "Docker required")
 class ResearchCapture(unittest.IsolatedAsyncioTestCase):
+    async def test_unicode_and_long_shell_streams_remain_recoverable_in_private_files(self):
+        plan, configs = research.build("ayush")
+        cell = next(c for c in plan["cells"] if c["population"] == 1)
+        cfg = configs[cell["id"]]
+        cfg["sandbox"]["image"] = run.load_config()["sandbox"]["image"]
+        limit = cfg["max_tool_output_chars"]
+        self.assertGreater(limit * 4, 65536)
+        seen = []
+
+        def make_agent(member, prompt, tools):
+            async def step(results):
+                if not results:
+                    return [("bash", {"command": f"""python3 -c 'print("🧪"*{limit},end="")'"""})]
+                res, = results
+                seen.append(res)
+                if len(seen) == 1:
+                    return [("bash", {"command": """python3 -c 'import sys; print("字"*50000); print("🧪"*50000,file=sys.stderr)'"""})]
+                if len(seen) == 2:
+                    files = res["output_files"]
+                    cmd = ("from pathlib import Path\n"
+                           f"assert Path({files['stdout']!r}).read_bytes() == ('字'*50000 + chr(10)).encode()\n"
+                           f"assert Path({files['stderr']!r}).read_bytes() == ('🧪'*50000 + chr(10)).encode()\n"
+                           "print('verified')")
+                    return [("bash", {"command": f"python3 - <<'PY'\n{cmd}\nPY"})]
+                return "done"
+            return step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = await environment._run(make_agent, cfg, 1, Path(tmp) / "run")
+        self.assertTrue(summary["complete"], summary["errors"])
+        self.assertEqual(seen[0]["stdout"], "🧪" * limit)
+        self.assertNotIn("output_truncated", seen[0])
+        self.assertTrue(seen[1]["output_truncated"])
+        self.assertEqual([len(seen[1][k]) for k in ("stdout", "stderr")], [limit, limit])
+        self.assertEqual(seen[2]["stdout"], "verified\n")
+        self.assertEqual(summary["usage"]["Research01"]["bash_output_previews"], 1)
+
     async def test_failed_capture_is_visible_and_full_precision_grid_survives(self):
         task = "open-erdos-autocorrelation"
         plan, cfgs = research.build("ayush", terra_fast=True)

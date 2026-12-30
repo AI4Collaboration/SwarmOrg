@@ -3,11 +3,29 @@ import json
 import random
 import unittest
 
-from swarmorg.comms import MessageBus, comms_tools
+from swarmorg.comms import MAX_BODY_CHARS, MessageBus, comms_tools
 from swarmorg.tasks import TASKS, build_cohort_inputs
 
 
 class MessageBusTests(unittest.TestCase):
+    def test_max_size_broadcasts_are_paged_whole_to_all_31_peers(self):
+        actors = [f"Research{i:02}" for i in range(1, 33)]
+        bus = MessageBus(actors, minimal=True)
+        bodies = {a: (a + '🧪字\n"\\' * MAX_BODY_CHARS)[:MAX_BODY_CHARS] for a in actors}
+        for sender, body in bodies.items():
+            self.assertFalse(bus.minimal_call(sender, "send", {"to": "all", "body": body + "!"})["ok"])
+            self.assertTrue(bus.minimal_call(sender, "send", {"to": "all", "body": body})["ok"])
+        self.assertEqual(bus.total_messages, 32)
+        for reader in actors:
+            received = []
+            while len(received) < 31:
+                page = bus.minimal_call(reader, "read", {})
+                self.assertTrue(page["messages"])
+                received.extend((msg["sender"], msg["body"]) for msg in page["messages"])
+                self.assertEqual(page["remaining_unread"], 31 - len(received))
+            self.assertEqual(received, [(a, bodies[a]) for a in actors if a != reader])
+            self.assertFalse(bus.minimal_call(reader, "read", {})["messages"])
+
     def test_messaging_examples_do_not_single_out_a_peer(self):
         self.assertNotRegex(json.dumps(comms_tools()), r"Research[0-9]+")
         for task in TASKS:

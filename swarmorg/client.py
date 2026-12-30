@@ -18,6 +18,7 @@ import httpx
 from swarmorg import prompt_cache, traces
 from swarmorg.identity import ModelIdentityError
 from swarmorg.pilot_timing import record_admission, waiting
+from swarmorg.scoring import unique_fields
 from swarmorg.telemetry import AttemptTiming, count as _count, nonnegative as _nonnegative, timing_counts, usage_counts
 
 RETRYABLE = frozenset({408, 409, 425, 429, 500, 502, 503, 504} | set(range(520, 531)))
@@ -427,6 +428,7 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
                      on_stream_output: Callable[[], None] | None) -> dict[str, Any]:
     """Reassemble OpenAI-compatible SSE chunks into a chat.completion object."""
     rid, model, role, finish = "", "", "assistant", None
+    native_finish = None
     service_tier = None
     model_conflict = False
     content: list[str] = []
@@ -459,6 +461,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         if not isinstance(chunk, dict):
             continue
         saw_chunk = True
+        if provider is not None and chunk.get("provider"):
+            provider["provider"] = chunk["provider"]
         if chunk.get("id"):
             rid = str(chunk["id"])
             if provider is not None:
@@ -492,8 +496,10 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         if c0.get("finish_reason"):
             finish = c0["finish_reason"]
             timing.stage = "trailer"
-        if provider is not None and c0.get("native_finish_reason"):
-            provider["native_finish_reason"] = c0["native_finish_reason"]
+        if c0.get("native_finish_reason"):
+            native_finish = c0["native_finish_reason"]
+            if provider is not None:
+                provider["native_finish_reason"] = native_finish
         delta = c0.get("delta")
         if not isinstance(delta, dict):
             continue
@@ -588,6 +594,8 @@ async def _parse_sse(resp: httpx.Response, timing: AttemptTiming,
         msg["tool_calls"] = [tcs[i] for i in sorted(tcs)]
     out: dict[str, Any] = {"id": rid, "object": "chat.completion", "model": model,
                            "choices": [{"index": 0, "message": msg, "finish_reason": finish}]}
+    if native_finish:
+        out["choices"][0]["native_finish_reason"] = native_finish
     if usage:
         out["usage"] = usage
     if service_tier:
@@ -683,6 +691,7 @@ class ChatClient:
         self._use_mct = False
         self._unsupported: set[str] = set()
         router = prompt_cache.is_openrouter(api_base)
+        self._openrouter = router or cache_mode == "openrouter"
         self._routing = "openrouter" if router and cache_mode == "auto" else cache_mode
         self._hint_ready = asyncio.Event()
         self._checking_hints = False
@@ -695,7 +704,7 @@ class ChatClient:
                       "missing_usage_causes": {}, "json_fallback": False,
                       "concurrency": self.pacing.stats, **usage_counts({}), **timing_counts()}
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "User-Agent": "SwarmOrg/1.0"}
-        if cache_mode == "openrouter" or router:
+        if self._openrouter:
             # Independent samples even if a gateway preset enables full response caching.
             headers["X-OpenRouter-Cache"] = "false"
         self._client = httpx.AsyncClient(
@@ -719,6 +728,8 @@ class ChatClient:
         # Match this rejected payload even if a peer already learned the fix.
         fields = (*prompt_cache.FIELDS, "reasoning_effort", "reasoning", "stream_options")
         rejected = prompt_cache.rejected_fields(low, sent, error, fields)
+        if self._openrouter and "reasoning" in rejected and "reasoning_effort" not in sent:
+            return False
         if rejected:
             self._unsupported.update(rejected)
             self.stats["disabled_cache_fields"] = sorted(self._unsupported.intersection(prompt_cache.FIELDS))
@@ -994,15 +1005,28 @@ class ChatClient:
                         status, detail = 502, "Upstream generation failed"
                     elif isinstance(msg, dict):
                         calls = msg.get("tool_calls") or []
-                        if streamed:
+                        native = str(choice.get("native_finish_reason") or "").lower()
+                        if finish != "content_filter" and native in ("max_tokens", "max_output_tokens", "length"):
+                            choice["finish_reason"] = finish = "length"
+                        if streamed or (self._openrouter and isinstance(request_body, ActorRequest)):
                             if not finish:
                                 raise _IncompleteStream("Incomplete stream without finish_reason")
                             if finish == "tool_calls" and not calls:
                                 raise _IncompleteStream("Stream finished without its tool calls")
                             if finish not in ("length", "content_filter") and any(
-                                not c["id"] or not c["function"]["name"] for c in calls
+                                not c.get("id") or not c.get("function", {}).get("name") for c in calls
                             ):
                                 raise _IncompleteStream("Incomplete streamed tool call")
+                        if self._openrouter and calls and finish not in ("length", "content_filter"):
+                            # Decode once before returning any actions. A cut-off
+                            # sibling must never cause a partial batch to execute.
+                            try:
+                                data["_decoded_arguments"] = [
+                                    raw if isinstance(raw, dict) else json.loads(raw, object_pairs_hook=unique_fields)
+                                    for raw in (c["function"].get("arguments") for c in calls)
+                                ]
+                            except (TypeError, ValueError) as exc:
+                                raise _IncompleteStream("Incomplete tool arguments") from exc
                         if calls or msg.get("content") or msg.get("refusal") or finish in ("length", "content_filter"):
                             await self.accept(epochs, headers)
                             # Operator-only metadata; only choice.message enters the next request.
@@ -1048,7 +1072,8 @@ class ChatClient:
             if status in AUTH_FATAL:
                 self.budget.stop(f"Provider rejected credentials or billing (HTTP {status})")
                 self.budget.check()
-            if "context length" in low or "maximum context" in low or "context_length_exceeded" in low:
+            if any(s in low for s in ("context length", "maximum context", "context_length_exceeded",
+                                      "context window", "prompt is too long")):
                 raise ContextLengthError(detail[:300])
             if status in (400, 422) or (status == 200 and last_error):
                 if self._learn_rejection(low, adapted, last_error) and attempt < self.max_retries:

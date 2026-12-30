@@ -42,18 +42,19 @@ Members get `bash`, `send` and `read`. Solo participants get `bash`. Everyone ca
 
 ## Run your assignment
 
-Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview without inference. Keep [prompt caching](docs/collection.md#prompt-caching) enabled for AxonHub.
+Follow [setup](docs/research.md#setup), set `OWNER` from the table and preview without inference. The shared adapter `swarmorg.axonhub_agent` selects OpenRouter from the URL. It enables [prompt caching](docs/collection.md#prompt-caching) and disables context compression and answer replay.
 
 ```sh
 export SWARMORG_THINKING_LEVEL=high
-export SWARMORG_PROMPT_CACHE=axonhub
-OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-headroom3-v2"
+export OPENAI_BASE_URL=https://openrouter.ai/api/v1
+export SWARMORG_PROMPT_CACHE=openrouter
+OUT="../research-${OWNER:?Set OWNER to ayush or rishit}-t20-headroom3-openrouter"
 python3.12 -m swarmorg.research --owner "$OWNER"
 python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9
 ```
 
-Check `capacity.fits` and [gateway credentials](docs/collection.md#environment-variables). After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep calibration files outside the run directory.
+Check `capacity.fits` and set [`OPENROUTER_API_KEY`](docs/collection.md#environment-variables) outside Git. After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep calibration files outside the run directory.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
@@ -61,6 +62,8 @@ python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
 ```
 
 ## Verify and retain traces
+
+Inspect `review` for [output and context limits](docs/collection.md#message-integrity). Keep affected runs and their stop reasons visible in the analysis.
 
 Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. Each owner gets 300 direct size comparisons in `by_size_pair` and 200 comparisons with N = 1 in `by_size`. The [combined report](docs/research.md#combined-report) covers all 500 runs. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
 

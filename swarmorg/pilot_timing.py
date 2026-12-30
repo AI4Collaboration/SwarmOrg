@@ -270,8 +270,14 @@ def overview(cell, registration, result):
     code = report["grading"]["program"]
     stops = Counter(result.get("finished", {}).values())
     limits = [reason for reason in ("length", "context_limit") if stops[reason]]
+    actors = result.get("usage", {}).values()
+    previews = sum(actor.get("bash_output_previews", 0) for actor in actors)
+    incomplete = sum(actor.get("bash_output_incomplete", 0) for actor in actors)
+    if incomplete:
+        limits.append("bash_output_incomplete")
     return dict(row, limits=registration.get("pilot_limits"), review=[*report["review"], *limits],
                 output_limit_stops=stops["length"], context_limit_stops=stops["context_limit"],
+                bash_output_previews=previews, bash_output_incomplete=incomplete,
                 steps=api["steps"], reported_steps=api["reported_steps"], http_429=api["http_429"],
                 reported_attempts=api.get("reported_attempts"), transport_errors=api.get("transport_errors"),
                 peak_model_inflight=api.get("peak_model_inflight"), peak_shared_inflight=api.get("peak_shared_inflight"),

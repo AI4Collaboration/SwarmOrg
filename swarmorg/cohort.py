@@ -143,9 +143,9 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if research and res.get("candidate_error"):
                 # Report a failed capture to its author without exposing a score.
                 pay["candidate_error"] = res["candidate_error"]
-            for flag in ("timed_out", "output_flood"):
+            for flag in ("timed_out", "output_flood", "output_files", "output_save_error"):
                 if res.get(flag):
-                    pay[flag] = True
+                    pay[flag] = res[flag]
             for field in ("stdout", "stderr"):
                 if text := res.get(field):
                     pay[field] = _bound(text, max_chars)
@@ -153,6 +153,10 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
                         pay["output_truncated"] = True
             if res.get("output_truncated"):
                 pay["output_truncated"] = True
+            if research and pay.get("output_truncated"):
+                key = ("bash_output_previews" if pay.get("output_files") and not pay.get("output_save_error")
+                       and not pay.get("output_flood") else "bash_output_incomplete")
+                stats[key] = stats.get(key, 0) + 1
             if not shell and ccfg["mode"] == "native" and ccfg["unread_badge"] and (b := bus.unread_badge(actor)):
                 pay["notifications"] = b
             return pay

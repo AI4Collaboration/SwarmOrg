@@ -79,7 +79,7 @@ def begin(protocol, body):
         return None
     # Record the settings actually sent on this attempt, including compatibility fallbacks.
     keys = ("model", "reasoning_effort", "reasoning", "thinking", "output_config", "max_tokens",
-            "max_completion_tokens", "service_tier")
+            "max_completion_tokens", "service_tier", "session_id", "cache_control", "plugins")
     row = {"protocol": protocol, "request": {k: body[k] for k in keys if k in body}}
     attempts.append(row)
     return row
@@ -107,7 +107,7 @@ def chat_response(data):
     if row is None or not isinstance(data, dict):
         return
     row.pop("partial", None)
-    for key in ("id", "model", "created", "service_tier", "system_fingerprint", "usage"):
+    for key in ("id", "model", "provider", "created", "service_tier", "system_fingerprint", "usage"):
         if key in data:
             row[key] = data[key]
     choices = data.get("choices")

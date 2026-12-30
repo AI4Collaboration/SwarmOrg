@@ -4,12 +4,12 @@ from collections import Counter
 import json
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
 from swarmorg import axonhub_agent as agent, environment, pilot_timing, traces
-from swarmorg.client import ActorRequest, RequestRejected
+from swarmorg.client import ActorRequest, ContextLengthError, RequestRejected
 from swarmorg.identity import ModelIdentityError
 from swarmorg.pilot_scheduler import StepLimits
 
@@ -62,6 +62,101 @@ class AxonHubTests(unittest.IsolatedAsyncioTestCase):
 
     def make(self, member="A", prompt="test", tools=None):
         return agent.make_agent(member, prompt, tools or {}, model="terra", seed=7281, bundle=1)
+
+    def router(self, model="opus"):
+        os.environ.update(OPENAI_BASE_URL="https://openrouter.ai/api/v1", OPENROUTER_API_KEY="router-only",
+                          SWARMORG_SERVICE_TIER="")
+        client = agent._client_for(os.environ["OPENAI_BASE_URL"], "router-only", agent.resolve_model_id(model),
+                                   max_retries=3, request_timeout=60)
+        client.budget._wait = AsyncMock()
+        return client
+
+    async def test_openrouter_full_tool_history_and_signature_after_fragmented_retry(self):
+        client = self.router()
+        body = ('字🧪"\\\n' * 1600)[:8000]
+        raw = json.dumps({"to": "B", "body": body}, ensure_ascii=False)
+        blocks = [{"type": "reasoning.text", "text": "part one", "index": 0},
+                  {"type": "reasoning.text", "text": "part two", "signature": "signed", "index": 0}]
+        extra = {"google": {"thought_signature": "token"}}
+
+        def events(cut):
+            calls = [{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{}"}},
+                     {"index": 1, "id": "b", "extra_content": extra,
+                      "function": {"name": "send", "arguments": raw[:17]}}]
+            parts = [{"reasoning_details": [blocks[0]], "tool_calls": calls},
+                     {"reasoning_details": [blocks[1]], "reasoning": "mirror"}]
+            if not cut:
+                parts.extend({"tool_calls": [{"index": 1, "function": {"arguments": raw[i:i+101]}}]}
+                             for i in range(17, len(raw), 101))
+            rows = [{"model": agent.DEFAULT_MODELS["opus"], "provider": "host", "choices": [{"delta": part}]}
+                    for part in parts]
+            rows.append({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+            data = "".join(f"data: {json.dumps(row, ensure_ascii=False)}\n\n" for row in rows).encode()
+
+            class Fragments(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    for k in range(0, len(data), 97):
+                        yield data[k:k+97]
+
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Fragments())
+
+        client._client.send = AsyncMock(side_effect=[
+            events(True), events(False), completion(model=agent.DEFAULT_MODELS["opus"])])
+        step = agent.make_agent("A", "A only", {}, model="opus", seed=7281, bundle=1)
+        with traces.capture() as attempts:
+            response = await step([])
+        self.assertEqual(response["actions"], [("read", {}), ("send", {"to": "B", "body": body})])
+        self.assertEqual(attempts[0]["failure_kind"], "incomplete_stream")
+        self.assertEqual(attempts[0]["message"]["tool_calls"][1]["function"]["arguments"], raw[:17])
+        self.assertEqual(attempts[1]["provider"], "host")
+        self.assertEqual(client.stats["incomplete_streams"], 1)
+        reply = {"messages": [{"body": body}], "remaining_unread": 42}
+        await step([reply, {"ok": True}])
+        first, second, last = [call.kwargs["request"] for call in client._client.send.await_args_list]
+        self.assertEqual(first.content, second.content)
+        self.assertEqual(last.headers["X-OpenRouter-Cache"], "false")
+        self.assertNotIn("AH-Thread-Id", last.headers)
+        payload = json.loads(last.content)
+        self.assertEqual(payload["session_id"], json.loads(first.content)["session_id"])
+        self.assertEqual(payload["session_id"], attempts[1]["request"]["session_id"])
+        self.assertEqual(payload["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(payload["plugins"], [{"id": "context-compression", "enabled": False}])
+        self.assertEqual(payload["reasoning"], {"effort": "high"})
+        self.assertNotIn("reasoning_effort", payload)
+        self.assertNotIn("prompt_cache_key", payload)
+        opening, turn, read, send = payload["messages"]
+        self.assertEqual(opening["content"], "A only")
+        self.assertEqual(turn["reasoning_details"], blocks)
+        self.assertNotIn("reasoning", turn)
+        self.assertEqual(turn["tool_calls"][1]["extra_content"], extra)
+        self.assertEqual(turn["tool_calls"][1]["function"]["arguments"], raw)
+        self.assertEqual((read["tool_call_id"], send["tool_call_id"]), ("a", "b"))
+        self.assertEqual(json.loads(read["content"]), reply)
+
+    async def test_openrouter_limits_stop_before_tools_and_never_shorten_the_prompt(self):
+        client = self.router("neon")
+        model = agent.DEFAULT_MODELS["neon"]
+        choice = {"finish_reason": "tool_calls", "native_finish_reason": "MAX_TOKENS",
+                  "delta": {"tool_calls": [{"index": 0, "id": "a",
+                                           "function": {"name": "read", "arguments": "{}"}}]}}
+        event = json.dumps({"model": model, "choices": [choice]})
+        client._client.send = AsyncMock(side_effect=[
+            httpx.Response(200, headers={"content-type": "text/event-stream"}, content=f"data: {event}\n\n"),
+            httpx.Response(400, json={"error": {"message": "Exceeded context window"}}),
+            httpx.Response(400, json={"error": {"message": "unsupported reasoning", "param": "reasoning"}})])
+        prompt = "完整" * 50000
+        def member():
+            return agent.make_agent("A", prompt, {}, model="neon", seed=7281, bundle=1)
+        limited = await member()([])
+        self.assertEqual(limited["finish_reason"], "length")
+        self.assertNotIn("actions", limited)
+        with self.assertRaises(ContextLengthError):
+            await member()([])
+        with self.assertRaises(RequestRejected):
+            await member()([])
+        bodies = [json.loads(call.kwargs["request"].content) for call in client._client.send.await_args_list]
+        self.assertEqual(len({b["session_id"] for b in bodies}), 3)
+        self.assertTrue(all(b["messages"][0]["content"] == prompt for b in bodies))
 
     async def pilot(self, limits, respond, model="terra"):
         cell = dict(model=model, seed=7281, bundle=1)
