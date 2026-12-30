@@ -48,15 +48,27 @@ def _score_archive(path, expected):
     raise ValueError(f"Missing journal in {path}")
 
 
+def finite_display(value):
+    try:
+        return float(value)
+    except OverflowError:
+        return None
+
+
 def gain(base, result, direction):
     """Compare exact keys. Rationalize the square-root difference to retain small gains."""
     a, b = Fraction(base["key"]), Fraction(result["key"])
     delta = b - a if direction == "maximize" else a - b
-    diff = float(delta)
+    diff = finite_display(delta)
+    pct = finite_display(100*delta/abs(a)) if a else None
     if delta and base["exact"].startswith("sqrt("):
-        diff /= base["value"] + result["value"]
+        if diff is None or base["value"] is None or result["value"] is None:
+            diff = pct = None
+        else:
+            diff /= base["value"] + result["value"]
+            pct = 100*diff/base["value"] if a else None
     return dict(baseline=base["exact"], swarm=result["exact"], gain=diff,
-                uplift_pct=100 * diff / base["value"] if a else None,
+                uplift_pct=pct,
                 outcome="win" if delta > 0 else "loss" if delta < 0 else "tie")
 
 

@@ -231,3 +231,21 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(continuous._four_slopes([[x,y,5*w] for x,y,w in rows]), val)
         with self.assertRaises(ValueError):
             continuous._four_slopes(rows+[[1,1,1]])
+
+    def test_extreme_energy_keeps_exact_order_on_replay(self):
+        from swarmorg.research_report import gain
+        from swarmorg.research_scoring import Candidate
+        task = "lennard-jones-98"
+        source = json.dumps({"points": [[0,0,0], ["1e-80",0,0]]+[[i,0,0] for i in range(2,98)]})
+        event = parse_candidate(task, source).score()
+        self.assertIsNone(event["value"])
+        self.assertLess(Fraction(event["key"]), -10**950)
+        self.assertEqual(event["key"], event["exact"])
+        json.dumps(event, allow_nan=False)
+        ns = {"__name__": "offline_checker"}
+        exec(workspace_checker(task), ns)
+        self.assertEqual(ns["parse_candidate"](task, source).score(), event)
+        result = gain(event, Candidate(Fraction(1)).score(), "maximize")
+        self.assertEqual(result["outcome"], "win")
+        self.assertEqual(result["uplift_pct"], 100)
+        self.assertIsNone(result["gain"])

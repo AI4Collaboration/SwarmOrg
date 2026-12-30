@@ -9,7 +9,7 @@ import tarfile
 from swarmorg import analyze, evidence, research, settings
 from swarmorg.portfolio_pilot import _root
 from swarmorg.progress import JOURNAL
-from swarmorg.research_report import _score_archive
+from swarmorg.research_report import _score_archive, finite_display
 from swarmorg.scale_report import _budget, by_turn
 
 
@@ -26,7 +26,7 @@ def relative(a, b, direction):
 
 
 def _pct(value):
-    return None if value is None else float(value*100)
+    return None if value is None else finite_display(value*100)
 
 
 def pair(small, large):
@@ -122,12 +122,17 @@ def _match_prior(plan, expected, expected_digest):
         current["matrix_sha256"] = prior["matrix_sha256"]
 
 
-def astra_report(roots, prior_plan_sha256=None):
+def astra_report(roots, prior_plan_sha256=None, pinned_plans=None):
+    if pinned_plans is not None and (not isinstance(pinned_plans, list) or len(roots) != len(pinned_plans)):
+        raise ValueError("Provide a plan digest for every batch, in order")
     tasks, runs, groups, plans, inputs = [], [], defaultdict(list), [], {}
     study = settings.load_config()["research"]
     for index, root in enumerate(roots):
         previous = prior_plan_sha256 if index == 0 else None
-        plan, rows = read_batch(root, prior_plan_sha256=previous)
+        pin = pinned_plans[index] if pinned_plans is not None else None
+        if pinned_plans is not None and not pin:
+            raise ValueError("Missing pinned plan digest")
+        plan, rows = read_batch(root, prior_plan_sha256=previous, display_pin=pin)
         if not previous and not plan.get("astra_round"):
             raise ValueError("Expected an Astra screening round")
         plans.append(evidence.json_digest(plan))
@@ -150,12 +155,21 @@ def astra_report(roots, prior_plan_sha256=None):
     return dict(schema="swarmorg-astra-screen-v1", plan_sha256=plans, runs=runs, decisions=results)
 
 
-def read_batch(root, *, prior_plan_sha256=None):
+def read_batch(root, *, prior_plan_sha256=None, display_pin=None):
     plan = json.loads((root/"raw/plan.json").read_bytes())
     expected_plan, _ = research.build("ayush", screen_pilot=plan["tasks"], tie_break=plan["tie_break"],
                                       astra_round=plan.get("astra_round"))
     if prior_plan_sha256:
         _match_prior(plan, expected_plan, prior_plan_sha256)
+    if display_pin is not None:
+        # A display-only checker revision changes both the file embedded in the
+        # opening and the source hash. Use the enrolled hashes only on an
+        # explicit match of the entire prior plan, including every cell.
+        if evidence.json_digest(plan) != display_pin:
+            raise ValueError("Wrong enrollment digest")
+        for old, new in zip(plan["cells"], expected_plan["cells"], strict=True):
+            for key in ("matrix_sha256", "opening_sha256"):
+                new[key] = old[key]
     if plan != expected_plan:
         raise ValueError(f"Changed pilot plan in {root}")
     expected = {c["id"]: (plan, c) for c in plan["cells"]
@@ -209,16 +223,19 @@ def main():
     parser.add_argument("batches", type=Path, nargs="+", help="Batch directories containing raw/plan.json and sealed/")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--astra", action="store_true", help="Audit two independent Astra rounds")
+    parser.add_argument("--pinned-plans", type=Path,
+                        help="JSON list of enrolled plan digests for replay across the float display fix")
     parser.add_argument("--prior-plan-sha256", help="Pinned digest of a first batch interrupted after Astra finished")
     args = parser.parse_args()
-    if args.prior_plan_sha256 and not args.astra:
-        parser.error("--prior-plan-sha256 requires --astra")
+    if (args.prior_plan_sha256 or args.pinned_plans) and not args.astra:
+        parser.error("Screen enrollment pins require --astra")
     try:
         out = _root(args.out)
         if out.exists():
             raise FileExistsError(f"Use a fresh path to preserve earlier results: {out}")
         roots = [_root(r) for r in args.batches]
-        result = astra_report(roots, args.prior_plan_sha256) if args.astra else report(roots)
+        pins = json.loads(args.pinned_plans.read_bytes()) if args.pinned_plans else None
+        result = astra_report(roots, args.prior_plan_sha256, pins) if args.astra else report(roots)
         evidence.write_json(out, result)
     except (OSError, ValueError, tarfile.TarError) as exc:
         parser.error(str(exc))

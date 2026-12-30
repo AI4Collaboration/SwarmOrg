@@ -19,10 +19,17 @@ class Candidate:
     square_root: bool = False
 
     def score(self):
-        exact, value = str(self.key), float(self.key)
-        if self.square_root:
-            exact, value = f"sqrt({exact})", sqrt(value)
-        return dict(key=str(self.key), exact=exact, value=value)
+        key = str(self.key)
+        exact = f"sqrt({key})" if self.square_root else key
+        try:
+            value = float(self.key)
+            if self.square_root:
+                value = sqrt(value)
+        except OverflowError:
+            # A legal nearly coincident atom pair can have energy above 10^900.
+            # The exact rational remains authoritative for ordering and replay.
+            value = None
+        return dict(key=key, exact=exact, value=value)
 
 
 def _array(value, maximum=MAX_CANDIDATE_BYTES):
