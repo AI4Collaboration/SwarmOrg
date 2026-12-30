@@ -8,7 +8,9 @@
       "ayush": ["opus", "sonnet", "astra", "sol", "terra"],
       "rishit": ["neon", "ds-v4.1-flash", "glm-flash", "ultra", "lightning"]
     },
-    "populations": [1, 4, 8, 16, 64],
+    "populations": [1, 4, 8, 16, 32],
+    "turns": 20,
+    "seconds": 7200,
     "seed": 7281,
     "stagger_seconds": 25,
     "screen_pilot": {
@@ -34,9 +36,9 @@
     },
     "scale_pilot": {
       "models": ["astra", "sol", "terra"],
-      "populations": [16, 32, 64],
+      "populations": [16, 32],
       "tasks": ["open-erdos-autocorrelation", "schur-7"],
-      "turns": 16,
+      "turns": 20,
       "seconds": 14400
     },
     "command_timeout_seconds": 90,
@@ -52,14 +54,6 @@
       "hardy-littlewood-squares",
       "dispersion-square-50",
       "covering-square-31",
-      "navier-stokes-enstrophy",
-      "erasure-frame-4-12"
-    ],
-    "main_tasks": [
-      "heilbronn-square-20",
-      "star-discrepancy-100",
-      "open-erdos-autocorrelation",
-      "dispersion-square-50",
       "navier-stokes-enstrophy",
       "erasure-frame-4-12"
     ]

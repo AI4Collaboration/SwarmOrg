@@ -13,7 +13,7 @@ from swarmorg.progress import JOURNAL
 from swarmorg.research_report import _score_archive, gain
 
 
-SIZES = (16, 32, 64)
+SIZES = (16, 32)
 
 
 def _best(events, direction):
@@ -123,13 +123,12 @@ def _compare_sizes(group, smaller, larger, direction):
 def block(runs):
     group = {r["population"]: r for r in runs}
     if len(runs) != len(SIZES) or set(group) != set(SIZES):
-        raise ValueError("Need one matched run for each of N=16, 32, 64")
-    first = group[16]
+        raise ValueError("Need one matched run for each of N=16, 32")
+    first = group[SIZES[0]]
     keys = ("image", "gateway", "model", "seed", "objective", "task")
     if any(r[k] != first[k] for r in runs for k in keys):
-        raise ValueError("Need one matched run for each of N=16, 32, 64")
-    comparisons = [_compare_sizes(group, small, large, first["direction"])
-                   for small, large in (((16,), 32), ((16,), 64), ((32,), 64), ((16, 32), 64))]
+        raise ValueError("Need one matched run for each of N=16, 32")
+    comparisons = [_compare_sizes(group, SIZES[:-1], SIZES[-1], first["direction"])]
     caps = {}
     for axis in ("tokens", "responses", "elapsed_ms"):
         if all(r[axis] is not None for r in runs):
@@ -159,7 +158,7 @@ def turn_sensitivity(runs, turns):
             counts = Counter()
             tokens = 0
             for group in groups.values():
-                direction = group[16]["direction"]
+                direction = group[SIZES[0]]["direction"]
                 before, final = [], []
                 for n in SIZES:
                     run = group[n]

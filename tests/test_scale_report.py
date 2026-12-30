@@ -15,7 +15,7 @@ def event(score, pos=1, actor="a", turn=1):
 
 def make(n, *points, direction="maximize"):
     return dict(population=n, model="astra", seed=1, task="example", objective={}, gateway={},
-                direction=direction, image="same", responses=n * 16, tokens=n * 80, elapsed_ms=n * 160,
+                direction=direction, image="same", responses=n * 20, tokens=n * 100, elapsed_ms=n * 200,
                 candidates=points, best_so_far=points, best=points[-1] if points else None)
 
 
@@ -32,44 +32,35 @@ class ScaleReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 axonhub_agent.pilot_profile("astra")
 
-    def test_larger_beats_16_but_loses_to_32(self):
+    def test_larger_beats_16(self):
         a = make(16, event(100))
-        b = make(32, event(70), event(200, 257))
-        c = make(64, event(101), event(102, 512), event(103, 513, actor="b"))
-        c["candidates"] += (event(102, 514),)
-        result = sr.block([a, b, c])
-        ab, ac, bc, envelope = result["comparisons"]
+        b = make(32, event(70), event(200, 321))
+        result = sr.block([a, b])
+        ab = result["comparisons"][0]
         self.assertEqual(ab["full"]["outcome"], "win")
         for axis in ("tokens", "responses", "elapsed_ms"):
             self.assertEqual(ab[axis]["outcome"], "loss")
-        self.assertEqual(ac["better_records"], 3)
-        self.assertEqual(ac["better_record_authors"], 2)
-        self.assertEqual(ac["better_bounds"], 3)
-        self.assertEqual(ac["better_candidates"], 4)
-        self.assertEqual(bc["full"]["outcome"], "loss")
-        self.assertEqual(envelope["better_records"], 0)
-        self.assertEqual(envelope["responses"]["outcome"], "win")
-        self.assertEqual(result["common"]["responses"]["cap"], 256)
+        self.assertEqual(ab["better_records"], 1)
+        self.assertEqual(ab["better_record_authors"], 1)
+        self.assertEqual(ab["better_bounds"], 1)
+        self.assertEqual(ab["better_candidates"], 1)
+        self.assertEqual(result["common"]["responses"]["cap"], 320)
 
     def test_sensitivity_and_exact_ties(self):
         a = make(16, event(10000), direction="minimize")
         b = make(32, event(9999), direction="minimize")
-        c = make(64, event(9990), direction="minimize")
-        ab, ac, *_ = sr.block([a, b, c])["comparisons"]
+        ab = sr.block([a, b])["comparisons"][0]
         self.assertTrue(ab["full"]["gain_at_least_1bp"])
         self.assertFalse(ab["full"]["gain_at_least_10bp"])
-        self.assertTrue(ac["full"]["gain_at_least_10bp"])
         self.assertEqual(sr._change(a["best"], a["best"], "minimize")["outcome"], "tie")
 
     def test_missing_and_unmatched(self):
-        a, b, c = make(16), make(32, event(20)), make(64)
-        c["tokens"] = None
-        ab, ac, bc, _ = sr.block([a, b, c])["comparisons"]
+        a, b = make(16), make(32, event(20))
+        b["tokens"] = None
+        ab = sr.block([a, b])["comparisons"][0]
         self.assertEqual(ab["full"]["outcome"], "larger_only")
-        self.assertEqual(ac["full"]["outcome"], "neither_verified")
-        self.assertEqual(ac["tokens"]["outcome"], "missing_usage")
-        self.assertEqual(bc["full"]["outcome"], "smaller_only")
-        for rows in ([a, b], [a, a, c], [a, b, dict(c, image="other")]):
+        self.assertEqual(ab["tokens"]["outcome"], "missing_usage")
+        for rows in ([a], [a, a], [a, dict(b, image="other")]):
             with self.assertRaises(ValueError):
                 sr.block(rows)
 
@@ -98,21 +89,21 @@ class ScaleReportTests(unittest.TestCase):
         self.assertEqual(out["author_tokens"], [2, 3])
 
     def test_ranking_keeps_ties_and_missing_scores(self):
-        self.assertEqual(sr._ranking([event(1), event(2), event(2)], "maximize"), ((32, 64), (16,)))
-        self.assertEqual(sr._ranking([event(1), event(2), event(2)], "minimize"), ((16,), (32, 64)))
-        self.assertIsNone(sr._ranking([event(1), None, event(2)], "maximize"))
+        self.assertEqual(sr._ranking([event(1), event(2)], "maximize"), ((32,), (16,)))
+        self.assertEqual(sr._ranking([event(1), event(2)], "minimize"), ((16,), (32,)))
+        self.assertIsNone(sr._ranking([event(1), None], "maximize"))
         with self.assertRaises(ValueError):
             sr.block([])
 
     def test_equal_best_is_separate_from_equal_ranking(self):
-        group = [make(n, event(k)) for n, k in zip(sr.SIZES, (3, 1, 2))]
-        for run, early in zip(group, (3, 1, 1)):
+        group = [make(n, event(k)) for n, k in zip(sr.SIZES, (3, 1), strict=True)]
+        for run, early in zip(group, (2, 1), strict=True):
             run["group_tokens"] = run["author_tokens"] = [10]
             run["response_prefix"] = run["author_prefix"] = [dict(best=event(early))]
         group[0]["author_tokens"] = None
         a, b = sr.turn_sensitivity(group, 1)
-        self.assertEqual((a["same_winners"], a["same_ranking"], a["at_final"]), (1, 0, 2))
-        self.assertEqual(a["tokens"], 30)
+        self.assertEqual((a["same_winners"], a["same_ranking"], a["at_final"]), (1, 1, 1))
+        self.assertEqual(a["tokens"], 20)
         self.assertIsNone(b["tokens"])
 
     def test_schur_control_has_no_effect_on_measured_scores(self):
@@ -124,7 +115,7 @@ class ScaleReportTests(unittest.TestCase):
 
     def test_requires_complete_matrix_and_priority(self):
         with patch.object(sr.evidence, "archive_targets", return_value=[]):
-            with self.assertRaisesRegex(ValueError, "Missing 18"):
+            with self.assertRaisesRegex(ValueError, "Missing 12"):
                 sr.report(None)
         with patch.object(sr.evidence, "archive_targets", return_value=["fake"]), patch.object(
                 sr, "_score_archive", return_value={"id": "x", "gateway": {}}):

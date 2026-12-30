@@ -63,17 +63,14 @@ async def main():
     study = parser.add_mutually_exclusive_group()
     study.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
     study.add_argument("--owner", choices=("ayush", "rishit"), help="Single-problem research design")
-    parser.add_argument("--task-set", choices=research.TASK_SETS)
     parser.add_argument("--astra-round", choices=("primary", "repeat"))
     parser.add_argument("--screen-pilot", nargs="+", metavar="TASK")
-    parser.add_argument("--scale-pilot", action="store_true", help="Use the N=16/32/64 design with --owner ayush")
+    parser.add_argument("--scale-pilot", action="store_true", help="Use the N=16/32 design with --owner ayush")
     args = parser.parse_args()
-    if args.task_set and not args.owner:
-        parser.error("--task-set requires --owner")
     if (args.scale_pilot or args.screen_pilot or args.astra_round) and args.owner != "ayush":
         parser.error("research pilots require --owner ayush")
     plan, configs = (research.build(args.owner, scale_pilot=args.scale_pilot, screen_pilot=args.screen_pilot,
-                                   astra_round=args.astra_round, task_set=args.task_set)
+                                   astra_round=args.astra_round)
                      if args.owner else portfolio_pilot._build(args.design))
     portfolio_pilot._check_max_population(plan, args.max_population)
     cells = [c for c in plan["cells"] if args.max_population is None or c["population"] <= args.max_population]

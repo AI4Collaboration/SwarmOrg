@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from swarmorg import environment, portfolio_pilot, research, research_report, run
 from swarmorg.axonhub_agent import DEFAULT_MODELS
@@ -38,15 +39,15 @@ class ResearchPlan(unittest.TestCase):
     def test_size_and_turn_study_is_separate_and_matched(self):
         pilot, configs = research.build("ayush", scale_pilot=True)
         self.assertEqual(pilot["models"], ["astra", "sol", "terra"])
-        self.assertEqual(pilot["populations"], [16, 32, 64])
-        self.assertEqual((len(configs), pilot["max_member_responses"]), (18, 10752))
+        self.assertEqual(pilot["populations"], [16, 32])
+        self.assertEqual((len(configs), pilot["max_member_responses"]), (12, 5760))
         self.assertFalse(set(configs).intersection(self.configs))
-        self.assertEqual(Counter(c["population"] for c in pilot["cells"]), {16: 6, 32: 6, 64: 6})
+        self.assertEqual(Counter(c["population"] for c in pilot["cells"]), {16: 6, 32: 6})
         for c in pilot["cells"]:
             cfg = configs[c["id"]]
             opening = research.inputs_for(cfg, c["population"])
             self.assertEqual(cfg["command_timeout_seconds"], 90)
-            self.assertIn("up to 16 turns", opening["prompts"]["Research01"][0])
+            self.assertIn("up to 20 turns", opening["prompts"]["Research01"][0])
             self.assertIn("/workspace/check.py", opening["startup"]["Research01"])
             self.assertEqual(c["opening_sha256"], opening["opening_sha256"])
         for k, v in (("turns", 8), ("command_timeout_seconds", 1), ("populations", [16, 64])):
@@ -96,9 +97,10 @@ class ResearchPlan(unittest.TestCase):
                 "navier-stokes-enstrophy",
                 "erasure-frame-4-12",
             ])
-            self.assertEqual(plan["populations"], [1, 4, 8, 16, 64])
+            self.assertEqual(plan["populations"], [1, 4, 8, 16, 32])
+            self.assertEqual(plan["turns"], 20)
             self.assertEqual(plan["population_roles"]["1"], "single-agent baseline")
-            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]), (250, 232500))
+            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]), (250, 61000))
             for c in plan["cells"]:
                 task, = c["tasks"]
                 self.assertEqual(c["graders"], 0)
@@ -108,8 +110,8 @@ class ResearchPlan(unittest.TestCase):
                 if plan is not self.plan:
                     continue
                 cfg = self.configs[c["id"]]
-                if n == 64:
-                    self.assertEqual(run.cohort_memory_mb(cfg, n, 31530), 12288)
+                if n == 32:
+                    self.assertEqual(run.cohort_memory_mb(cfg, n, 31530), 6144)
                 data = research.inputs_for(cfg, n)
                 self.assertEqual(data["stagger_seconds"], 25)
                 self.assertEqual(data["objective"], OBJECTIVES[task].metadata())
@@ -119,6 +121,7 @@ class ResearchPlan(unittest.TestCase):
                 self.assertEqual(bool(data["repository"]), n > 1)
                 for a, opening in data["prompts"].items():
                     self.assertTrue(opening[0].startswith(f"You are {a},"))
+                    self.assertIn("up to 20 turns", opening[0])
                     self.assertIn("build and run your own", opening[0])
                     self.assertNotIn("equally", opening[0])
                     self.assertEqual("send(" in opening[0], n > 1)
@@ -146,26 +149,28 @@ class ResearchPlan(unittest.TestCase):
         result = subprocess.check_output([sys.executable, "-m", "swarmorg.research", "--owner", "ayush"])
         self.assertEqual(json.loads(result), self.plan)
 
-    def test_task_sets_reassemble_the_full_matrix_without_changes(self):
-        for owner in ("ayush", "rishit"):
-            full, _ = research.build(owner)
-            parts = []
-            for label, count in (("main", 6), ("additional", 4)):
-                plan, configs = research.build(owner, task_set=label)
-                self.assertEqual(plan["task_set"], label)
-                self.assertEqual(len(plan["tasks"]), count)
-                self.assertEqual(len(configs), count * 25)
-                self.assertEqual(plan["max_member_responses"], 23250 * count)
-                self.assertEqual(plan["cells"], [c for c in full["cells"] if c["tasks"][0] in plan["tasks"]])
-                parts.extend(plan["tasks"])
-                with self.assertRaises(ValueError):
-                    research.check_matrix(dict(plan, task_set=None))
-            self.assertCountEqual(parts, full["tasks"])
-        for kwargs in (dict(scale_pilot=True), dict(terra_fast=True), dict(screen_pilot=["star-discrepancy-100"])):
-            with self.assertRaises(ValueError):
-                research.build("ayush", task_set="main", **kwargs)
-        with self.assertRaises(ValueError):
-            research.build("ayush", task_set="unknown")
+    def test_full_study_rejects_a_reduced_task_list(self):
+        plan = deepcopy(self.plan)
+        removed = plan["tasks"].pop()
+        plan["cells"] = [c for c in plan["cells"] if c["tasks"] != [removed]]
+        with self.assertRaisesRegex(ValueError, "Changed research design"):
+            research.check_matrix(plan)
+
+    def test_combined_report_keeps_all_tasks_and_baseline_pairs(self):
+        def unverified(cell_id, expected):
+            plan, cell = expected.pop(cell_id)
+            return dict(model=cell["model"], task=cell["tasks"][0], seed=cell["seed"],
+                        population=cell["population"], best=None, best_so_far=[],
+                        elapsed_ms=100, responses=1, tokens=None)
+
+        with patch.object(research_report.evidence, "archive_targets", return_value=[next(iter(self.configs))]), \
+                patch.object(research_report, "_score_archive", side_effect=unverified):
+            report = research_report.report(None, "all")
+        self.assertEqual(len(report["missing_runs"]), 499)
+        self.assertEqual(len(report["pairs"]), 400)
+        self.assertCountEqual(report["task_diagnostics"], self.plan["tasks"])
+        self.assertEqual({n: row["full"]["expected"] for n, row in report["by_size"].items()},
+                         {4: 100, 8: 100, 16: 100, 32: 100})
 
     def test_priority_diagnostic_is_separate_and_terra_only(self):
         fast, _ = research.build("ayush", terra_fast=True)
@@ -183,7 +188,7 @@ class ResearchPlan(unittest.TestCase):
         self.assertEqual(status[task]["flat_models"], ["terra"])
         self.assertEqual(status[task]["tied_models"], ["terra"])
         self.assertEqual(status[task]["full_outcomes"], {"tie": 1})
-        rows[64]["best"] = Candidate(Fraction(1), True).score()
+        rows[32]["best"] = Candidate(Fraction(1), True).score()
         self.assertFalse(research_report.sensitivity([self.plan], rows, [])[task]["flat_models"])
 
     @unittest.skipUnless(os.getenv("SWARMORG_DOCKER_TESTS"), "Docker required")
@@ -271,14 +276,14 @@ class ResearchMeasures(unittest.TestCase):
         self.assertEqual(parts[75]["status"], "no_later_verified_attempt")
         self.assertEqual(label(dict(row, tokens=None))["status"], "missing_usage")
         self.assertEqual(label(replay(task, [(1,10,{})]))["status"], "no_verified_result")
-        panel = {n: dict(row, model="terra", population=n) for n in (4,8,16,64)}
-        plan = dict(tasks=[task], populations=[1,4,8,16,64], models=["terra"])
+        panel = {n: dict(row, model="terra", population=n) for n in (4,8,16,32)}
+        plan = dict(tasks=[task], populations=[1,4,8,16,32], models=["terra"])
         stats = research_report.sensitivity([plan], panel, [])[task]
         self.assertEqual(stats["flat_swarm_models"], ["terra"])
         self.assertEqual(stats["tied_swarm_models"], ["terra"])
         self.assertEqual(stats["flat_models"], [])
         self.assertEqual(stats["tied_models"], [])
-        panel[64]["best"] = Candidate(Fraction(19999, 10000)).score()
+        panel[32]["best"] = Candidate(Fraction(19999, 10000)).score()
         stats = research_report.sensitivity([plan], panel, [])[task]
         self.assertEqual(stats["flat_swarm_models"], ["terra"])
         self.assertEqual(stats["tied_swarm_models"], [])

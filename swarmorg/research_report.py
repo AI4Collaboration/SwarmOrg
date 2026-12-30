@@ -158,9 +158,9 @@ def sensitivity(plans, runs, pairs):
     return out
 
 
-def report(root, owner, *, terra_fast=False, task_set=None):
+def report(root, owner, *, terra_fast=False):
     """Keep denominators even for missing runs, invalid submissions and valid zero baselines."""
-    plans = [research.build(name, terra_fast=terra_fast, task_set=task_set)[0]
+    plans = [research.build(name, terra_fast=terra_fast)[0]
              for name in (("ayush", "rishit") if owner == "all" else (owner,))]
     expected = {cell["id"]: (plan, cell) for plan in plans for cell in plan["cells"]}
     runs = {}
@@ -193,7 +193,7 @@ def report(root, owner, *, terra_fast=False, task_set=None):
         row["progress_by_budget"] = {axis: trajectory(row, axis) for axis in ("tokens", "responses", "elapsed_ms")}
     diagnostics = sensitivity(plans, runs, pairs)
     return dict(schema="swarmorg-research-report-v1", owner=owner, terra_fast=terra_fast,
-                task_set=task_set, complete_runs=len(runs),
+                complete_runs=len(runs),
                 missing_runs=sorted(expected), task_diagnostics=diagnostics, ready=not expected,
                 by_size=by_size, pairs=pairs, runs=list(runs.values()))
 
@@ -202,7 +202,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sealed", type=Path)
     parser.add_argument("--owner", choices=("ayush", "rishit", "all"), required=True)
-    parser.add_argument("--task-set", choices=research.TASK_SETS)
     parser.add_argument("--terra-fast", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -210,7 +209,7 @@ def main():
         out = _root(args.out)
         if out.exists():
             raise FileExistsError(f"Use a fresh report path to keep earlier results: {out}")
-        results = report(_root(args.sealed), args.owner, terra_fast=args.terra_fast, task_set=args.task_set)
+        results = report(_root(args.sealed), args.owner, terra_fast=args.terra_fast)
         evidence.write_json(out, results)
     except (ValueError, OSError, tarfile.TarError) as exc:
         parser.error(str(exc))
