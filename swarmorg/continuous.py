@@ -205,3 +205,276 @@ METHODS = {
     "lennard-jones-98": (_lj, ("points",), [_values, _grid]),
     "komlos-lower": (_komlos, ("matrix",), [_values, _grid, _gray]),
 }
+
+
+CATALOG.update({
+    "hardy-littlewood-squares": Objective(
+        "Sharp planar centered Hardy–Littlewood constant for squares", "Harmonic analysis",
+        "certified weak (1,1) lower bound", "maximize", """
+Maximize area{M mu >= 1} / mass(mu) for positive measures on the plane. M takes the
+supremum of mass in a centered axis-parallel square divided by its area. Use atomic measures.
+Submit {"atoms":[[x,y,mass],...], "groups":[[i,j,...],...]}. Use 1 to 128 positive
+masses and up to 4096 nonempty subsets of distinct zero-based indices. All singleton
+subsets are included automatically. Coordinates are unrestricted.
+For each submitted subset of mass S, the verifier takes r = sqrt(S)/2 rounded down
+at 24 decimal places. It intersects the closed squares of radius r around those atoms.
+At every center in that rectangle the square of radius r collects at least S.
+Your bound is the exact area of the union of these rectangles divided by total mass.
+This is a certificate for the sharp constant by approximating the atoms with small squares.
+""" + _NUMBERS, 2*1024*1024),
+    "sum-radii-square-32": Objective(
+        "Maximum total radius of 32 disks in a square", "Packing problems",
+        "sum of fitted radii", "maximize", """
+Pack 32 disks of possibly different radii inside [0,1]^2 with disjoint interiors.
+Maximize the sum of their radii. Submit {"circles":[[x,y,w], ...]} with 32 distinct
+centers strictly inside the square and positive relative radii w. The verifier finds
+the largest common multiplier t for which the radii t*w fit all walls and all pairs.
+It certifies t*sum(w) rounded down to 24 decimal places.
+""" + _NUMBERS),
+    "dispersion-square-50": Objective(
+        "Smallest dispersion of 50 points in the square", "Discrete geometry",
+        "area of the largest empty rectangle", "minimize", """
+Choose 50 distinct points in [0,1]^2 to minimize the greatest area of an axis-parallel
+rectangle inside the square whose open interior contains no point. Boundary points
+do not block a rectangle. Submit {"points":[[x,y], ...]}. The verifier examines
+every pair of possible vertical boundaries and all intervening gaps in height.
+""" + _NUMBERS),
+    "grothendieck-real": Objective(
+        "Sharp real Grothendieck constant", "Functional analysis", "certified lower bound", "maximize", """
+Find a large gap between real vector and sign optima for a bilinear form.
+Submit {"matrix":[[...], ...], "vectors":[[...], ...]}. The real nonzero matrix A
+has m rows and n columns, 2 <= m <= 64 and 2 <= n <= 15. Provide n real vectors v_j
+of a common dimension 1 through 32, at least one nonzero. Write D=max_j ||v_j||_2.
+Maximize sum_i ||sum_j A_ij v_j||_2 / (D * max_s sum_i |sum_j A_ij s_j|),
+where s ranges over all sign vectors of length n. This uses v_j/D in the unit ball
+and optimal row directions. Each row contribution to the ratio is rounded down
+to 24 decimal places, with exhaustive verification of the sign optimum.
+""" + _NUMBERS),
+    "spherical-covering-27": Objective(
+        "Cover a sphere with 27 equal caps", "Covering problems", "certified cosine of covering radius",
+        "maximize", """
+Cover the unit sphere in three dimensions with 27 equal caps of the smallest possible
+angular radius. Submit {"points":[[x,y,z], ...]} with 27 distinct nonzero vectors whose
+convex hull contains the origin strictly inside. They specify cap directions.
+The score is a lower bound for the cosine of the worst angular distance to the nearest
+direction. It is the radius of the largest origin-centered ball in the hull divided
+by the largest vector norm, rounded down to 24 decimal places. Equal lengths make
+this tight up to rounding. Every supporting facet is checked.
+""" + _NUMBERS),
+    "quantization-square-29": Objective(
+        "Optimal 29-site quantization of the uniform square", "Approximation theory",
+        "mean squared quantization error", "minimize", """
+Choose 29 distinct points in [0,1]^2 to minimize the integral over the unit square of
+the squared Euclidean distance to the nearest point. Submit {"points":[[x,y], ...]}.
+The verifier clips each Voronoi cell exactly and integrates its quadratic moment
+about its own site, rounding each contribution up to 24 decimal places before summing.
+""" + _NUMBERS),
+    "circle-in-circle-31": Objective(
+        "Pack 31 unit disks in a disk", "Packing problems", "container radius", "minimize", """
+Minimize the radius of a disk centered at the origin that contains 31 unit disks
+with disjoint interiors. Submit {"points":[[x,y], ...]} with 31 distinct centers,
+in arbitrary units. The verifier rescales them all about the origin so that the
+smallest pair distance is 2. The score is 1 plus the largest rescaled distance
+from the origin, rounded up to 24 decimal places.
+""" + _NUMBERS),
+    "covering-square-31": Objective(
+        "Cover a square with 31 equal disks", "Covering problems", "covering radius", "minimize", """
+Choose 31 distinct centers in [0,1]^2. Minimize the common radius needed for the
+closed disks to cover every point of the unit square. Submit {"points":[[x,y], ...]}.
+The verifier clips all Voronoi cells to the square using exact rational arithmetic
+and finds the worst distance over all cell vertices, rounded up to 24 decimal places.
+""" + _NUMBERS),
+})
+
+
+def _union_area(rects):
+    """Compressed vertical intervals. Track the union length over a horizontal sweep."""
+    ys = sorted({y for _, _, c, d in rects for y in (c, d)})
+    where = {v: k for k, v in enumerate(ys)}
+    cover, length = [0]*(4*len(ys)), [0]*(4*len(ys))
+
+    def update(i, left, right, start, stop, change):
+        if start <= left and right <= stop:
+            cover[i] += change
+        else:
+            mid = (left+right)//2
+            if start < mid:
+                update(2*i, left, mid, start, stop, change)
+            if mid < stop:
+                update(2*i+1, mid, right, start, stop, change)
+        if cover[i]:
+            length[i] = ys[right]-ys[left]
+        else:
+            length[i] = 0 if right-left == 1 else length[2*i]+length[2*i+1]
+
+    prev = area = 0
+    events = [(x, sign, where[c], where[d]) for a, b, c, d in rects for x, sign in ((a, 1), (b, -1))]
+    for x, sign, start, stop in sorted(events):
+        area += (x-prev)*length[1]
+        update(1, 0, len(ys)-1, start, stop, sign)
+        prev = x
+    return area
+
+
+def _hardy(atoms, groups):
+    n = len(atoms) if isinstance(atoms, list) else 0
+    if not 1 <= n <= 128 or not isinstance(groups, list) or len(groups) > 4096:
+        raise ValueError("Expected 1..128 atoms and at most 4096 groups")
+    a, q = _grid(atoms, n, 3)
+    if min(w for x, y, w in a) <= 0:
+        raise ValueError("Positive masses required")
+    scale, rects = 10**24, []
+    for indices in groups+[[i] for i in range(n)]:
+        if (not isinstance(indices, list) or not 1 <= len(indices) <= n
+                or any(type(i) is not int or not 0 <= i < n for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise ValueError("Use each index at most once per group")
+        xs, ys, weights = zip(*(a[i] for i in indices))
+        radius = (isqrt(sum(weights)*scale**2//q)//2)*q
+        x0, x1 = max(xs)*scale-radius, min(xs)*scale+radius
+        y0, y1 = max(ys)*scale-radius, min(ys)*scale+radius
+        if x0 < x1 and y0 < y1:
+            rects.append((x0, x1, y0, y1))
+    return Fraction(_union_area(rects), q*scale**2*sum(w for _, _, w in a))
+
+
+def _groth(matrix, vectors):
+    m = len(matrix) if isinstance(matrix, list) else 0
+    n = len(vectors) if isinstance(vectors, list) else 0
+    d = len(vectors[0]) if n and isinstance(vectors[0], list) else 0
+    if not 2 <= m <= 64 or not 2 <= n <= 15 or not 1 <= d <= 32:
+        raise ValueError("Expected an m by n matrix and n vectors of dimension d")
+    a, _ = _grid(matrix, m, n)
+    v, _ = _grid(vectors, n, d)
+    sign = max(sum(map(abs, s)) for s in _gray(list(zip(*a))))
+    den = sign**2*max(sumprod(x, x) for x in v)
+    if not den:
+        raise ValueError("Zero sign optimum or zero vectors")
+    total = 0
+    for row in a:
+        norm2 = sum(sumprod(row, coord)**2 for coord in zip(*v))
+        total += isqrt(norm2*10**48//den)
+    return Fraction(total, 10**24)
+
+
+def _root24(squared, up):
+    num, den = squared.numerator*10**48, squared.denominator
+    integer = isqrt(num//den)
+    return Fraction(integer+int(up and integer**2*den < num), 10**24)
+
+
+def _radii(circles):
+    p, q = _grid(circles, 32, 3)
+    if any(w <= 0 or not 0 < min(x, y) or max(x, y) >= q for x, y, w in p):
+        raise ValueError("Use interior centers and positive radii")
+    t2 = min(Fraction(min(x, q-x, y, q-y), w)**2 for x, y, w in p)
+    for (x,y,w), (a,b,r) in combinations(p, 2):
+        dist = (x-a)**2+(y-b)**2
+        if not dist:
+            raise ValueError("Coincident centers")
+        t2 = min(t2, Fraction(dist, (w+r)**2))
+    return _root24(t2*Fraction(sum(w for x, y, w in p), q)**2, False)
+
+
+def _disk(points):
+    p, _ = _grid(points, 31, 2)
+    sep = min((x-a)**2+(y-b)**2 for (x, y), (a, b) in combinations(p, 2))
+    if not sep:
+        raise ValueError("Coincident centers")
+    return 1+_root24(Fraction(4*max(x*x+y*y for x, y in p), sep), True)
+
+
+def _caps(points):
+    p, _ = _grid(points, 27, 3)
+    norms = [sumprod(v, v) for v in p]
+    if not all(norms) or len(set(p)) != len(p):
+        raise ValueError("Use distinct nonzero vectors")
+    best, largest = None, max(norms)
+    for a, b, c in combinations(p, 3):
+        x, y, z = (w-v for v, w in zip(a, b))
+        i, j, k = (w-v for v, w in zip(a, c))
+        normal = (y*k-z*j, z*i-x*k, x*j-y*i)
+        n2 = sumprod(normal, normal)
+        if not n2:
+            continue
+        h = sumprod(normal, a)
+        lo = hi = h
+        for v in p:
+            dot = sumprod(normal, v)
+            lo, hi = min(lo, dot), max(hi, dot)
+            if lo < h < hi:
+                break
+        else:
+            if (lo == h and h >= 0) or (hi == h and h <= 0):
+                raise ValueError("The origin must be strictly inside the hull")
+            ratio = Fraction(h*h, n2*largest)
+            best = ratio if best is None else min(best, ratio)
+    if best is None:
+        raise ValueError("Degenerate hull")
+    return _root24(best, False)
+
+
+def _square(points, n):
+    p, q = _grid(points, n, 2)
+    if len(set(p)) != n or any(not 0 <= x <= q for row in p for x in row):
+        raise ValueError("Expected distinct points in the closed unit square")
+    return p, q
+
+
+def _dispersion(points):
+    p, q = _square(points, 50)
+    largest = 0
+    for left, right in combinations(sorted({0, q} | {x for x, y in p}), 2):
+        heights = [0, *sorted(y for x, y in p if left < x < right), q]
+        largest = max(largest, (right-left)*max(b-a for a, b in zip(heights, heights[1:])))
+    return Fraction(largest, q*q)
+
+
+def _cells(points, n):
+    """Intersect the unit square with each site's nearest-neighbor half-planes."""
+    p, q = _square(points, n)
+    for x, y in p:
+        poly = [(0, 0), (q, 0), (q, q), (0, q)]
+        for a, b in p:
+            if (x, y) == (a, b):
+                continue
+            u, v, c = 2*(a-x), 2*(b-y), a*a+b*b-x*x-y*y
+            signed = [u*i+v*j-c for i, j in poly]
+            if max(signed) <= 0:
+                continue
+            new = []
+            for k, (i, j) in enumerate(poly):
+                first, second = signed[k-1], signed[k]
+                if first*second < 0:
+                    prev, other = poly[k-1]
+                    t = Fraction(first, first-second)
+                    new.append((prev+t*(i-prev), other+t*(j-other)))
+                if second <= 0:
+                    new.append((i, j))
+            poly = new
+        yield [(Fraction(i-x, q), Fraction(j-y, q)) for i, j in poly]
+
+
+def _quantization(points):
+    scale, total = 10**24, 0
+    for poly in _cells(points, 29):
+        moment = sum((x*b-y*a)*(x*x+x*a+a*a+y*y+y*b+b*b)
+                     for (x, y), (a, b) in zip(poly, poly[1:]+poly[:1]))/12
+        total -= (-moment*scale)//1
+    return Fraction(total, scale)
+
+
+def _cover(points):
+    return _root24(max(i*i+j*j for poly in _cells(points, 31) for i, j in poly), True)
+
+
+METHODS.update({
+    "hardy-littlewood-squares": (_hardy, ("atoms", "groups"), [_values, _grid, _union_area]),
+    "grothendieck-real": (_groth, ("matrix", "vectors"), [_values, _grid, _gray]),
+    "sum-radii-square-32": (_radii, ("circles",), [_values, _grid, _root24]),
+    "circle-in-circle-31": (_disk, ("points",), [_values, _grid, _root24]),
+    "spherical-covering-27": (_caps, ("points",), [_values, _grid, _root24]),
+    "dispersion-square-50": (_dispersion, ("points",), [_values, _grid, _square]),
+    "quantization-square-29": (_quantization, ("points",), [_values, _grid, _square, _cells]),
+    "covering-square-31": (_cover, ("points",), [_values, _grid, _square, _cells, _root24]),
+})

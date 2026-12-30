@@ -49,7 +49,16 @@ class ContinuousTests(unittest.TestCase):
             "spherical-code-5-80": {"points": [[1, i, 2, 0, 1] for i in range(80)]},
             "lennard-jones-98": {"points": [[i, 0, 0] for i in range(98)]},
             "komlos-lower": {"matrix": [[1, 1], [1, -1]]},
+            "hardy-littlewood-squares": dict(atoms=[[0,0,1], [1,0,1]], groups=[[0,1]]),
+            "grothendieck-real": dict(matrix=[[1, 1], [1, -1]], vectors=[[1, 0], [0, 1]]),
+            "sum-radii-square-32": dict(circles=[[(2*i+1)/16, (2*j+1)/8, 1] for i in range(8) for j in range(4)]),
+            "circle-in-circle-31": dict(points=[[i, 0] for i in range(-15, 16)]),
+            "spherical-covering-27": dict(points=self.octahedron()),
+            "dispersion-square-50": dict(points=[[i/10, j/5] for i in range(10) for j in range(5)]),
+            "quantization-square-29": dict(points=[[i/10, j/10] for i in range(3) for j in range(10)][1:]),
+            "covering-square-31": dict(points=[[i/10, j/10] for i in range(4) for j in range(10)][:31]),
         }
+        self.assertEqual(examples.keys(), continuous.METHODS.keys())
         for task, obj in examples.items():
             local = {"__name__": "offline_checker"}
             exec(workspace_checker(task), local)
@@ -101,3 +110,58 @@ class ContinuousTests(unittest.TestCase):
             key = score("komlos-lower", dict(matrix=a))
             target = Fraction(min(keys)**2,den)
             self.assertTrue(key**2 <= target < (key+Fraction(1,10**24))**2)
+
+    def octahedron(self):
+        vertices = [[sign*int(i == j) for i in range(3)] for j in range(3) for sign in (-1, 1)]
+        return vertices+[[str(i/100), 0, 0] for i in range(1, 22)]
+
+    def test_caps_hull(self):
+        value = continuous._caps(self.octahedron())
+        self.assertTrue(value**2 <= Fraction(1,3) < (value+Fraction(1,10**24))**2)
+        for p in ([[i+1,1,2] for i in range(27)], [[i+1,j,k] for i,j,k in product(range(3), repeat=3)]):
+            with self.assertRaises(ValueError):
+                continuous._caps(p)
+
+    def test_rectangles_against_unit_grid(self):
+        rng = Random(1)
+        rects = []
+        for _ in range(30):
+            a, b = sorted(rng.sample(range(-6, 7), 2))
+            c, d = sorted(rng.sample(range(-6, 7), 2))
+            rects.append((a, b, c, d))
+            self.assertEqual(continuous._union_area(rects),
+                             len({(x, y) for i,j,k,l in rects for x in range(i,j) for y in range(k,l)}))
+        atoms = [[0,0,1], [1,0,1]]
+        self.assertEqual(continuous._hardy(atoms, []), 1)
+        radius = continuous._root24(Fraction(1, 2), False)
+        self.assertEqual(continuous._hardy(atoms, [[0,1], [0,1]]), 1+(2*radius-1)**2/2)
+        for bad in ([[0,0]], [[]], [[False]], [[2]]):
+            with self.assertRaises(ValueError):
+                continuous._hardy(atoms, bad)
+
+    def test_grothendieck_chsh(self):
+        val = continuous._groth([[1, 1], [1, -1]], [[1,0], [0,1]])
+        self.assertTrue(val**2 <= 2 < (val+Fraction(2,10**24))**2)
+
+    def test_exact_tangency_and_gaps(self):
+        p = [[(2*i+1)/16,(2*j+1)/8,1] for i in range(8) for j in range(4)]
+        self.assertEqual(score("sum-radii-square-32", dict(circles=p)), 2)
+        self.assertEqual(continuous._disk([[i,0] for i in range(-15, 16)]), 31)
+        self.assertEqual(continuous._dispersion([[str(i/10),str(j/5)] for i in range(10) for j in range(5)]), Fraction(1,5))
+        self.assertEqual(continuous._root24(Fraction(4), True), 2)
+
+    def test_clipping_integral(self):
+        # Sites all at y=1/2. Vertical error is 1/12 and horizontal error
+        # on each interval of length h between adjacent sites is h^3 / 12.
+        # Use an exactly representable step of 1/32 and account for the right tail.
+        sites = [[str(i/32), "0.5"] for i in range(29)]
+        ideal = Fraction(1,12)+28*Fraction(1,12*32**3)+Fraction(1,3*8**3)
+        val = continuous._quantization(sites)
+        self.assertTrue(ideal <= val < ideal+Fraction(29,10**24))
+        cover = continuous._cover([[str(i/32), "0.5"] for i in range(31)])
+        self.assertTrue((cover-Fraction(1,10**24))**2 < Fraction(65,256) <= cover**2)
+        rng = Random(67)
+        sites = [list(divmod(i, 100)) for i in rng.sample(range(10000), 31)]
+        sites = [[str(i/100),str(j/100)] for i,j in sites]
+        self.assertEqual(sum((x*b-y*a)/2 for poly in continuous._cells(sites, 31)
+                             for (x,y), (a,b) in zip(poly, poly[1:]+poly[:1])), 1)

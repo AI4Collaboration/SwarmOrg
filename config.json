@@ -20,7 +20,10 @@
       "tasks": [
         "barnard-steinerberger", "open-erdos-minimum-overlap", "signed-autoconvolution",
         "heilbronn-square-20", "star-discrepancy-100", "spherical-code-5-80",
-        "lennard-jones-98", "komlos-lower"
+        "lennard-jones-98", "komlos-lower",
+        "hardy-littlewood-squares", "sum-radii-square-32", "dispersion-square-50",
+        "grothendieck-real", "spherical-covering-27", "quantization-square-29",
+        "circle-in-circle-31", "covering-square-31"
       ]
     },
     "scale_pilot": {
