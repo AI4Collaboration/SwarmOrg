@@ -62,3 +62,74 @@ class EpisodeTests(unittest.TestCase):
                     for i in range(36)]
         _, variants = score_variants(complete, 36)
         self.assertGreater(variants["first12"]["delta"], 0)
+
+    def test_extract_does_not_merge_post_candidate_command_into_candidate_turn(self):
+        import gzip
+        import json
+        from pathlib import Path
+        import tempfile
+        from swarmorg import episodes as ep, evidence
+        from swarmorg.progress import JOURNAL, PROTOCOL
+        from swarmorg.timeline import CLOCK, TIMELINE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "cohort"
+            (src / "transcripts").mkdir(parents=True)
+            reg = {
+                "schema": PROTOCOL, "clock": CLOCK, "task": "open-cap-set",
+                "population": 1, "model_alias": "fixture", "catalog_id": "fixture", "model": "fixture",
+                "max_turns_per_agent": 4,
+            }
+            (src / "registration.json").write_text(json.dumps(reg))
+            timeline_rows = []
+            tr = [{"role": "user", "content": "start"}]
+            seq = 0
+            for turn in (1, 2, 3):
+                seq += 1
+                r_stamp = {"seq": seq, "elapsed_ns": seq * 1000, "turn": turn}
+                timeline_rows.append({**r_stamp, "actor": "Research01", "event": "response"})
+                tr.append({"role": "assistant", "_clock": r_stamp, "tool_calls": [
+                    {"id": f"c{turn}", "function": {"name": "bash", "arguments": json.dumps({"command": "python3 search.py"})}}
+                ]})
+                seq += 1
+                s_seq = seq
+                timeline_rows.append({"seq": seq, "elapsed_ns": seq * 1000, "turn": turn,
+                                      "actor": "Research01", "event": "tool_start", "tool": "bash", "call_id": f"c{turn}"})
+                seq += 1
+                e_stamp = {"seq": seq, "elapsed_ns": seq * 1000, "turn": turn}
+                timeline_rows.append({**e_stamp, "actor": "Research01", "event": "tool_end",
+                                      "call_id": f"c{turn}", "start_seq": s_seq})
+                tr.append({"role": "tool", "tool_call_id": f"c{turn}", "_clock": e_stamp,
+                           "content": json.dumps({"exit_code": 0, "turn": f"{turn}/4"})})
+            seq += 1
+            exit_detail = {"reason": "turn_limit", "messages_at_exit": 0}
+            exit_row = {"seq": seq, "elapsed_ns": seq * 1000, "turn": 3, "actor": "Research01", "event": "exit", **exit_detail}
+            timeline_rows.append(exit_row)
+            (src / TIMELINE).write_text("\n".join(json.dumps(r) for r in timeline_rows) + "\n")
+            (src / "transcripts/Research01.json.gz").write_bytes(gzip.compress(json.dumps(tr).encode()))
+            prog_rows = [
+                {"schema": PROTOCOL, "task": "open-cap-set", "elapsed_ms": 0},
+                {"actor": "Research01", "turn": 1, "response_tokens": 10, "elapsed_ms": 1},
+                {"actor": "Research01", "turn": 1, "text": '{"vectors":[]}', "candidate_sha256": "x", "elapsed_ms": 2},
+                {"actor": "Research01", "turn": 2, "response_tokens": 10, "elapsed_ms": 3},
+                {"actor": "Research01", "turn": 3, "response_tokens": 10, "elapsed_ms": 4},
+            ]
+            (src / JOURNAL).write_text("\n".join(json.dumps(r) for r in prog_rows) + "\n")
+            (src / "comms.json.gz").write_bytes(gzip.compress(b'{"messages":[],"receipts":[]}'))
+            (src / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+            (src / "project.tar.gz").write_bytes(gzip.compress(bytes(32)))
+            (src / "summary.json").write_text(json.dumps({
+                "complete": True, "reason": "all_finished", "population": 1,
+                "served_models": {"fixture": 3}, "finished": {"Research01": "turn_limit"},
+                "timeline_events": seq, "exit_details": {"Research01": {k: v for k, v in exit_row.items() if k not in ("actor", "event")}},
+                "final": {"project_open_count": 0}, "usage": {"Research01": {"responses": 3, "tokens": 30}},
+            }))
+            sealed = root / "sealed"
+            man = evidence.archive_cohort(src, sealed, remove_source=False)
+            actions, total = ep.extract(sealed / man["archive"], reg)
+            self.assertEqual(total, 3)
+            self.assertEqual([(a.turn, a.last_turn, a.tags, a.commands) for a in actions], [
+                (1, 1, ("compute", "candidate"), 1),
+                (2, 3, ("compute",), 2),
+            ])

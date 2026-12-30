@@ -72,19 +72,23 @@ def mask(text, *, message=False, limit=1050):
     if re.search(r'(?i)\b(?:bearer\s+\S{12,}|sk-[\w-]{14,}|(?:password|api[_-]?key|access[_-]?token)\s*[:=])', text):
         raise ValueError("Review potential credential locally")
     text = re.sub(r'https?://\S+|\S+@\S+\.\w+|/Users/[^\s/]+', '[redacted]', text)
-    text = re.sub(r'(?i)(?:interactive|solo|terra|sol|opus|sonnet|astra)(?=\d+\b)', 'item', text)
+    text = re.sub(r'(?i)(?:interactive|solo|terra|sol|opus|sonnet|astra|neon)(?=\d+\b)', 'item', text)
     text = re.sub(r'(?i)(?:research|member|agent|participant|worker|user|peer|team)[_-]?\s*#?\d+', 'anon', text)
     text = re.sub(r'(?i)(?<![a-z])r\d+|(?<=[a-z])r0\d+', 'anon', text)
-    text = re.sub(r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra|axonhub|swarmorg|swarm|team(?:mate)?s?|'
-                  r'peers?|shared?|sharing|project|colleagues?|gpt[\w.-]*)\b', 'item',
-                  text.replace(PROJECT, "/files").replace("/workspace", "/files").replace("/tmp/", "/files/"))
+    text = re.sub(
+        r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra|neon|axonhub|swarmorg|swarm|team(?:mate)?s?|'
+        r'peers?|shared?|sharing|project|colleagues?|gpt[\w.-]*|claude[\w.-]*|gemini[\w.-]*|'
+        r'deepseek[\w.-]*|ds-v4[\w.-]*|glm[\w.-]*|nemotron[\w.-]*)\b',
+        'item',
+        text.replace(PROJECT, "/files").replace("/workspace", "/files").replace("/tmp/", "/files/"),
+    )
     text = re.sub(r'(?i)\b(?:turn|round|response)\s*#?\s*\d+|\b[a-f\d]{20,}\b', '[masked]', text)
     if message:
         text = re.sub(r'\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', '#', text)
     else:
         text = re.sub(r'(?i)(score|best|result|rank|rating|elo)\s*[:=]\s*[+-]?[\d.]+', r'\1=#', text)
         text = re.sub(r'\d+\.\d{7,}', '#', text)
-    text = re.sub(r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra)\b', 'item', text)
+    text = re.sub(r'(?i)\b(?:interactive|solo|terra|sol|opus|sonnet|astra|neon)\b', 'item', text)
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
@@ -106,51 +110,67 @@ def change_hint(old, new):
 
 def _observations(path, reg):
     commands, posts, hints = defaultdict(list), [], {}
-    with tarfile.open(path) as arc:
-        responses = [r['seq'] for r in map(json.loads, arc.extractfile('timeline.jsonl')) if r['event'] == 'response']
+    responses = msgs = None
+    raw_transcripts = {}
+    needed = {f'Research{number:02d}' for number in range(1, reg['population'] + 1)}
+    with tarfile.open(path, "r|*") as arc:
         old = {}
-        for row in map(json.loads, arc.extractfile('progress.jsonl')):
-            if row.get('text') is not None:
-                who = row['actor']
-                hints[who, row['turn']] = change_hint(old.get(who), row['text'])
-                old[who] = row['text']
-        msgs = json.loads(gzip.decompress(arc.extractfile('comms.json.gz').read()))['messages']
-        bodies = {m['id']: (m['sender'], m['body']) for m in msgs}
-        for number in range(1, reg['population'] + 1):
-            actor = f'Research{number:02d}'
-            data = json.loads(gzip.decompress(arc.extractfile(f'transcripts/{actor}.json.gz').read()))
-            for row in data:
-                if row['role'] == 'assistant':
-                    funcs = {v['id']: v['function'] for v in row.get('tool_calls') or []}
-                    start = bisect_right(responses, row['_clock']['seq'])
-                elif row['role'] == 'tool':
-                    turn = row['_clock']['turn']
-                    f = funcs[row['tool_call_id']]
-                    end = bisect_right(responses, row['_clock']['seq'])
-                    name, result = tool_evidence(f['name'], row)
-                    if name == 'send_message' and result.get('ok'):
-                        for mid in result.get('ids', []):
-                            sender, body = bodies.pop(mid)
-                            if actor != sender:
-                                raise ValueError("Message sender mismatch")
-                            posts.append((actor, turn, start, end, mask(body, message=True)))
-                    if f['name'] != 'bash':
-                        continue
-                    try:
-                        args = json.loads(f['arguments'])
-                    except (ValueError, TypeError):
-                        continue
-                    cmd = args.get('command') if isinstance(args, dict) else None
-                    if isinstance(cmd, str):
-                        commands[actor, turn].append((start, end, cmd, result.get('exit_code') == 0))
-        if bodies:
-            raise ValueError("Unmatched post")
+        for member in arc:
+            if not member.isfile():
+                continue
+            name = member.name.lstrip("./")
+            if name == 'comms.json.gz':
+                msgs = json.loads(gzip.decompress(arc.extractfile(member).read()))['messages']
+            elif name == 'progress.jsonl':
+                for row in map(json.loads, arc.extractfile(member)):
+                    if row.get('text') is not None:
+                        who = row['actor']
+                        hints[who, row['turn']] = change_hint(old.get(who), row['text'])
+                        old[who] = row['text']
+            elif name == 'timeline.jsonl':
+                responses = [r['seq'] for r in map(json.loads, arc.extractfile(member)) if r['event'] == 'response']
+            elif name.startswith('transcripts/') and name.endswith('.json.gz'):
+                actor = name.removeprefix('transcripts/').removesuffix('.json.gz')
+                if actor in needed:
+                    raw_transcripts[actor] = arc.extractfile(member).read()
+    if responses is None or msgs is None or raw_transcripts.keys() != needed:
+        raise ValueError(f"Incomplete cohort archive: {path}")
+    bodies = {m['id']: (m['sender'], m['body']) for m in msgs}
+    for number in range(1, reg['population'] + 1):
+        actor = f'Research{number:02d}'
+        data = json.loads(gzip.decompress(raw_transcripts[actor]))
+        for row in data:
+            if row['role'] == 'assistant':
+                funcs = {v['id']: v['function'] for v in row.get('tool_calls') or []}
+                start = bisect_right(responses, row['_clock']['seq'])
+            elif row['role'] == 'tool':
+                turn = row['_clock']['turn']
+                f = funcs[row['tool_call_id']]
+                end = bisect_right(responses, row['_clock']['seq'])
+                name, result = tool_evidence(f['name'], row)
+                if name == 'send_message' and result.get('ok'):
+                    for mid in result.get('ids', []):
+                        sender, body = bodies.pop(mid)
+                        if actor != sender:
+                            raise ValueError("Message sender mismatch")
+                        posts.append((actor, turn, start, end, mask(body, message=True)))
+                if f['name'] != 'bash':
+                    continue
+                try:
+                    args = json.loads(f['arguments'])
+                except (ValueError, TypeError):
+                    continue
+                cmd = args.get('command') if isinstance(args, dict) else None
+                if isinstance(cmd, str):
+                    commands[actor, turn].append((start, end, cmd, result.get('exit_code') == 0))
+    if bodies:
+        raise ValueError("Unmatched post")
     return commands, hints, posts, len(responses)
 
 
-def excerpts(path, reg):
+def excerpts(path, reg, *, observed=None):
     """Keep the original episode boundaries. Extra actions and posts form separate strata."""
-    commands, hints, posts, total = _observations(path, reg)
+    commands, hints, posts, total = _observations(path, reg) if observed is None else observed
     actions, clock = episodes.extract(path, reg)
     if total != clock:
         raise ValueError("Response clock mismatch")
@@ -163,12 +183,18 @@ def excerpts(path, reg):
                 raise ValueError("Overlapping work episodes")
             owner[k] = i
     packed = defaultdict(list)
+    extra_owner = {}
     for k, calls in commands.items():
         for start, end, cmd, ok in calls:
             if episodes.labels(cmd):
                 i = owner[k]
+            elif k in extra_owner:
+                i = extra_owner[k]
+                prev = parts[i]
+                parts[i] = replace(prev, end=max(prev.end, end), success=prev.success or ok,
+                                   commands=prev.commands + 1, failures=prev.failures + int(not ok))
             else:
-                i = len(parts)
+                i = extra_owner[k] = len(parts)
                 parts.append(episodes.Work(k[0], start, end, k[1], k[1], (), ok or k in hints, 1, int(not ok)))
             packed[i].append((k, cmd, ok))
     for i, event in enumerate(parts):

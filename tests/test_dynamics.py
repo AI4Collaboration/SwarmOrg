@@ -190,3 +190,63 @@ class RelayTests(unittest.TestCase):
         self.assertIsNone(check([copy,(6, 0, "write", True, True),(7, 0, cmd, True, False)]))
         self.assertIsNone(check([copy,(7, 1, cmd, True, False)]))
         self.assertIsNone(check([copy,(7, 0, cmd+"; edit a", True, False)]))
+
+    def test_enrich_handles_multiple_project_only_commands_in_one_turn(self):
+        import gzip
+        import json
+        from pathlib import Path
+        import tempfile
+        from swarmorg import evidence
+        from swarmorg.progress import JOURNAL, PROTOCOL
+        from swarmorg.timeline import CLOCK, TIMELINE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "cohort"
+            (src / "transcripts").mkdir(parents=True)
+            reg = {
+                "schema": PROTOCOL, "clock": CLOCK, "task": "open-cap-set",
+                "population": 1, "model_alias": "fixture", "catalog_id": "fixture", "model": "fixture",
+                "max_turns_per_agent": 2,
+            }
+            (src / "registration.json").write_text(json.dumps(reg))
+            timeline_rows = [
+                {"seq": 1, "elapsed_ns": 1000, "turn": 1, "actor": "Research01", "event": "response"},
+                {"seq": 2, "elapsed_ns": 2000, "turn": 1, "actor": "Research01", "event": "tool_start", "tool": "bash", "call_id": "c1"},
+                {"seq": 3, "elapsed_ns": 3000, "turn": 1, "actor": "Research01", "event": "tool_end", "call_id": "c1", "start_seq": 2},
+                {"seq": 4, "elapsed_ns": 4000, "turn": 1, "actor": "Research01", "event": "tool_start", "tool": "bash", "call_id": "c2"},
+                {"seq": 5, "elapsed_ns": 5000, "turn": 1, "actor": "Research01", "event": "tool_end", "call_id": "c2", "start_seq": 4},
+                {"seq": 6, "elapsed_ns": 6000, "turn": 1, "actor": "Research01", "event": "exit", "reason": "final_answer", "messages_at_exit": 0},
+            ]
+            tr = [
+                {"role": "user", "content": "start"},
+                {"role": "assistant", "_clock": {"seq": 1, "elapsed_ns": 1000, "turn": 1}, "tool_calls": [
+                    {"id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": "ls /var/tmp/exports/project"})}},
+                    {"id": "c2", "function": {"name": "bash", "arguments": json.dumps({"command": "cat /var/tmp/exports/project/readme.txt"})}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "_clock": {"seq": 3, "elapsed_ns": 3000, "turn": 1},
+                 "content": json.dumps({"exit_code": 0, "turn": "1/2"})},
+                {"role": "tool", "tool_call_id": "c2", "_clock": {"seq": 5, "elapsed_ns": 5000, "turn": 1},
+                 "content": json.dumps({"exit_code": 0, "turn": "1/2"})},
+            ]
+            (src / TIMELINE).write_text("\n".join(json.dumps(r) for r in timeline_rows) + "\n")
+            (src / "transcripts/Research01.json.gz").write_bytes(gzip.compress(json.dumps(tr).encode()))
+            (src / JOURNAL).write_text(
+                json.dumps({"schema": PROTOCOL, "task": "open-cap-set", "elapsed_ms": 0}) + "\n"
+                + json.dumps({"actor": "Research01", "turn": 1, "response_tokens": 10, "elapsed_ms": 1}) + "\n"
+            )
+            (src / "comms.json.gz").write_bytes(gzip.compress(b'{"messages":[],"receipts":[]}'))
+            (src / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+            (src / "project.tar.gz").write_bytes(gzip.compress(bytes(32)))
+            (src / "summary.json").write_text(json.dumps({
+                "complete": True, "reason": "all_finished", "population": 1,
+                "served_models": {"fixture": 1}, "finished": {"Research01": "final_answer"},
+                "timeline_events": 6, "exit_details": {"Research01": {"seq": 6, "elapsed_ns": 6000, "turn": 1, "reason": "final_answer", "messages_at_exit": 0}},
+                "final": {"project_open_count": 0}, "usage": {"Research01": {"responses": 1, "tokens": 10}},
+            }))
+            sealed = root / "sealed"
+            man = evidence.archive_cohort(src, sealed, remove_source=False)
+            items = list(sc.enrich(sealed / man["archive"], reg))
+            self.assertEqual(len(items), 1)
+            kind, ev, _, _, total, _ = items[0]
+            self.assertEqual((kind, ev.commands, total), ("extra", 2, 1))

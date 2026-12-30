@@ -5,7 +5,6 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 import gzip
 from hashlib import sha256
-from itertools import combinations
 import json
 from pathlib import Path
 import re
@@ -512,21 +511,22 @@ def analyze(path, *, annotations=None, export=False):
     actors = sorted(report["turn_budget"]["agents"])
     cap = report["turn_budget"]["max_turns_per_agent"]
     with tarfile.open(path) as arc:
-        messages, clock, technical, outputs = _messages(arc, actors, projects)
         if export:
+            messages, *_ = _messages(arc, actors, projects)
             return dict(archive_sha256=digest, projects=projects, actors=actors, cap=cap, messages=messages)
-        tracker = CommandOpens()
-        timeline = []
-        for row in map(json.loads, arc.extractfile("timeline.jsonl")):
-            if annotations and annotations.get("files"):
-                timeline.append(row)
-            tracker.observe(row)
         sources = {}
         for row in map(json.loads, arc.extractfile("progress.jsonl")):
             if row.get("phase") == "queued":
                 if sha256(row["text"].encode()).hexdigest() != row["candidate_sha256"]:
                     raise ValueError("Changed submitted file")
                 sources[row["job_id"]] = row["text"]
+        tracker = CommandOpens()
+        timeline = []
+        for row in map(json.loads, arc.extractfile("timeline.jsonl")):
+            if annotations and annotations.get("files"):
+                timeline.append(row)
+            tracker.observe(row)
+        messages, clock, technical, outputs = _messages(arc, actors, projects)
     ownership = report["ownership"]["projects"]
     strict = {j["job_id"] for p in ownership.values() for j in p["changes"] if j["kind"] == "strict_gain"}
     winners = {p["selected"]["job_id"] for p in ownership.values() if p["selected"]}

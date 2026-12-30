@@ -19,9 +19,11 @@ def four(patterns, *, length=3):
 class SemanticBindingTests(unittest.TestCase):
     def test_mask(self):
         raw = ("/workspace/f /var/tmp/exports/project/R083.cpp Research04 "
-               "solo2 terra SOL opus sonnet astra score=34.6 https://private.invalid")
+               "solo2 terra SOL opus sonnet astra neon claude-opus-5.6 gemini-4-neon "
+               "deepseek-v4.1-flash ds-v4.1-flash glm-5.3-flash nemotron-3-ultra score=34.6 https://private.invalid")
         masked = s.mask(raw)
-        for token in ("Research", "R08", "exports", "solo", "terra", "SOL", "opus", "sonnet", "astra", "34.6", "https"):
+        for token in ("Research", "R08", "exports", "solo", "terra", "SOL", "opus", "sonnet", "astra",
+                      "neon", "claude", "gemini", "deepseek", "ds-v4", "glm", "nemotron", "34.6", "https"):
             self.assertNotIn(token, masked)
         self.assertNotRegex(s.mask("Research03 0.12345", message=True), r"\d")
         self.assertRaises(ValueError, s.mask, "api_key=do-not-transmit")

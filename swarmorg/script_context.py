@@ -250,9 +250,10 @@ def histories(commands):
 
 
 def enrich(path, reg):
-    commands = semantic._observations(path, reg)[0]
+    observed = semantic._observations(path, reg)
+    commands = observed[0]
     index = histories(commands)
-    for kind, ev, snippet, total in semantic.excerpts(path, reg):
+    for kind, ev, snippet, total in semantic.excerpts(path, reg, observed=observed):
         if kind == "message":
             continue
         visible, signatures, calls, skipped = {}, [], [], 0

@@ -90,59 +90,74 @@ def episodes(work):
 def extract(path, reg):
     """Bind local tool results and changed snapshots to their actor and response."""
     actions = []
-    with tarfile.open(path) as arc:
-        clock = [json.loads(line) for line in arc.extractfile("timeline.jsonl")]
-        starts = [r["seq"] for r in clock if r["event"] == "response"]
-        position = {s: i for i, s in enumerate(starts, 1)}
-        changed = set()
-        for line in arc.extractfile("progress.jsonl"):
-            item = json.loads(line)
-            if item.get("text") is not None:
-                changed.add((item["actor"], item["turn"]))
-        for i in range(1, reg["population"] + 1):
-            actor = f"Research{i:02d}"
-            transcript = json.loads(gzip.decompress(arc.extractfile(f"transcripts/{actor}.json.gz").read()))
-            buckets = defaultdict(list)
-            calls = {}
-            for row in transcript:
-                if row["role"] == "assistant":
-                    calls = {f["id"]: f["function"] for f in row.get("tool_calls") or []}
-                    start = position[row["_clock"]["seq"]]
-                elif row["role"] == "tool":
-                    fn = calls[row["tool_call_id"]]
-                    if fn["name"] != "bash":
-                        continue
-                    try:
-                        args = json.loads(fn["arguments"])
-                    except (ValueError, TypeError, KeyError):
-                        continue
-                    cmd = args.get("command") if isinstance(args, dict) else None
-                    if not isinstance(cmd, str):
-                        continue
-                    t = row["_clock"]["turn"]
-                    tags = labels(cmd)
-                    if tags:
-                        end = bisect_right(starts, row["_clock"]["seq"])
-                        ok = json.loads(row["content"]).get("exit_code") == 0
-                        buckets[t].append((start, end, ok, tags, cmd.strip()))
-            last = None
-            for t, items in sorted(buckets.items()):
-                tags = set().union(*(x[3] for x in items))
-                saved = (actor, t) in changed
-                if saved:
-                    tags.add("candidate")
-                step = Work(actor, items[0][0], max(x[1] for x in items), t, t,
-                            tuple(k for k in FUNCTIONS if k in tags),
-                            saved or any(x[2] for x in items), len(items),
-                            sum(not x[2] for x in items))
-                signature = tuple(x[4] for x in items)
-                if not saved and last == signature and actions[-1].turn + 3 > t:
-                    prev = actions[-1]
-                    actions[-1] = replace(prev, last_turn=t, end=step.end, commands=prev.commands + step.commands,
-                                          failures=prev.failures + step.failures, success=prev.success or step.success)
-                else:
-                    actions.append(step)
-                last = signature
+    clock = None
+    changed = set()
+    raw_transcripts = {}
+    needed = {f"Research{i:02d}" for i in range(1, reg["population"] + 1)}
+    with tarfile.open(path, "r|*") as arc:
+        for member in arc:
+            if not member.isfile():
+                continue
+            name = member.name.lstrip("./")
+            if name == "progress.jsonl":
+                for line in arc.extractfile(member):
+                    item = json.loads(line)
+                    if item.get("text") is not None:
+                        changed.add((item["actor"], item["turn"]))
+            elif name == "timeline.jsonl":
+                clock = [json.loads(line) for line in arc.extractfile(member)]
+            elif name.startswith("transcripts/") and name.endswith(".json.gz"):
+                actor = name.removeprefix("transcripts/").removesuffix(".json.gz")
+                if actor in needed:
+                    raw_transcripts[actor] = arc.extractfile(member).read()
+    if clock is None or raw_transcripts.keys() != needed:
+        raise ValueError(f"Missing timeline or transcript evidence in {path}")
+    starts = [r["seq"] for r in clock if r["event"] == "response"]
+    position = {s: i for i, s in enumerate(starts, 1)}
+    for i in range(1, reg["population"] + 1):
+        actor = f"Research{i:02d}"
+        transcript = json.loads(gzip.decompress(raw_transcripts[actor]))
+        buckets = defaultdict(list)
+        calls = {}
+        for row in transcript:
+            if row["role"] == "assistant":
+                calls = {f["id"]: f["function"] for f in row.get("tool_calls") or []}
+                start = position[row["_clock"]["seq"]]
+            elif row["role"] == "tool":
+                fn = calls[row["tool_call_id"]]
+                if fn["name"] != "bash":
+                    continue
+                try:
+                    args = json.loads(fn["arguments"])
+                except (ValueError, TypeError, KeyError):
+                    continue
+                cmd = args.get("command") if isinstance(args, dict) else None
+                if not isinstance(cmd, str):
+                    continue
+                t = row["_clock"]["turn"]
+                tags = labels(cmd)
+                if tags:
+                    end = bisect_right(starts, row["_clock"]["seq"])
+                    ok = json.loads(row["content"]).get("exit_code") == 0
+                    buckets[t].append((start, end, ok, tags, cmd.strip()))
+        last = None
+        for t, items in sorted(buckets.items()):
+            tags = set().union(*(x[3] for x in items))
+            saved = (actor, t) in changed
+            if saved:
+                tags.add("candidate")
+            step = Work(actor, items[0][0], max(x[1] for x in items), t, t,
+                        tuple(k for k in FUNCTIONS if k in tags),
+                        saved or any(x[2] for x in items), len(items),
+                        sum(not x[2] for x in items))
+            signature = tuple(x[4] for x in items)
+            if not saved and last == signature and actions[-1].turn + 3 > t:
+                prev = actions[-1]
+                actions[-1] = replace(prev, last_turn=t, end=step.end, commands=prev.commands + step.commands,
+                                      failures=prev.failures + step.failures, success=prev.success or step.success)
+            else:
+                actions.append(step)
+            last = None if saved else signature
     return sorted(actions, key=lambda x: x.start), len(starts)
 
 
@@ -239,8 +254,14 @@ def archives(root):
         if sha in seen:
             raise ValueError("Repeated archive")
         seen.add(sha)
-        with tarfile.open(path) as arc:
-            reg = json.load(arc.extractfile("registration.json"), object_pairs_hook=unique_fields)
+        reg = None
+        with tarfile.open(path, "r|*") as arc:
+            for member in arc:
+                if member.name.lstrip("./") == "registration.json":
+                    reg = json.load(arc.extractfile(member), object_pairs_hook=unique_fields)
+                    break
+        if reg is None:
+            raise ValueError(f"Missing registration.json in {path}")
         report = analyze_cohort(path, audit_turns=True)
         if (not report["complete"] or report["archive_sha256"] != sha
                 or report.get("model_identity") not in ("matched", "external")):
@@ -269,9 +290,16 @@ def main():
     ap.add_argument("root", type=Path)
     ap.add_argument("--json-out", type=Path, required=True)
     args = ap.parse_args()
-    result = analyze(args.root)
-    with args.json_out.open("x") as f:
-        json.dump(result, f)
+    try:
+        out = evidence.report_path(args.json_out)
+        if out.exists():
+            raise FileExistsError(f"Use a fresh report path: {out}")
+        if not out.parent.is_dir():
+            raise FileNotFoundError(f"Missing output directory: {out.parent}")
+        result = analyze(args.root)
+        evidence.write_json(out, result)
+    except (OSError, ValueError, tarfile.TarError) as exc:
+        ap.error(str(exc))
     print(f"Measured {len(result['runs'])} cohorts")
 
 
