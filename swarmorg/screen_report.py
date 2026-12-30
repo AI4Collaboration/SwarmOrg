@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tarfile
 
-from swarmorg import analyze, evidence, research
+from swarmorg import analyze, evidence, research, settings
 from swarmorg.portfolio_pilot import _root
 from swarmorg.progress import JOURNAL
 from swarmorg.research_report import _score_archive
@@ -78,12 +78,88 @@ def decide(task, runs):
     return dict(task=task, decision=decision, wins=wins, mean_pct=_pct(mean), pairs=pairs)
 
 
-def read_batch(root):
+def astra_decision(task, runs, primary_seed, repeat_seed):
+    """A replication is an independent rollout. The scheduler seeds do not control sampling."""
+    lookup = {(r["seed"], r["population"]): r for r in runs}
+    seeds = [primary_seed] + ([repeat_seed] if (repeat_seed, 4) in lookup else [])
+    if (len(lookup) != len(runs) or set(lookup) != {(s, n) for s in seeds for n in (4, 16)}
+            or any(r["task"] != task or r["model"] != "astra" or r["gateway"] != runs[0]["gateway"]
+                   or r["image"] != runs[0]["image"] or r["objective"] != runs[0]["objective"] for r in runs)):
+        raise ValueError(f"Missing, duplicate or unmatched Astra pair for {task}")
+    pairs = [dict(pair(lookup[s, 4], lookup[s, 16]), seed=s) for s in seeds]
+    if len(pairs) > 1 and not pairs[0]["win"]:
+        raise ValueError("Only first-round winners are eligible to repeat")
+    wins = sum(p["win"] for p in pairs)
+    mean = (sum(Fraction(p["gain_fraction"]) for p in pairs)/len(pairs)
+            if all(p["valid"] for p in pairs) else None)
+    if not all(p["full"] for p in pairs):
+        result = "incomplete_budget"
+    elif mean is None:
+        result = "missing_score_or_zero_base"
+    elif not pairs[0]["win"]:
+        result = "missed_primary"
+    elif len(pairs) < 2:
+        result = "repeat"
+    elif wins < 2:
+        result = "missed_repeat"
+    elif not any(p["late_ok"] for p in pairs):
+        result = "insufficient_late_growth"
+    else:
+        result = "pass"
+    return dict(task=task, decision=result, wins=wins, mean_pct=_pct(mean), pairs=pairs)
+
+
+def _match_prior(plan, expected, expected_digest):
+    """Require the original preregistered digest AND identical prompts, tools and objectives.
+
+    The addition of the Astra-only CLI changes the research.py source hash.
+    The original digest pins all older matrix hashes, including the cancelled rows.
+    """
+    if (plan.get("tie_break") or plan["models"] != ["astra", "terra"]
+            or evidence.json_digest(plan) != expected_digest):
+        raise ValueError("Unverified prior screen plan")
+    for current, prior in zip(expected["cells"], plan["cells"], strict=True):
+        current["matrix_sha256"] = prior["matrix_sha256"]
+
+
+def astra_report(roots, prior_plan_sha256=None):
+    tasks, runs, groups, plans, inputs = [], [], defaultdict(list), [], {}
+    study = settings.load_config()["research"]
+    for index, root in enumerate(roots):
+        previous = prior_plan_sha256 if index == 0 else None
+        plan, rows = read_batch(root, prior_plan_sha256=previous)
+        if not previous and not plan.get("astra_round"):
+            raise ValueError("Expected an Astra screening round")
+        plans.append(evidence.json_digest(plan))
+        if plan.get("astra_round") != "repeat":
+            tasks.extend(plan["tasks"])
+        for cell in plan["cells"]:
+            key = cell["tasks"][0], cell["population"]
+            sig = tuple(cell[k] for k in ("opening_sha256", "tools_sha256", "prompt_sha256", "objective_sha256"))
+            if inputs.setdefault(key, sig) != sig:
+                raise ValueError("Input changed across repetitions")
+        for row in rows:
+            groups[row["task"]].append(row)
+        runs.extend(rows)
+    if not tasks or set(groups) != set(tasks) or len(tasks) != len(set(tasks)):
+        raise ValueError("Missing or repeated primary tasks")
+    if len({(r["image"], r["gateway"]["endpoint_sha256"], r["gateway"]["deployment"]) for r in runs}) != 1:
+        raise ValueError("Changed sandbox, gateway or deployment")
+    results = [astra_decision(t, groups[t], study["seed"], study["screen_pilot"]["astra_repeat_seed"])
+               for t in tasks]
+    return dict(schema="swarmorg-astra-screen-v1", plan_sha256=plans, runs=runs, decisions=results)
+
+
+def read_batch(root, *, prior_plan_sha256=None):
     plan = json.loads((root/"raw/plan.json").read_bytes())
-    expected_plan, _ = research.build("ayush", screen_pilot=plan["tasks"], tie_break=plan["tie_break"])
+    expected_plan, _ = research.build("ayush", screen_pilot=plan["tasks"], tie_break=plan["tie_break"],
+                                      astra_round=plan.get("astra_round"))
+    if prior_plan_sha256:
+        _match_prior(plan, expected_plan, prior_plan_sha256)
     if plan != expected_plan:
         raise ValueError(f"Changed pilot plan in {root}")
-    expected = {c["id"]: (plan, c) for c in plan["cells"]}
+    expected = {c["id"]: (plan, c) for c in plan["cells"]
+                if not prior_plan_sha256 or c["model"] == "astra"}
     runs = []
     for path in evidence.archive_targets(root/"sealed"):
         r = _score_archive(path, expected)
@@ -107,6 +183,8 @@ def report(roots):
     groups, runs, tasks, plans, openings = defaultdict(list), [], [], [], {}
     for root in roots:
         plan, rows = read_batch(root)
+        if plan.get("astra_round"):
+            raise ValueError("Use --astra for Astra-only pairs")
         plans.append(evidence.json_digest(plan))
         for cell in plan["cells"]:
             key = cell["tasks"][0], cell["population"]
@@ -130,12 +208,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batches", type=Path, nargs="+", help="Batch directories containing raw/plan.json and sealed/")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--astra", action="store_true", help="Audit two independent Astra rounds")
+    parser.add_argument("--prior-plan-sha256", help="Pinned digest of a first batch interrupted after Astra finished")
     args = parser.parse_args()
+    if args.prior_plan_sha256 and not args.astra:
+        parser.error("--prior-plan-sha256 requires --astra")
     try:
         out = _root(args.out)
         if out.exists():
             raise FileExistsError(f"Use a fresh path to preserve earlier results: {out}")
-        result = report([_root(r) for r in args.batches])
+        roots = [_root(r) for r in args.batches]
+        result = astra_report(roots, args.prior_plan_sha256) if args.astra else report(roots)
         evidence.write_json(out, result)
     except (OSError, ValueError, tarfile.TarError) as exc:
         parser.error(str(exc))

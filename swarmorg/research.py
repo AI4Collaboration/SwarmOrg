@@ -65,12 +65,17 @@ def _tag(model, seed, b, task, n, terra_fast, scale_pilot=False, screen=False):
                 seed=seed, bundle=b, population=n, arm=arm, tasks=[task], graders=0)
 
 
-def _design(study, owner, terra_fast, scale, screen, tie_break):
+def _design(study, owner, terra_fast, scale, screen, tie_break, astra_round):
+    if astra_round is not None and (astra_round not in ("primary", "repeat") or not screen or tie_break):
+        raise ValueError("Astra rounds require a screen without a Sol tie-break")
     if screen is not None:
         design = study["screen_pilot"]
         if (owner != "ayush" or scale or terra_fast or not screen or len(screen) != len(set(screen))
                 or not set(screen) <= set(design["tasks"]) & OBJECTIVES.keys()):
             raise ValueError("Choose distinct registered screening tasks with --owner ayush")
+        if astra_round:
+            seed = study["seed"] if astra_round == "primary" else design["astra_repeat_seed"]
+            return dict(design, tasks=list(screen), models=["astra"], seed=seed)
         return dict(design, tasks=list(screen), models=design["tie_break"] if tie_break else design["models"])
     if tie_break:
         raise ValueError("--tie-break requires --screen-pilot")
@@ -88,10 +93,10 @@ def check_matrix(plan):
     scale = plan.get("scale_pilot", False)
     screen = plan.get("screen_pilot", False)
     design = _design(study, plan["owner"], plan["terra_fast"], scale,
-                     plan["tasks"] if screen else None, plan.get("tie_break", False))
+                     plan["tasks"] if screen else None, plan.get("tie_break", False), plan.get("astra_round"))
     models = design["models"]
     if (plan["schema"] != SCHEMA or plan["phase"] != "research" or plan["stagger_seconds"] != study["stagger_seconds"]
-            or plan["models"] != models or plan["seeds"] != [study["seed"]]
+            or plan["models"] != models or plan["seeds"] != [design.get("seed", study["seed"])]
             or (plan["terra_fast"] and plan["owner"] != "ayush")
             or plan["tasks"] != design["tasks"]
             or plan["populations"] != design["populations"]
@@ -107,7 +112,7 @@ def check_matrix(plan):
             raise ValueError("Unexpected or duplicate research run")
         expected.remove(key)
         task = plan["tasks"][b - 1]
-        tag = _tag(model, study["seed"], b, task, n, plan["terra_fast"], scale, screen)
+        tag = _tag(model, plan["seeds"][0], b, task, n, plan["terra_fast"], scale, screen)
         if any(cell[k] != v for k, v in tag.items()):
             raise ValueError("Expected one registered problem per team")
         objective = evidence.json_digest(OBJECTIVES[task].metadata())
@@ -119,11 +124,12 @@ def check_matrix(plan):
         raise ValueError("Missing research runs")
 
 
-def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_break=False):
+def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_break=False,
+          astra_round=None):
     cfg = settings.load_config(for_portfolio=True)
     study = cfg["research"]
-    design = _design(study, owner, terra_fast, scale_pilot, screen_pilot, tie_break)
-    models, tasks, sizes, seed = design["models"], design["tasks"], design["populations"], study["seed"]
+    design = _design(study, owner, terra_fast, scale_pilot, screen_pilot, tie_break, astra_round)
+    models, tasks, sizes, seed = design["models"], design["tasks"], design["populations"], design.get("seed", study["seed"])
     if scale_pilot or screen_pilot:
         cfg.update(max_turns_per_agent=design["turns"], cohort_seconds=design["seconds"])
     cfg.update(external_agent=True, models={"external-agent": {"model_id": "external-agent"}},
@@ -166,6 +172,8 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
         plan["scale_pilot"] = True
     if screen_pilot:
         plan.update(screen_pilot=True, tie_break=tie_break)
+    if astra_round:
+        plan["astra_round"] = astra_round
     check_matrix(plan)
     return plan, configs
 

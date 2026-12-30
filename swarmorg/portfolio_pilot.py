@@ -206,7 +206,7 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits
         expected, configs = research.build(manifest["owner"], terra_fast=manifest["terra_fast"],
                                            scale_pilot=manifest.get("scale_pilot", False),
                                            screen_pilot=manifest["tasks"] if manifest.get("screen_pilot") else None,
-                                           tie_break=manifest.get("tie_break", False))
+                                           tie_break=manifest.get("tie_break", False), astra_round=manifest.get("astra_round"))
     else:
         expected, configs = _build(design, manifest["populations"] if confirm else None,
                                    manifest["seeds"] if confirm else None)
@@ -497,6 +497,7 @@ def main(*, research_mode=False):
     if research_mode:
         parser.add_argument("--owner", choices=("ayush", "rishit"), required=True)
         parser.add_argument("--screen-pilot", nargs="+", metavar="TASK", help="Paired N=4/16 task screen")
+        parser.add_argument("--astra-round", choices=("primary", "repeat"), help="Astra-only screening round")
         parser.add_argument("--tie-break", action="store_true", help="Run the separate Sol confirmation pair")
         parser.add_argument("--scale-pilot", action="store_true", help="Separate N=16/32/64 OpenAI priority study")
         parser.add_argument("--terra-fast", action="store_true", help="Separate Terra-only priority diagnostic")
@@ -531,7 +532,7 @@ def main(*, research_mode=False):
     try:
         manifest, configs = (research.build(args.owner, terra_fast=args.terra_fast,
                                            scale_pilot=args.scale_pilot, screen_pilot=args.screen_pilot,
-                                           tie_break=args.tie_break) if research_mode
+                                           tie_break=args.tie_break, astra_round=args.astra_round) if research_mode
                              else _build(args.design, args.selected, args.seeds))
         _check_max_population(manifest, args.max_population)
         StepLimits(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),

@@ -165,3 +165,17 @@ class ContinuousTests(unittest.TestCase):
         sites = [[str(i/100),str(j/100)] for i,j in sites]
         self.assertEqual(sum((x*b-y*a)/2 for poly in continuous._cells(sites, 31)
                              for (x,y), (a,b) in zip(poly, poly[1:]+poly[:1])), 1)
+
+    def test_astra_only_repeats(self):
+        task = "heilbronn-square-20"
+        for name, seed in (("primary", 7281), ("repeat", 7282)):
+            p, _ = research.build("ayush", screen_pilot=[task], astra_round=name)
+            self.assertEqual(p["models"], ["astra"])
+            self.assertEqual(p["seeds"], [seed])
+            self.assertEqual(p["max_member_responses"], 320)
+            self.assertEqual({c["seed"] for c in p["cells"]}, {seed})
+            with self.assertRaises(ValueError):
+                research.check_matrix(dict(p, seeds=[7271]))
+        for args in (dict(), dict(screen_pilot=[task], tie_break=True)):
+            with self.assertRaises(ValueError):
+                research.build("ayush", **args, astra_round="primary")

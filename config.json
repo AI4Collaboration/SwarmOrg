@@ -14,6 +14,7 @@
     "screen_pilot": {
       "models": ["astra", "terra"],
       "tie_break": ["sol"],
+      "astra_repeat_seed": 7282,
       "populations": [4, 16],
       "turns": 16,
       "seconds": 14400,

@@ -59,3 +59,28 @@ class ScreenTests(unittest.TestCase):
         rows[1]["image"] = "changed"
         with self.assertRaises(ValueError):
             decision(rows)
+
+    def test_astra_replication(self):
+        def astra_decision(rows):
+            return screen.astra_decision("problem", rows, 7281, 7282)["decision"]
+
+        first = pair("astra", 11, 2)
+        repeat = [dict(r, seed=7282) for r in pair("astra", 12, 2)]
+        self.assertEqual(astra_decision(first), "repeat")
+        self.assertEqual(astra_decision(first+repeat), "pass")
+        self.assertEqual(astra_decision(pair("astra", 9)), "missed_primary")
+        with self.assertRaises(ValueError):
+            astra_decision(first+first)
+        with self.assertRaises(ValueError):
+            astra_decision(pair("astra", 7)+repeat)
+        self.assertEqual(astra_decision(first+[dict(r, seed=7282) for r in pair("astra", 9)]),
+                         "missed_repeat")
+        self.assertEqual(astra_decision(pair("astra", 11)+[dict(r, seed=7282) for r in pair("astra", 10)]),
+                         "insufficient_late_growth")
+
+    def test_prior_plan_pin(self):
+        plan = {"models": ["astra", "terra"], "cells": [{"matrix_sha256": "original"}]}
+        old = screen.evidence.json_digest(plan)
+        for changed in (dict(plan, models=["astra"]), dict(plan, seconds=123)):
+            with self.assertRaises(ValueError):
+                screen._match_prior(changed, plan, old)
