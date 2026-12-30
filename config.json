@@ -11,6 +11,18 @@
     "populations": [1, 4, 8, 16, 64],
     "seed": 7281,
     "stagger_seconds": 25,
+    "screen_pilot": {
+      "models": ["astra", "terra"],
+      "tie_break": ["sol"],
+      "populations": [4, 16],
+      "turns": 16,
+      "seconds": 14400,
+      "tasks": [
+        "barnard-steinerberger", "open-erdos-minimum-overlap", "signed-autoconvolution",
+        "heilbronn-square-20", "star-discrepancy-100", "spherical-code-5-80",
+        "lennard-jones-98", "komlos-lower"
+      ]
+    },
     "scale_pilot": {
       "models": ["astra", "sol", "terra"],
       "populations": [16, 32, 64],

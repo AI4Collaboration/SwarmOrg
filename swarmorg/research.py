@@ -5,7 +5,7 @@ import random
 
 from swarmorg import evidence, portfolio, run, settings
 from swarmorg.comms import MINIMAL_INFO
-from swarmorg.research_tasks import OBJECTIVES
+from swarmorg.continuous import CATALOG as OBJECTIVES
 from swarmorg.research_scoring import workspace_checker
 from swarmorg.tasks import member_prompts
 
@@ -56,24 +56,44 @@ def inputs_for(cfg, n):
                 opening_sha256=evidence.json_digest(opening))
 
 
-def _tag(model, seed, b, task, n, terra_fast, scale_pilot=False):
+def _tag(model, seed, b, task, n, terra_fast, scale_pilot=False, screen=False):
     arm = "solo" if n == 1 else "interactive"
     prefix = "scale-oai" if scale_pilot else ("research-fast" if terra_fast else "research")
+    if screen:
+        prefix = "screen"
     return dict(id=f"{prefix}-s{seed}-{task}-{model}-n{n}-{arm}", phase="research", model=model,
                 seed=seed, bundle=b, population=n, arm=arm, tasks=[task], graders=0)
+
+
+def _design(study, owner, terra_fast, scale, screen, tie_break):
+    if screen is not None:
+        design = study["screen_pilot"]
+        if (owner != "ayush" or scale or terra_fast or not screen or len(screen) != len(set(screen))
+                or not set(screen) <= set(design["tasks"]) & OBJECTIVES.keys()):
+            raise ValueError("Choose distinct registered screening tasks with --owner ayush")
+        return dict(design, tasks=list(screen), models=design["tie_break"] if tie_break else design["models"])
+    if tie_break:
+        raise ValueError("--tie-break requires --screen-pilot")
+    if scale:
+        if owner != "ayush" or terra_fast:
+            raise ValueError("Use --scale-pilot only with --owner ayush and without --terra-fast")
+        return study["scale_pilot"]
+    if terra_fast and owner != "ayush":
+        raise ValueError("Terra belongs to Ayush")
+    return dict(study, models=["terra"] if terra_fast else study["owners"][owner])
 
 
 def check_matrix(plan):
     study = settings.load_config()["research"]
     scale = plan.get("scale_pilot", False)
-    if scale and (plan["owner"] != "ayush" or plan["terra_fast"]):
-        raise ValueError("The three-size pilot is a separate OpenAI design")
-    design = study["scale_pilot"] if scale else study
-    models = design["models"] if scale else (["terra"] if plan["terra_fast"] else study["owners"][plan["owner"]])
+    screen = plan.get("screen_pilot", False)
+    design = _design(study, plan["owner"], plan["terra_fast"], scale,
+                     plan["tasks"] if screen else None, plan.get("tie_break", False))
+    models = design["models"]
     if (plan["schema"] != SCHEMA or plan["phase"] != "research" or plan["stagger_seconds"] != study["stagger_seconds"]
             or plan["models"] != models or plan["seeds"] != [study["seed"]]
             or (plan["terra_fast"] and plan["owner"] != "ayush")
-            or plan["tasks"] != (design["tasks"] if scale else list(OBJECTIVES))
+            or plan["tasks"] != design["tasks"]
             or plan["populations"] != design["populations"]
             or any(plan.get(k) != study[k] for k in ("command_timeout_seconds", "response_bash_seconds"))
             or plan["turns"] != design.get("turns", 50) or plan["seconds"] != design.get("seconds", 7200)
@@ -87,7 +107,7 @@ def check_matrix(plan):
             raise ValueError("Unexpected or duplicate research run")
         expected.remove(key)
         task = plan["tasks"][b - 1]
-        tag = _tag(model, study["seed"], b, task, n, plan["terra_fast"], scale)
+        tag = _tag(model, study["seed"], b, task, n, plan["terra_fast"], scale, screen)
         if any(cell[k] != v for k, v in tag.items()):
             raise ValueError("Expected one registered problem per team")
         objective = evidence.json_digest(OBJECTIVES[task].metadata())
@@ -99,20 +119,13 @@ def check_matrix(plan):
         raise ValueError("Missing research runs")
 
 
-def build(owner, *, terra_fast=False, scale_pilot=False):
+def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_break=False):
     cfg = settings.load_config(for_portfolio=True)
     study = cfg["research"]
-    models, tasks, sizes, seed = study["owners"][owner], study["tasks"], study["populations"], study["seed"]
-    if scale_pilot:
-        if owner != "ayush" or terra_fast:
-            raise ValueError("Use --scale-pilot only with --owner ayush and without --terra-fast")
-        design = study["scale_pilot"]
-        models, tasks, sizes = design["models"], design["tasks"], design["populations"]
+    design = _design(study, owner, terra_fast, scale_pilot, screen_pilot, tie_break)
+    models, tasks, sizes, seed = design["models"], design["tasks"], design["populations"], study["seed"]
+    if scale_pilot or screen_pilot:
         cfg.update(max_turns_per_agent=design["turns"], cohort_seconds=design["seconds"])
-    if terra_fast:
-        if "terra" not in models:
-            raise ValueError("Terra belongs to Ayush")
-        models = ["terra"]
     cfg.update(external_agent=True, models={"external-agent": {"model_id": "external-agent"}},
                api_base="", prompt_cache="off", interaction_arm="interactive",
                command_timeout_seconds=study["command_timeout_seconds"],
@@ -130,7 +143,7 @@ def build(owner, *, terra_fast=False, scale_pilot=False):
         for index, model in enumerate(models):
             offset = (index + b - 1) % len(order)
             for n in order[offset:] + order[:offset]:
-                tag = _tag(model, seed, b, task, n, terra_fast, scale_pilot)
+                tag = _tag(model, seed, b, task, n, terra_fast, scale_pilot, bool(screen_pilot))
                 c = dict(cfg, comms=cfg["comms"].copy(), size_cell=tag, research_task=task)
                 if n == 1:
                     settings.set_solo(c)
@@ -151,6 +164,8 @@ def build(owner, *, terra_fast=False, scale_pilot=False):
                 sum(c["population"] for c in cells), cells=cells)
     if scale_pilot:
         plan["scale_pilot"] = True
+    if screen_pilot:
+        plan.update(screen_pilot=True, tie_break=tie_break)
     check_matrix(plan)
     return plan, configs
 

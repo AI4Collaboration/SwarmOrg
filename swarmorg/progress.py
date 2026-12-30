@@ -83,7 +83,7 @@ def score_progress(stream: BinaryIO, *, evaluator: Any = None, history=None) -> 
     research = (header.get("objective") or {}).get("suite") == "research-v1"
     if research:
         from swarmorg.research_scoring import parse_candidate as parse
-        from swarmorg.research_tasks import OBJECTIVES as research_tasks
+        from swarmorg.continuous import CATALOG as research_tasks
         spec = research_tasks.get(task)
     else:
         spec, parse = OBJECTIVES.get(task), parse_candidate

@@ -8,7 +8,8 @@ import json
 from math import gcd, sqrt, sumprod
 import re
 
-from swarmorg.research_tasks import MAX_BINS, MAX_CANDIDATE_BYTES, OBJECTIVES
+from swarmorg.continuous import CATALOG as OBJECTIVES, METHODS
+from swarmorg.research_tasks import MAX_BINS, MAX_CANDIDATE_BYTES
 from swarmorg.scoring import _number, _packed_convolution, _scaled, unique_fields
 
 
@@ -302,6 +303,7 @@ def _ramsey(rows):
 
 
 _CHECKERS = {
+    **{task: (fn, fields) for task, (fn, fields, _) in METHODS.items()},
     "navier-stokes-kato-3d": (_kato, ("v", "w")),
     "open-erdos-autocorrelation": (_autoconvolution, ("weights",)),
     "open-erdos-minimum-overlap": (_overlap, ("heights",)),
@@ -342,6 +344,8 @@ def workspace_checker(task):
         _kakeya: [_bound], _shannon: [_bound, _capacity], _kissing: [],
         _schur: [_colors], _ramsey: [_has_clique], _waerden: [_colors],
     }
+    if task in METHODS:
+        helpers[checker] = METHODS[task][2]
     header = f"""# Run python3 check.py [path] to check one candidate privately.
 from collections import Counter
 from dataclasses import dataclass
@@ -349,7 +353,8 @@ from decimal import Context, Decimal, MAX_EMAX, ROUND_FLOOR, localcontext
 from functools import cache
 from fractions import Fraction
 import json
-from math import gcd, lcm, sqrt, sumprod
+from math import gcd, isqrt, lcm, sqrt, sumprod
+from itertools import combinations
 import re
 from types import SimpleNamespace
 
