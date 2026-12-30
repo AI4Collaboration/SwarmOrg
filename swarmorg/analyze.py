@@ -12,13 +12,11 @@ from statistics import median
 import tarfile
 from typing import Any
 
-from swarmorg.benchmarks import BenchmarkEvaluator
 from swarmorg.evidence import (
     archive_targets as _archive_targets, report_path, validate_report, verified_archive_digest, write_json,
 )
 from swarmorg.identity import ModelIdentityError, check_model_report, model_report
 from swarmorg.objectives import OBJECTIVES
-from swarmorg.ownership import measure as measure_ownership, work_turns
 from swarmorg.portfolio import population_role
 from swarmorg.pricing import (
     at_cost_usd, attach_cost_curve, estimate_cohort_cost, replay_journal_costs,
@@ -262,6 +260,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if actor_has_cot:
             actors_with_cot += 1
         if include_scores and (not reg or reg["task"] == "portfolio"):
+            from swarmorg.ownership import work_turns
             projects = reg["objective"]["projects"] if reg else OBJECTIVES
             project_work[actor] = work_turns(messages, projects)
 
@@ -273,6 +272,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         raise ValueError("Benchmark evaluation requires --score")
     # Preflight the sealed public evidence before evaluating or publishing a single private grade.
     if include_scores and evaluator is not None and path.is_file():
+        from swarmorg.benchmarks import BenchmarkEvaluator
         if score_archive is None and isinstance(evaluator, BenchmarkEvaluator):
             score_archive = evaluator.private_root.with_name(evaluator.private_root.name + ".scores")
         if score_archive is not None:
@@ -478,6 +478,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         subscores = _portfolio_subscores(reg["objective"], progress)
         eval_details = _portfolio_eval_details(reg["objective"], progress, subscores)
         if budget and summ.get("complete"):
+            from swarmorg.ownership import measure as measure_ownership
             actor_turns = {a: v["turns"] for a, v in budget["agents"].items()}
             ownership = measure_ownership(progress, actors, budget["max_turns_per_agent"],
                                           project_work if audit else None, turns=actor_turns)
@@ -496,6 +497,7 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         journal_replay = replay_journal_costs(
             io.BytesIO(raw_journal), reg, summ,
             keep_submissions=incumbent_jobs, price_table=price_table,
+            track_curve=progress is not None or _return_journal,
         )
         if progress is not None:
             attach_cost_curve(progress, journal_replay)
@@ -624,7 +626,11 @@ def main() -> None:
         if not targets:
             ap.error(f"No sealed cohorts found in {root}")
         need_journal = args.at_cost_usd is not None or winners_dir is not None
-        ctx = BenchmarkEvaluator(bench_dir) if bench_dir else nullcontext()
+        if bench_dir:
+            from swarmorg.benchmarks import BenchmarkEvaluator
+            ctx = BenchmarkEvaluator(bench_dir)
+        else:
+            ctx = nullcontext()
         rows: list[dict[str, Any]] = []
         journal_replays: list[dict[str, Any] | None] = []
         with ctx as evaluator:

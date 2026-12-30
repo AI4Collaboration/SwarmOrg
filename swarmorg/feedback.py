@@ -1,16 +1,8 @@
 """Operator-only joins of public deliveries, tool replies and later work."""
 from bisect import bisect_right
 from collections import defaultdict
-from math import ceil
-from statistics import median
 
-from swarmorg.evaluation_queue import RecentHistory
-
-
-def summary(values):
-    xs = sorted(values)
-    return {"n": len(xs), "median": median(xs) if xs else None,
-            "p90": xs[ceil(.9 * len(xs)) - 1] if xs else None}
+from swarmorg.pilot_timing import summary
 
 
 class FeedbackAudit:
@@ -94,6 +86,7 @@ class FeedbackAudit:
             raise ValueError("Missing matching shared file open")
         refresh = self.refresh
         if refresh:
+            from swarmorg.evaluation_queue import RecentHistory
             if (any(match[k] != refresh[k] for k in ("actor", "job_id", "task"))
                     or not turn <= refresh["turn"] <= actual[actor]
                     or refresh["reply_ms"] - match["reply_ms"] < RecentHistory.DURATION_SECONDS * 1000 - 1):

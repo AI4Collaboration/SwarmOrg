@@ -18,25 +18,11 @@ from swarmorg.progress import JOURNAL, PROTOCOL, checked_outcome
 from swarmorg.timeline import CLOCK, TIMELINE
 
 
-_PACKAGE_DIR = Path(__file__).parent
-_PACKAGE_SHA256: dict[tuple[str, int, int, int], str] = {}
-
-
 def json_digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def file_sha256(p: Path) -> str:
-    if p.parent == _PACKAGE_DIR:
-        st = p.stat()
-        key = (p.name, st.st_ino, st.st_size, st.st_mtime_ns)
-        cached = _PACKAGE_SHA256.get(key)
-        if cached is not None:
-            return cached
-        with p.open("rb") as fh:
-            digest = hashlib.file_digest(fh, "sha256").hexdigest()
-        _PACKAGE_SHA256[key] = digest
-        return digest
     with p.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
@@ -107,8 +93,12 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     rank = {name: i for i, name in enumerate(head)}
     files = {p.relative_to(src).as_posix(): p for p in src.rglob("*") if p.is_file() and not p.is_symlink()}
     ordered = sorted(files, key=lambda name: (rank.get(name, len(head)), name))
-    with ThreadPoolExecutor(max_workers=max(1, min(hash_workers, len(files)))) as pool:
-        inv = dict(zip(ordered, pool.map(file_sha256, (files[name] for name in ordered)), strict=True))
+    total_bytes = sum(p.stat().st_size for p in files.values())
+    if len(ordered) <= 8 or total_bytes < 1_048_576 or hash_workers <= 1:
+        inv = {name: file_sha256(files[name]) for name in ordered}
+    else:
+        with ThreadPoolExecutor(max_workers=min(hash_workers, len(ordered))) as pool:
+            inv = dict(zip(ordered, pool.map(file_sha256, (files[name] for name in ordered)), strict=True))
     if require_complete:
         for actor, receipt in summary.get("transcript_files", {}).items():
             if inv.get(f"transcripts/{actor}.json.gz") != receipt["sha256"]:
@@ -117,7 +107,8 @@ def archive_cohort(src: Path, dest: Path, *, archive_name: str | None = None, ha
     with tempfile.NamedTemporaryFile(dir=dest, prefix=f".{stem}.tar.gz.", suffix=".partial", delete=False) as f:
         tmp = Path(f.name)
     # BSD tar interprets GNU -I differently and can silently create a plain tar.
-    if sys.platform == "linux" and ordered and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
+    # Only spawn external tar/pigz for multi-MiB trees where parallel compression pays for fork overhead.
+    if sys.platform == "linux" and total_bytes >= 4 * 1024 * 1024 and (comp := (shutil.which("pigz") or shutil.which("gzip"))):
         listing = b"\0".join(name.encode("utf-8") for name in ordered)
         subprocess.run(["tar", "-C", str(src), "-I", f"{comp} -1", "-cf", str(tmp), "--null", "-T", "-"],
                        input=listing, check=True)

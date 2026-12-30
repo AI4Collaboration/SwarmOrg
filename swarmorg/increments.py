@@ -5,28 +5,18 @@ import json
 from pathlib import Path
 
 
-_BASELINES_PATH = Path(__file__).with_name("baselines.json")
-_BASELINES_CACHE: tuple[tuple[int, int, int], dict, str] | None = None
-
-
 def baseline_for(task, task_sha256):
     """Offline calibration only. A different objective cannot reuse a threshold."""
-    global _BASELINES_CACHE
-    st = _BASELINES_PATH.stat()
-    stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
-    if _BASELINES_CACHE is None or _BASELINES_CACHE[0] != stamp:
-        raw = _BASELINES_PATH.read_bytes()
-        table = json.loads(raw)
-        if table.get("schema") != "swarmorg-baselines-v1":
-            raise ValueError("Unknown baseline schema")
-        _BASELINES_CACHE = (stamp, table, sha256(raw).hexdigest())
-    _, table, table_sha256 = _BASELINES_CACHE
+    raw = Path(__file__).with_name("baselines.json").read_bytes()
+    table = json.loads(raw)
+    if table.get("schema") != "swarmorg-baselines-v1":
+        raise ValueError("Unknown baseline schema")
     ref = table["references"].get(task)
     if ref is None:
         return None
     if ref["task_sha256"] != task_sha256:
         raise ValueError(f"Baseline does not match {task}")
-    return {**ref, "table_sha256": table_sha256}
+    return {**ref, "table_sha256": sha256(raw).hexdigest()}
 
 
 def signed_gain(before, after, direction):

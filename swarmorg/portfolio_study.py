@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 from copy import deepcopy
+from functools import cache
 import fcntl
 import gzip
 import json
@@ -35,7 +36,7 @@ def _base(cfg, aliases, repeats, seed):
     return settings.select_portfolio_models(cfg, aliases)
 
 
-def _block(base, model, projects, rep, sizes, jobs, arm_order):
+def _block(base, model, projects, rep, sizes, jobs, arm_order, *, hash_source=run.file_sha256):
     ids, registrations = {}, {}
     for arm, population in sizes.items():
         c = deepcopy(base)
@@ -43,14 +44,16 @@ def _block(base, model, projects, rep, sizes, jobs, arm_order):
         if arm == "solo":
             settings.set_solo(c)
             c["focused"]["populations"] = [1]
-        rows = run.build_suite_plan(cfg=c, models=[model], populations=[population], repeats=rep, tasks=projects)
+        rows = run.build_suite_plan(cfg=c, models=[model], populations=[population], repeats=rep, tasks=projects,
+                                    hash_source=hash_source)
         row = rows[-1]
         ident = ids[arm] = row["cohort_id"]
         if ident in jobs:
             raise ValueError("Duplicate portfolio job")
         inp = materials(c, population)
         registrations[arm] = {
-            "matrix_sha256": run._matrix_digest(c), "prompt_sha256": evidence.json_digest(inp["prompts"]),
+            "matrix_sha256": run._matrix_digest(c, hash_source=hash_source),
+            "prompt_sha256": evidence.json_digest(inp["prompts"]),
             "tools_sha256": evidence.json_digest(run.cohort_tools(c)), "opening_sha256": inp["opening_sha256"],
         }
         jobs[ident] = (c, row)
@@ -77,6 +80,7 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
     repeats = repeats or base["repeats"]
     rng = random.Random(seed)
     jobs, blocks = {}, []
+    hash_source = cache(run.file_sha256)
     for model in selection:
         # Rotate the order of execution across bundles, so each arm appears
         # twice in each slot per model and repetition. Team prompts see no arm labels.
@@ -88,7 +92,7 @@ def plan_main(cfg, aliases, *, bundles, seed, repeats=None):
             for rep in range(1, repeats + 1):
                 shift = (index + rep - 1) % len(arms)
                 order = arms[shift:] + arms[:shift]
-                block = _block(base, model, projects, rep, sizes, jobs, order)
+                block = _block(base, model, projects, rep, sizes, jobs, order, hash_source=hash_source)
                 blocks.append(dict(block, bundle=index + 1))
                 projects = projects[1:] + projects[:1]
     rng.shuffle(blocks)

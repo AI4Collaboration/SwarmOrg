@@ -400,6 +400,7 @@ def replay_journal_costs(
     *,
     keep_submissions: set[str] | None = None,
     price_table: dict[str, Any] | Path | str | None = None,
+    track_curve: bool = True,
 ) -> dict[str, Any]:
     """Replay ``progress.jsonl`` to stamp exact cumulative token & USD trajectories.
 
@@ -493,9 +494,9 @@ def replay_journal_costs(
                     "candidate_sha256": row.get("candidate_sha256"),
                     "text": row.get("text"),
                 }
-            elif phase == "delivered" and jid:
+            elif phase == "delivered" and jid and track_curve:
                 by_job[jid] = _snapshot(int(row["elapsed_ms"]))
-        else:
+        elif track_curve:
             digest = row.get("candidate_sha256")
             if row.get("text") is not None:
                 if digest in seen_single:

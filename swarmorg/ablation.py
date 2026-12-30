@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cache
 import fcntl
 import hashlib
 import json
@@ -49,12 +50,13 @@ def plan_arms(cfg, root, aliases, *, tasks=None, populations=None, repeats=None,
         repeats = 1
         tasks = tasks or list(TASKS[:1])
     arms, matrices = {}, {}
+    hash_source = cache(run.file_sha256)
     for turns in limits:
         arm_cfg = {**cfg, "max_turns_per_agent": turns}
         rows = run.build_suite_plan(cfg=arm_cfg, models=models, tasks=tasks,
-                                    populations=populations, repeats=repeats)
+                                    populations=populations, repeats=repeats, hash_source=hash_source)
         arms[turns] = Arm(arm_cfg, rows, root / f"t{turns}")
-        matrices[str(turns)] = run._matrix_digest(arm_cfg)
+        matrices[str(turns)] = run._matrix_digest(arm_cfg, hash_source=hash_source)
     pairs = []
     for a, b in zip(*(arm.rows for arm in arms.values()), strict=True):
         if any(a[k] != b[k] for k in ("model_cfg", "task", "population", "repeat")):

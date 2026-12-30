@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import cache
 import fcntl
 from importlib import import_module
 import inspect
@@ -134,7 +135,8 @@ def _build(design, selected=None, seeds=None):
     phase, config, bundles, models, sizes, seeds, graders = _design(Path(design), selected, seeds)
     # Capacity is a registered function of N. Solo has no peer resources.
     # Rotate the launch order across model/bundle pairs, never the tasks across N.
-    cells, configs, cache = [], {}, {}
+    cells, configs, cache_map = [], {}, {}
+    hash_source = cache(run.file_sha256)
     for repeat, seed in enumerate(seeds):
         rotation = sizes.copy()
         random.Random(seed).shuffle(rotation)
@@ -144,18 +146,18 @@ def _build(design, selected=None, seeds=None):
                 offset = (m * len(bundles) + bundle - 1) % len(sizes)
                 for n in rotation[offset:] + rotation[:offset]:
                     key = (repeat, bundle, n)
-                    if key not in cache:
+                    if key not in cache_map:
                         cfg = environment._config(tasks, config, n)
                         cfg["portfolio"]["workers"] = _graders(graders, n)
-                        cache[key] = cfg, _inputs(cfg, n)
-                    cfg, inputs = cache[key]
+                        cache_map[key] = cfg, _inputs(cfg, n)
+                    cfg, inputs = cache_map[key]
                     arm = cfg["interaction_arm"]
                     name = f"{phase}-s{seed}-p{bundle:02d}-{model}-n{n}-{arm}"
                     tag = dict(id=name, phase=phase, model=model, seed=seed, bundle=bundle,
                                population=n, arm=arm, tasks=tasks.copy(), graders=cfg["portfolio"]["workers"])
                     c = dict(cfg, size_cell=tag)
                     configs[name] = c
-                    cells.append(dict(**tag, **inputs, matrix_sha256=run._matrix_digest(c)))
+                    cells.append(dict(**tag, **inputs, matrix_sha256=run._matrix_digest(c, hash_source=hash_source)))
     plan = dict(schema="swarmorg-size-v2", phase=phase, populations=sizes, models=models, graders=graders,
                 seeds=seeds, bundles=bundles, turns=50, seconds=7200,
                 population_roles={str(n): portfolio.population_role(n) for n in sizes},
@@ -547,8 +549,8 @@ def main(*, research_mode=False):
                                            tie_break=args.tie_break, astra_round=args.astra_round) if research_mode
                              else _build(args.design, args.selected, args.seeds))
         _check_max_population(manifest, args.max_population)
-        StepLimits(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),
-                   args.rpm, args.model_limit)
+        StepLimits.validate_overrides(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),
+                                      args.rpm, args.model_limit)
         if args.execute:
             report = asyncio.run(_collect(args.agent, _root(args.out), manifest, configs,
                                           max_inflight=args.max_inflight, rpm=args.rpm,

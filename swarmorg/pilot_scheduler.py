@@ -8,7 +8,6 @@ import os
 import re
 
 from swarmorg import run
-from swarmorg.client import RequestWindow, RunBudget
 from swarmorg.pilot_timing import waiting
 
 
@@ -59,9 +58,10 @@ def stage_capacity(cells, configs, budget, pool, max_active_members=None):
 class StepLimits:
     """One rolling window per model plus a shared window across all active teams."""
 
-    def __init__(self, models, max_inflight, rpm, overrides, *, client_limit=None):
-        self.shared = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm)
-        self.budget = RunBudget(gateway=self.shared)
+    @staticmethod
+    def validate_overrides(models, max_inflight, rpm, overrides):
+        if type(max_inflight) is not int or max_inflight < 1 or type(rpm) is not int or rpm < 0:
+            raise ValueError("Expected positive inflight limits and nonnegative integer RPM/TPM limits")
         settings = {}
         for value in overrides:
             name, _, limits = value.partition("=")
@@ -69,6 +69,14 @@ class StepLimits:
             if not match or name not in models or name in settings:
                 raise ValueError("Use --model-limit MODEL=INFLIGHT[,RPM] once per registered model")
             settings[name] = int(match[1]), int(match[2] or 0)
+        return settings
+
+    def __init__(self, models, max_inflight, rpm, overrides, *, client_limit=None):
+        from swarmorg.client import RequestWindow, RunBudget
+
+        settings = self.validate_overrides(models, max_inflight, rpm, overrides)
+        self.shared = RequestWindow(max_inflight=max_inflight, rpm_limit=rpm)
+        self.budget = RunBudget(gateway=self.shared)
         self.local = {}
         for name in models:
             ceiling, rate = settings.get(name, (max_inflight, 0))

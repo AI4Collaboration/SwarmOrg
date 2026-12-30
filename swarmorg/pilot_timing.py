@@ -2,11 +2,17 @@
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from math import isfinite
+from math import ceil, isfinite
+from statistics import median
 from time import monotonic_ns
 
-from swarmorg.feedback import summary
 from swarmorg.portfolio import population_role, separate_check
+
+
+def summary(values):
+    xs = sorted(values)
+    return {"n": len(xs), "median": median(xs) if xs else None,
+            "p90": xs[ceil(.9 * len(xs)) - 1] if xs else None}
 
 
 _current = ContextVar("swarmorg_step", default=None)

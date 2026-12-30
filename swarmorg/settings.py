@@ -9,16 +9,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 from swarmorg import prompt_cache
-from swarmorg.client import ChatClient, RequestWindow, RunBudget
 from swarmorg.identity import validate_deployments
 from swarmorg.scoring import unique_fields
 
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-_STUDY_PATH = Path(__file__).with_name("config.json")
-_DEFAULTS_PATH = Path(__file__).with_name("inputs") / "runner-defaults.json"
-_CONFIG_CACHE: tuple[tuple[int, ...], dict[str, Any], dict[str, Any]] | None = None
 
 
 def _expand(obj: Any) -> Any:
@@ -31,10 +27,11 @@ def _expand(obj: Any) -> Any:
 
 def _runner_config(study):
     """Keep earlier schedules reproducible without duplicating deployment IDs."""
-    cfg = json.loads(_DEFAULTS_PATH.read_bytes(), object_pairs_hook=unique_fields) | deepcopy(study)
+    path = Path(__file__).with_name("inputs") / "runner-defaults.json"
+    cfg = json.loads(path.read_bytes(), object_pairs_hook=unique_fields) | study
     cfg["research"] = study["research"] | cfg.pop("archived_pilots")
     # The generic runner uses a smaller catalog and opts into extra models by design.
-    models = deepcopy(study["models"])
+    models = study["models"].copy()
     cfg["portfolio_extra_models"] = {a: models.pop(a) for a in cfg["portfolio_extra_models"]}
     ablation = cfg["turn_ablation"]
     ablation["extra_models"] = {a: models.pop(a) for a in ablation["extra_models"]}
@@ -42,21 +39,9 @@ def _runner_config(study):
     return cfg
 
 
-def _base_config() -> tuple[dict[str, Any], dict[str, Any]]:
-    global _CONFIG_CACHE
-    st_study, st_defaults = _STUDY_PATH.stat(), _DEFAULTS_PATH.stat()
-    stamp = (
-        st_study.st_ino, st_study.st_size, st_study.st_mtime_ns,
-        st_defaults.st_ino, st_defaults.st_size, st_defaults.st_mtime_ns,
-    )
-    if _CONFIG_CACHE is None or _CONFIG_CACHE[0] != stamp:
-        study = json.loads(_STUDY_PATH.read_bytes(), object_pairs_hook=unique_fields)
-        _CONFIG_CACHE = (stamp, study, _runner_config(study))
-    return _CONFIG_CACHE[1], deepcopy(_CONFIG_CACHE[2])
-
-
 def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) -> dict[str, Any]:
-    study, cfg = _base_config()
+    study = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
+    cfg = _runner_config(study)
     if for_portfolio:
         # A partial overrides file must not silently enable topic tools.
         # Explicit legacy comparisons can still set comms.minimal to false.
@@ -233,16 +218,36 @@ def validate_limits(cfg):
             raise ValueError("Expected an HTTP(S) API base URL without credentials, query or fragment")
         if url.port == 0:
             raise ValueError("Invalid API port")
-    make_budget(cfg)
+    _validate_budget_and_gateway(cfg)
     return min(sched["max_concurrent_agents"], sched["max_agents_per_model"])
 
 
-def make_budget(cfg: dict) -> RunBudget:
+def _validate_budget_and_gateway(cfg: dict) -> tuple[int, float, dict]:
     tokens = cfg.get("max_run_tokens", 0)
     cost = cfg.get("max_run_cost_usd", 0)
     if type(tokens) is not int or type(cost) not in (int, float):
         raise ValueError("Expected an integer token limit and a numeric USD limit")
-    return RunBudget(tokens, cost, gateway=RequestWindow(**cfg["gateway_limits"]))
+    if tokens < 0 or not math.isfinite(cost) or cost < 0:
+        raise ValueError("Run limits must be finite and non-negative")
+    gl = cfg["gateway_limits"]
+    if not isinstance(gl, dict) or set(gl) - {"max_inflight", "initial_inflight", "rpm_limit", "tpm_limit"}:
+        raise ValueError("Invalid gateway_limits settings")
+    max_inf = gl.get("max_inflight")
+    init_inf = gl.get("initial_inflight")
+    rpm = gl.get("rpm_limit", 0)
+    tpm = gl.get("tpm_limit", 0)
+    if (type(max_inf) is not int or max_inf < 1
+            or (init_inf is not None and (type(init_inf) is not int or init_inf < 1))
+            or any(type(n) is not int or n < 0 for n in (rpm, tpm))):
+        raise ValueError("Expected positive inflight limits and nonnegative integer RPM/TPM limits")
+    return tokens, float(cost), gl
+
+
+def make_budget(cfg: dict):
+    from swarmorg.client import RequestWindow, RunBudget
+
+    tokens, cost, gl = _validate_budget_and_gateway(cfg)
+    return RunBudget(tokens, cost, gateway=RequestWindow(**gl))
 
 
 def pacing(cfg: dict, model: dict) -> dict:
@@ -253,7 +258,9 @@ def pacing(cfg: dict, model: dict) -> dict:
     }
 
 
-def make_client(cfg: dict, model: dict, key: str, budget: RunBudget) -> ChatClient:
+def make_client(cfg: dict, model: dict, key: str, budget):
+    from swarmorg.client import ChatClient
+
     return ChatClient(
         api_base=cfg["api_base"], api_key=key, model_id=model["model_id"],
         max_retries=cfg["max_retries"], request_timeout=cfg["request_timeout_seconds"], budget=budget,

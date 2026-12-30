@@ -117,7 +117,7 @@ class SwarmOrgUnitTests(unittest.TestCase):
                 self.wfile.write(json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}}], "usage": {"total_tokens": 20, "cost": 0.5}}).encode())
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), StrictHandler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         try:
             async def _go():
                 cli = ChatClient(api_base=f"http://127.0.0.1:{srv.server_port}/v1", api_key="k", model_id="m", max_retries=5, max_run_cost_usd=0.25)
@@ -232,7 +232,7 @@ class SwarmOrgDockerIntegrationTests(unittest.TestCase):
                                                       "cost": 0.0001}}).encode())
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), MockAPI)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         try:
             cfg = load_config()
             cfg.update({"api_base": f"http://127.0.0.1:{srv.server_port}/v1", "max_turns_per_agent": 2, "thinking_level": "none", "cohort_seconds": 120})

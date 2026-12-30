@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter, defaultdict, deque
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from functools import cache
 import fcntl
 import hashlib
 import json
@@ -16,10 +17,6 @@ import time
 from typing import Any
 
 from swarmorg import evidence, portfolio, prompt_cache, settings
-from swarmorg.evaluation_queue import queue_tools
-from swarmorg.analyze import analyze_cohort
-from swarmorg.client import ChatClient, FatalProviderError, RequestWindow, RunBudget
-from swarmorg.cohort import finish_io, run_agents
 from swarmorg.comms import comms_tools
 from swarmorg.evidence import archive_cohort, file_sha256, verified_archive_digest, write_json as _write_json
 from swarmorg.identity import response_ids
@@ -31,6 +28,26 @@ from swarmorg.settings import load_config, resolve_api_key, select_models
 from swarmorg.tasks import TASKS, build_cohort_inputs
 from swarmorg.telemetry import performance
 from swarmorg.timeline import CLOCK, TIMELINE, Timeline
+
+
+def __getattr__(name: str):
+    if name == "ChatClient":
+        from swarmorg.client import ChatClient
+        return ChatClient
+    if name == "analyze_cohort":
+        from swarmorg.analyze import analyze_cohort
+        return analyze_cohort
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+async def finish_io(awaitable):
+    """Don't tear down a sandbox or release the output lock while a worker still writes."""
+    worker = asyncio.ensure_future(awaitable)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -131,6 +148,7 @@ def _matrix_digest(cfg, *, hash_source=file_sha256):
                 study_settings["size_cell"] = cfg["size_cell"]
         else:
             study_settings["service_tier"] = "default"
+        from swarmorg.evaluation_queue import queue_tools
         study_settings["queue_tools"] = queue_tools(objective, messaging=cfg["comms"]["mode"] == "native")
         inputs.extend(hash_source(Path(__file__).with_name(f)) for f in (
             "portfolio.py", "evaluation_queue.py", "progress.py", "scoring.py", "eval_worker.py",
@@ -148,7 +166,7 @@ def _cohort_id(matrix_digest, model_id, task, pop, repeat):
 
 def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
                      tasks: list[str] | None = None, populations: list[int] | None = None,
-                     repeats: int | None = None) -> list[dict]:
+                     repeats: int | None = None, hash_source=None) -> list[dict]:
     suite = cfg["default_suite"] if suite is None else suite
     repeats = cfg["repeats"] if repeats is None else repeats
     if suite != "focused":
@@ -189,7 +207,7 @@ def build_suite_plan(*, cfg: dict, models: list[dict], suite: str | None = None,
     if joint and tasks is not None and list(joint["projects"]) != tasks:
         raise ValueError("Task selection differs from the registered portfolio")
     mode = cfg["comms"]["mode"]
-    matrix_digest = _matrix_digest(cfg)
+    matrix_digest = _matrix_digest(cfg, hash_source=hash_source or cache(file_sha256))
     rows = []
     for repeat in range(1, repeats + 1):
         for n in sizes:
@@ -275,7 +293,11 @@ def cohort_tools(cfg):
         bash["description"] += " " + portfolio.ASYNC_SHELL_INFO
     minimal = settings.minimal_comms(cfg)
     messaging = comms_tools(minimal=minimal) if cfg["comms"]["mode"] == "native" else []
-    extra = queue_tools(joint, messaging=bool(messaging)) if joint else []
+    if joint:
+        from swarmorg.evaluation_queue import queue_tools
+        extra = queue_tools(joint, messaging=bool(messaging))
+    else:
+        extra = []
     return [{"type": "function", "function": t} for t in [bash, *messaging, *extra]]
 
 
@@ -307,8 +329,10 @@ def _limit_response_bash(execute, seconds):
 
 
 async def run_cohort(*, task_id: str, population: int, model_cfg: dict[str, Any], cfg: dict[str, Any],
-                     api_key: str, out_dir: Path, client: ChatClient | None = None, repeat: int = 1,
+                     api_key: str, out_dir: Path, client: Any = None, repeat: int = 1,
                      sandbox_budget: int | None = None) -> dict[str, Any]:
+    from swarmorg.cohort import run_agents
+
     if cfg["max_turns_per_agent"] <= 0 or cfg["cohort_seconds"] <= 0 or cfg["cohort_idle_seconds"] <= 0:
         raise ValueError("Turn and time limits must be positive")
     tools = cohort_tools(cfg)
@@ -418,7 +442,8 @@ def _analyze_archives(root: Path, *, audit_turns: bool = False):
             rows.append(cached[verified_archive_digest(arc)])
         else:
             # analyze_cohort verifies the archive before reading any of its evidence.
-            rows.append({**analyze_cohort(arc, include_scores=True, audit_turns=audit_turns), "analyzer_sha256": version})
+            from swarmorg import run as _self_mod
+            rows.append({**_self_mod.analyze_cohort(arc, include_scores=True, audit_turns=audit_turns), "analyzer_sha256": version})
     evidence.validate_report(rows)
     if rows != previous:
         _write_json(output, rows)
@@ -427,8 +452,8 @@ def _analyze_archives(root: Path, *, audit_turns: bool = False):
 @dataclass
 class Invocation:
     """Pacing and spend persist across matrices. Model histories and usage reports stay separate."""
-    budget: RunBudget
-    windows: dict[str, RequestWindow] = field(default_factory=dict)
+    budget: Any
+    windows: dict[str, Any] = field(default_factory=dict)
 
     def client(self, cfg, model, api_key):
         client = settings.make_client(cfg, model, api_key, self.budget)
@@ -491,10 +516,12 @@ def _memory_plan(cfg, populations, *, docker=False, budget_mb=None):
 
 
 async def _execute(rows, plan: _Plan, cfg, api_key, out_root, *, image_id: str | None = None, invocation=None):
+    from swarmorg.client import FatalProviderError
+
     sched, arch = cfg["scheduler"], cfg["archiving"]
     invocation = invocation or Invocation(settings.make_budget(cfg))
     budget = invocation.budget
-    clients: dict[str, ChatClient] = {}
+    clients: dict[str, Any] = {}
     queues = defaultdict(deque)
     to_seal = deque()
     in_progress = {}

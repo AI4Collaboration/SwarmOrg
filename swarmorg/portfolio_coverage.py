@@ -3,6 +3,7 @@ import argparse
 import asyncio
 from collections import Counter
 from copy import deepcopy
+from functools import cache
 import json
 from pathlib import Path
 import time
@@ -44,6 +45,7 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
         raise ValueError("Invalid diagnostic concurrency")
     base["focused"]["populations"] = [n]
     blocks, jobs = [], {}
+    hash_source = cache(run.file_sha256)
     for i, (projects, w) in enumerate(zip(bundles, widths, strict=True)):
         c = deepcopy(base)
         c.update(interaction_arm=ARM, portfolio_tasks=projects.copy())
@@ -51,12 +53,14 @@ def plan_coverage(cfg, aliases, bundles, workers=None, *, parallel=1, inline_bri
         for field in ("targets", "release_seconds"):
             c["portfolio"][field] = {k: v for k, v in c["portfolio"][field].items() if k in projects}
         model = models[i % len(models)]
-        row, = run.build_suite_plan(cfg=c, models=[model], tasks=projects, populations=[n], repeats=1)
+        row, = run.build_suite_plan(cfg=c, models=[model], tasks=projects, populations=[n], repeats=1,
+                                    hash_source=hash_source)
         ident = row["cohort_id"]
         if ident in jobs:
             raise ValueError("Duplicate coverage cohort")
         inp = study.materials(c, n)
-        hashes = dict(matrix_sha256=run._matrix_digest(c), tools_sha256=evidence.json_digest(run.cohort_tools(c)),
+        hashes = dict(matrix_sha256=run._matrix_digest(c, hash_source=hash_source),
+                      tools_sha256=evidence.json_digest(run.cohort_tools(c)),
                       prompt_sha256=evidence.json_digest(inp["prompts"]), opening_sha256=inp["opening_sha256"])
         jobs[ident] = c, row
         blocks.append(dict(name=f"{i+1:02d}-{model['alias']}", model=model["alias"], deployment=model["model_id"],
