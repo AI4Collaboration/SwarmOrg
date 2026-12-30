@@ -244,9 +244,11 @@ def main():
     if (args.prior_plan_sha256 or args.pinned_plans) and not args.astra:
         parser.error("Screen enrollment pins require --astra")
     try:
-        out = _root(args.out)
+        out = evidence.report_path(_root(args.out))
         if out.exists():
             raise FileExistsError(f"Use a fresh path to preserve earlier results: {out}")
+        if not out.parent.is_dir():
+            raise FileNotFoundError(f"Missing output directory: {out.parent}")
         roots = [_root(r) for r in args.batches]
         pins = json.loads(args.pinned_plans.read_bytes()) if args.pinned_plans else None
         result = astra_report(roots, args.prior_plan_sha256, pins) if args.astra else report(roots)

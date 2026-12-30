@@ -63,11 +63,12 @@ def gain(base, result, direction):
     diff = finite_display(delta)
     pct = finite_display(100*delta/abs(a)) if a else None
     if delta and base["exact"].startswith("sqrt("):
-        if diff is None or base["value"] is None or result["value"] is None:
+        denom = (base["value"] + result["value"]) if (base["value"] is not None and result["value"] is not None) else 0.0
+        if diff is None or not denom:
             diff = pct = None
         else:
-            diff /= base["value"] + result["value"]
-            pct = 100*diff/base["value"] if a else None
+            diff /= denom
+            pct = 100 * diff / abs(base["value"]) if base["value"] else None
     ratio = score_ratio(a, b, direction, squared=base["exact"].startswith("sqrt("))
     return dict(baseline=base["exact"], swarm=result["exact"], gain=diff,
                 uplift_pct=pct, ratio=finite_display(ratio) if ratio is not None else None,
@@ -149,7 +150,7 @@ def sensitivity(plans, runs, pairs):
                         continue
                     scores = sorted((endpoint[n] for n in sizes), key=lambda r: Fraction(r["key"]))
                     change = gain(scores[-1], scores[0], "minimize")
-                    target[model] = change["uplift_pct"] or 0
+                    target[model] = 0 if change["outcome"] == "tie" else change["uplift_pct"]
                     span[model] = change["gain"]
                     if change["outcome"] == "tie":
                         tied.append(model)
@@ -158,12 +159,12 @@ def sensitivity(plans, runs, pairs):
                          tied_models=ties, tied_swarm_models=swarm_ties,
                          spread_by_model=spans, swarm_spread_by_model=swarm_spans,
                          swarm_spread_pct_by_model=swarm_spreads,
-                         flat_swarm_models=[m for m, spread in swarm_spreads.items() if spread <= 0.1],
+                         flat_swarm_models=[m for m, spread in swarm_spreads.items() if spread is not None and spread <= 0.1],
                          distinct_scores=len({r["best"]["key"] for r in verified}),
                          improved_after_first=sum(len(r["best_so_far"]) > 1 for r in verified),
                          full_outcomes=dict(Counter(p["full"]["outcome"] for p in pairs if p["task"] == task)),
                          spread_pct_by_model=spreads,
-                         flat_models=[m for m, spread in spreads.items() if spread <= 0.1])
+                         flat_models=[m for m, spread in spreads.items() if spread is not None and spread <= 0.1])
     return out
 
 
@@ -231,9 +232,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        out = _root(args.out)
+        out = evidence.report_path(_root(args.out))
         if out.exists():
             raise FileExistsError(f"Use a fresh report path to keep earlier results: {out}")
+        if not out.parent.is_dir():
+            raise FileNotFoundError(f"Missing output directory: {out.parent}")
         results = report(_root(args.sealed), args.owner, terra_fast=args.terra_fast)
         evidence.write_json(out, results)
     except (ValueError, OSError, tarfile.TarError) as exc:

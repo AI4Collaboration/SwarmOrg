@@ -74,3 +74,44 @@ class TaskSelection(unittest.TestCase):
         for order in (tasks[:-1], tasks + ["1"]):
             with self.assertRaises(ValueError):
                 select(order, decisions)
+
+    def test_replay_verifies_digests_references_and_rejects_symlinks_or_duplicates(self):
+        from hashlib import sha256
+        import json
+        from pathlib import Path
+        import tempfile
+        from swarmorg.research_scoring import parse_candidate
+        from swarmorg.task_selection import replay
+
+        task = "open-erdos-autocorrelation"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "witnesses").mkdir()
+            (root / "references").mkdir()
+            events = []
+            for count, weights in ((10, [100, 1]), (128, [20, 1]), (256, [10, 1])):
+                raw = json.dumps({"weights": weights}).encode()
+                digest = sha256(raw).hexdigest()
+                (root / "witnesses" / f"{digest}.json").write_bytes(raw)
+                events.append([digest, count])
+            (root / "references" / f"{task}.json").write_text(json.dumps({"weights": [1, 1]}), encoding="utf-8")
+            (root / "order.json").write_text(json.dumps([task]), encoding="utf-8")
+            primary = dict(model="astra", seed=7281, population=16, responses=256, direction="minimize", events=events)
+            (root / "primaries.json").write_text(json.dumps({task: primary}), encoding="utf-8")
+            out = replay(root, {task: "minimize"}, parse_candidate)
+            self.assertEqual(out["selected"], [task])
+            self.assertEqual(out["decisions"][0]["status"], "eligible")
+
+            (root / "primaries.json").write_text(
+                f'{{"{task}":{json.dumps(primary)},"{task}":{json.dumps(primary)}}}', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON field"):
+                replay(root, {task: "minimize"}, parse_candidate)
+            (root / "primaries.json").write_text(json.dumps({task: primary}), encoding="utf-8")
+            ref_path = root / "references" / f"{task}.json"
+            outside = root / "outside.json"
+            outside.write_bytes(ref_path.read_bytes())
+            ref_path.unlink()
+            ref_path.symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                replay(root, {task: "minimize"}, parse_candidate)

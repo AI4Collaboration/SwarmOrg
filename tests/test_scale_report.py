@@ -89,9 +89,21 @@ class ScaleReportTests(unittest.TestCase):
         self.assertEqual(out["author_tokens"], [2, 3])
 
     def test_ranking_keeps_ties_and_missing_scores(self):
+        from fractions import Fraction
+        from swarmorg.research_scoring import Candidate
+
         self.assertEqual(sr._ranking([event(1), event(2)], "maximize"), ((32,), (16,)))
         self.assertEqual(sr._ranking([event(1), event(2)], "minimize"), ((16,), (32,)))
         self.assertIsNone(sr._ranking([event(1), None], "maximize"))
+        s1 = {**Candidate(Fraction(49, 162), square_root=True).score(), "actor": "a", "turn": 1, "candidate_sha256": "h1"}
+        s2 = {**Candidate(Fraction(1, 2), square_root=True).score(), "actor": "b", "turn": 2, "candidate_sha256": "h2"}
+        self.assertEqual(sr._ranking([sr._short(s1), sr._short(s2)], "maximize"), ((32,), (16,)))
+        grp = [make(16, s1), make(32, s2)]
+        for r, b in zip(grp, (s1, s2), strict=True):
+            r["group_tokens"] = r["author_tokens"] = [10]
+            r["response_prefix"] = r["author_prefix"] = [dict(best=sr._short(b))]
+        sens = sr.turn_sensitivity(grp, 1)
+        self.assertEqual((sens[0]["same_ranking"], sens[0]["at_final"]), (1, 2))
         with self.assertRaises(ValueError):
             sr.block([])
 

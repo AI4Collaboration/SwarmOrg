@@ -276,9 +276,13 @@ def analyze_cohort(path: Path, *, include_scores: bool = False, audit_turns: boo
         if score_archive is None and isinstance(evaluator, BenchmarkEvaluator):
             score_archive = evaluator.private_root.with_name(evaluator.private_root.name + ".scores")
         if score_archive is not None:
-            with tarfile.open(path) as arc:
-                header = json.load(arc.extractfile("registration.json"))
-            if header["task"] == "portfolio":
+            header = None
+            with tarfile.open(path, "r|*") as arc:
+                for member in arc:
+                    if member.name.lstrip("./") == "registration.json":
+                        header = json.load(arc.extractfile(member))
+                        break
+            if header and header.get("task") == "portfolio":
                 from swarmorg.score_history import rescore
                 public, pub_jreplay = analyze_cohort(
                     path, include_scores=True, audit_turns=audit_turns,
@@ -688,7 +692,7 @@ def main() -> None:
         values = ""
         if args.score:
             p = r["progress"]
-            best_val = p["best"]["value"] if p["best"] else p.get("team_score")
+            best_val = (p["best"]["value"] if p["best"]["value"] is not None else p["best"].get("exact")) if p["best"] else p.get("team_score")
             value = best_val if best_val is not None else "—"
             summary = p.get("incremental")
             if summary is None and p.get("suite") == "research-v1":
@@ -717,7 +721,7 @@ def main() -> None:
             c = b["communication"] or {}
             values += (f" {r['reason']} | {b['median_turns']:g}/{b['max_turns_per_agent']} | {b['stopped_by_cap']} |"
                        f" {c.get('capped_on_fresh_read', '—')} | {c.get('read_send_new_read_with_followup', '—')} |")
-        if r["task"] == "portfolio" and r["N"] == 1:
+        if r["N"] == 1 and "population_role" in r:
             network = f"{r['population_role']} | — | — | — | —"
         else:
             network = (f"{r['comms_mode']} | {r['total_msgs']} | {r['channels_created']} | "

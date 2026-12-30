@@ -31,7 +31,16 @@ def _budget(run, axis, limit):
 
 def _short(event):
     if event:
-        return {k: event[k] for k in ("exact", "value", "actor", "turn", "candidate_sha256")}
+        return {k: event[k] for k in ("key", "exact", "value", "actor", "turn", "candidate_sha256") if k in event}
+
+
+def _event_key(event):
+    if "key" in event:
+        return Fraction(event["key"])
+    exact = event["exact"]
+    if exact.startswith("sqrt(") and exact.endswith(")"):
+        return Fraction(exact[5:-1])
+    return Fraction(exact)
 
 
 def _change(left, right, direction):
@@ -142,7 +151,7 @@ def _ranking(values, direction):
     """Keep all ties. A missing construction never counts as a last-place score."""
     if not all(values):
         return None
-    keys = [Fraction(v["exact"]) for v in values]
+    keys = [_event_key(v) for v in values]
     return tuple(tuple(n for n, value in zip(SIZES, keys) if value == key)
                  for key in sorted(set(keys), reverse=direction == "maximize"))
 
@@ -165,7 +174,7 @@ def turn_sensitivity(runs, turns):
                     prefix = run[axis][i]["best"]
                     before.append(prefix)
                     final.append(run["best"])
-                    if prefix is not None and Fraction(prefix["exact"]) == Fraction(run["best"]["exact"]):
+                    if prefix is not None and _event_key(prefix) == _event_key(run["best"]):
                         counts["at_final"] += 1
                     if run[metric] is None:
                         tokens = None
@@ -225,9 +234,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        out = _root(args.out)
+        out = evidence.report_path(_root(args.out))
         if out.exists():
             raise FileExistsError(f"Use a fresh report path to keep earlier results: {out}")
+        if not out.parent.is_dir():
+            raise FileNotFoundError(f"Missing output directory: {out.parent}")
         results = report(_root(args.sealed))
         evidence.write_json(out, results)
     except (ValueError, OSError, tarfile.TarError) as exc:

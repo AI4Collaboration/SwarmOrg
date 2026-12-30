@@ -353,6 +353,33 @@ class ResearchMeasures(unittest.TestCase):
         self.assertEqual(gain(small, large, "maximize")["ratio"], 2)
         self.assertEqual(gain(large, small, "maximize")["ratio"], .5)
         self.assertEqual(gain(large, small, "maximize")["gain"], -.25)
+        # Subnormal/underflowed sqrt keys keep exact outcome ordering without ZeroDivisionError.
+        tiny_a = Candidate(Fraction(1, 10**800), square_root=True).score()
+        tiny_b = Candidate(Fraction(4, 10**800), square_root=True).score()
+        self.assertEqual(tiny_a["value"], 0.0)
+        underflow = gain(tiny_a, tiny_b, "maximize")
+        self.assertEqual(underflow["outcome"], "win")
+        self.assertIsNone(underflow["gain"])
+        self.assertIsNone(underflow["uplift_pct"])
+        self.assertEqual(underflow["ratio"], 2.0)
+
+    def test_nonzero_spread_reaching_zero_or_overflow_is_never_marked_flat(self):
+        task = "navier-stokes-enstrophy"
+        plan = dict(tasks=[task], populations=[1, 4, 8, 16, 32], models=["astra", "sol"])
+        runs = {}
+        for n, val in zip(plan["populations"], (Fraction(-1, 100), 0, 0, 0, 0)):
+            runs[("astra", n)] = dict(task=task, model="astra", population=n,
+                                      best=Candidate(Fraction(val)).score(), best_so_far=[{}])
+        for n, val in zip(plan["populations"], (-10**950, 1, 1, 1, 1)):
+            runs[("sol", n)] = dict(task=task, model="sol", population=n,
+                                    best=Candidate(Fraction(val)).score(), best_so_far=[{}])
+        diag = research_report.sensitivity([plan], runs, [])[task]
+        self.assertEqual(diag["flat_models"], [])
+        self.assertEqual(diag["tied_models"], [])
+        self.assertIsNone(diag["spread_pct_by_model"]["astra"])
+        self.assertAlmostEqual(diag["spread_by_model"]["astra"], 0.01)
+        self.assertIsNone(diag["spread_pct_by_model"]["sol"])
+        self.assertIsNone(diag["spread_by_model"]["sol"])
 
     def test_snapshot_tampering_is_rejected(self):
         header = dict(schema=PROTOCOL, task="navier-stokes-kato-3d", objective=OBJECTIVES["navier-stokes-kato-3d"].metadata())
@@ -360,3 +387,56 @@ class ResearchMeasures(unittest.TestCase):
                 dict(actor="A", turn=1, elapsed_ms=2, candidate_sha256=sha256(b"{}").hexdigest(), text="[]")]
         with self.assertRaisesRegex(ValueError, "checksum"):
             score_progress(io.BytesIO(b"\n".join(json.dumps(r).encode() for r in data)))
+
+    def test_analyze_cli_formats_research_solo_baseline_and_extreme_exact_score(self):
+        import gzip
+        from swarmorg import analyze, evidence
+        from swarmorg.progress import JOURNAL
+        from swarmorg.timeline import TIMELINE
+
+        task = "lennard-jones-98"
+        plan, configs = research.build("ayush", terra_fast=True)
+        cell = next(c for c in plan["cells"] if c["population"] == 1)
+        cfg = dict(configs[cell["id"]], research_task=task,
+                   size_cell=dict(cell, tasks=[task], id="fixture-lj-solo"))
+        data = research.inputs_for(cfg, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "solo"
+            (src / "transcripts").mkdir(parents=True)
+            reg = run._registration(data, cfg, run.select_models(cfg)[0], {"image_id": "img"}, run.cohort_tools(cfg), 1)
+            (src / "registration.json").write_text(json.dumps(reg))
+            extreme = json.dumps({"points": [[0, 0, 0], ["1e-80", 0, 0]] + [[i, 0, 0] for i in range(2, 98)]})
+            journal_rows = [
+                dict(schema=PROTOCOL, task=task, objective=OBJECTIVES[task].metadata(), elapsed_ms=0),
+                dict(actor="Research01", turn=1, elapsed_ms=1, response_tokens=20),
+                dict(actor="Research01", turn=1, elapsed_ms=2, error=None,
+                     candidate_sha256=sha256(extreme.encode()).hexdigest(), text=extreme),
+            ]
+            (src / JOURNAL).write_text("\n".join(json.dumps(r) for r in journal_rows) + "\n")
+            exit_detail = {"seq": 2, "elapsed_ns": 2000, "turn": 1, "reason": "final_answer", "messages_at_exit": 0}
+            (src / TIMELINE).write_text(
+                json.dumps({"seq": 1, "elapsed_ns": 1000, "turn": 1, "actor": "Research01", "event": "response"}) + "\n"
+                + json.dumps({**exit_detail, "actor": "Research01", "event": "exit"}) + "\n"
+            )
+            tr = [{"role": "user", "content": data["prompts"]["Research01"][0]},
+                  {"role": "assistant", "content": "Done.", "_clock": {"seq": 1, "elapsed_ns": 1000, "turn": 1}}]
+            (src / "transcripts/Research01.json.gz").write_bytes(gzip.compress(json.dumps(tr).encode()))
+            (src / "comms.json.gz").write_bytes(gzip.compress(b'{"messages":[],"receipts":[]}'))
+            (src / "final_state.json.gz").write_bytes(gzip.compress(b'{"project":{}}'))
+            (src / "project.tar.gz").write_bytes(gzip.compress(bytes(32)))
+            (src / "summary.json").write_text(json.dumps({
+                "complete": True, "reason": "all_finished", "population": 1,
+                "served_models": {"external-agent": 1}, "finished": {"Research01": "final_answer"},
+                "timeline_events": 2, "exit_details": {"Research01": exit_detail},
+                "final": {"project_open_count": 0}, "usage": {"Research01": {"responses": 1, "tokens": 20}},
+            }))
+            sealed = root / "sealed"
+            evidence.archive_cohort(src, sealed, remove_source=False)
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["swarmorg-analyze", str(sealed), "--score"]), \
+                 patch("sys.stdout", out):
+                analyze.main()
+            rendered = out.getvalue()
+            self.assertIn("single-agent baseline | — | — | — | —", rendered)
+            self.assertNotIn("| — | $", rendered)

@@ -89,23 +89,32 @@ def select(order, decisions):
 
 
 def replay(folder, objectives, parse_candidate):
-    order = json.loads((folder / "order.json").read_bytes())
-    rows = json.loads((folder / "primaries.json").read_bytes())
+    from swarmorg.scoring import unique_fields
+
+    order = json.loads((folder / "order.json").read_bytes(), object_pairs_hook=unique_fields)
+    rows = json.loads((folder / "primaries.json").read_bytes(), object_pairs_hook=unique_fields)
+    if not isinstance(order, list) or not all(isinstance(t, str) for t in order) or not isinstance(rows, dict):
+        raise ValueError("Expected ordered task IDs in order.json and a mapping in primaries.json")
     decisions = {}
     for task, row in rows.items():
-        if task not in objectives or objectives[task] != row["direction"]:
+        if not isinstance(row, dict) or task not in objectives or objectives[task] != row.get("direction"):
             raise ValueError(f"Unknown task or changed objective direction for {task}")
 
         def score(digest):
-            if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            if not isinstance(digest, str) or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
                 raise ValueError("Invalid construction digest")
-            raw = (folder / "witnesses" / (digest + ".json")).read_bytes()
+            wpath = folder / "witnesses" / (digest + ".json")
+            if wpath.is_symlink():
+                raise ValueError(f"Unexpected symlink witness for {task}")
+            raw = wpath.read_bytes()
             if sha256(raw).hexdigest() != digest:
                 raise ValueError(f"Construction digest mismatch for {task}")
-            return parse_candidate(task, raw.decode()).key
+            return parse_candidate(task, raw.decode("utf-8")).key
 
         path = folder / "references" / (task + ".json")
-        ref = parse_candidate(task, path.read_text()).key if path.is_file() else None
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlink reference for {task}")
+        ref = parse_candidate(task, path.read_text(encoding="utf-8")).key if path.is_file() else None
         decisions[task] = assess(task, row, score, ref)
     return dict(selected=select(order, decisions), decisions=[decisions[t] for t in order])
 
@@ -117,7 +126,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Fixed-size calibration evidence directory")
     args = parser.parse_args()
-    result = replay(args.folder, {t: obj.direction for t, obj in CATALOG.items()}, parse_candidate)
+    try:
+        result = replay(args.folder, {t: obj.direction for t, obj in CATALOG.items()}, parse_candidate)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     print(json.dumps(result, indent=2))
 
 
