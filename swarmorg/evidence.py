@@ -18,11 +18,25 @@ from swarmorg.progress import JOURNAL, PROTOCOL, checked_outcome
 from swarmorg.timeline import CLOCK, TIMELINE
 
 
+_PACKAGE_DIR = Path(__file__).parent
+_PACKAGE_SHA256: dict[tuple[str, int, int, int], str] = {}
+
+
 def json_digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def file_sha256(p: Path) -> str:
+    if p.parent == _PACKAGE_DIR:
+        st = p.stat()
+        key = (p.name, st.st_ino, st.st_size, st.st_mtime_ns)
+        cached = _PACKAGE_SHA256.get(key)
+        if cached is not None:
+            return cached
+        with p.open("rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        _PACKAGE_SHA256[key] = digest
+        return digest
     with p.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 

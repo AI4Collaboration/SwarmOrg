@@ -11,6 +11,23 @@ import time
 
 REPO = Path(__file__).resolve().parents[1]
 _SUMMARY_RE = re.compile(r"Ran (\d+) tests? in [0-9.]+s\s*\n\s*(?:OK|FAILED)\s*(?:\(([^)]*)\))?")
+_UNIT_WEIGHTS = {
+    "tests.test_runner": 45,
+    "tests.test_handoff": 30,
+    "tests.test_portfolio": 16,
+    "tests.test_client": 14,
+    "tests.test_research": 12,
+    "tests.test_axonhub_agent": 11,
+    "tests.test_portfolio_pilot": 10,
+    "tests.test_continuous": 9,
+    "tests.test_portfolio_main": 8,
+    "tests.test_ablation": 8,
+    "tests.test_swarmorg": 7,
+    "tests.test_research_tasks": 6,
+    "tests.test_cot_monitor": 6,
+    "tests.test_prompt_cache": 5,
+    "tests.test_admission": 4,
+}
 _HEAVY = {
     "tests.test_txn_cases": 45,
     "tests.test_ale_progress": 22,
@@ -69,11 +86,7 @@ def main() -> int:
     t0 = time.perf_counter()
     workers = min(jobs, len(modules))
     def _weight(mod: str) -> int:
-        if args.docker:
-            return _HEAVY.get(mod, 1)
-        return {"tests.test_runner": 25, "tests.test_handoff": 18,
-                "tests.test_client": 8, "tests.test_portfolio": 6,
-                "tests.test_ablation": 5}.get(mod, 1)
+        return (_HEAVY if args.docker else _UNIT_WEIGHTS).get(mod, 1)
 
     if workers == 1:
         shards = [modules]

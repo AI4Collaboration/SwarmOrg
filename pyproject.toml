@@ -14,6 +14,8 @@ http2 = ["h2>=4.3,<5"]
 
 [project.scripts]
 swarmorg-run = "swarmorg.run:main"
+swarmorg-research = "swarmorg.research:main"
+swarmorg-research-report = "swarmorg.research_report:main"
 swarmorg-analyze = "swarmorg.analyze:main"
 swarmorg-ablation = "swarmorg.ablation:main"
 swarmorg-paired = "swarmorg.paired:main"

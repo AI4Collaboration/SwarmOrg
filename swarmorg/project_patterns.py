@@ -209,13 +209,14 @@ def analyze_team(reg, read):
     programs = {p for p, spec in projects.items() if spec["objective"]["verification"] == "docker_eval"}
     if len(projects) != 3 or set(projects) != set(cell["tasks"]):
         raise ValueError("Expected three registered projects")
+    progress_raw = read("progress.jsonl")
     timeline = audit_timeline(BytesIO(read("timeline.jsonl")), keep_opens=True)
     clock = {(actor, turn): seq for seq, (actor, turn, ns, call) in timeline["messages"].items()
              if call is None}
     actors = sorted(timeline["exits"])
     if len(actors) != cell["population"]:
         raise ValueError("Missing member exits")
-    jobs, sources = _jobs(read("progress.jsonl"), clock)
+    jobs, sources = _jobs(progress_raw, clock)
     if any(j["project"] not in projects for j in jobs.values()):
         raise ValueError("Unregistered project")
     work, repeats, choices, originals = {}, [], [], set()

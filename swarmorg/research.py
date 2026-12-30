@@ -184,6 +184,10 @@ def build(owner, *, terra_fast=False, scale_pilot=False, screen_pilot=None, tie_
     return plan, configs
 
 
+def main():
+    from swarmorg.portfolio_pilot import main as _pilot_main
+    _pilot_main(research_mode=True)
+
+
 if __name__ == "__main__":
-    from swarmorg.portfolio_pilot import main
-    main(research_mode=True)
+    main()

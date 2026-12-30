@@ -65,18 +65,29 @@ def _cell_files(target: Path):
         return
 
     evidence.verified_archive_digest(target, require_complete=False)
-    with tarfile.open(target, "r:*") as tf:
-        members = {m.name.lstrip("./"): m for m in tf.getmembers() if m.isfile()}
-        if not {"registration.json", "summary.json"} <= members.keys():
-            raise ValueError(f"Incomplete cohort archive: {target}")
-        reg = json.loads(tf.extractfile(members["registration.json"]).read())
-        summ = json.loads(tf.extractfile(members["summary.json"]).read())
-        timeline = members.get("timeline.jsonl")
-        tl_bytes = tf.extractfile(timeline).read() if timeline else b""
-        yield reg, summ, tl_bytes, (
-            _transcript(name.removeprefix("transcripts/").removesuffix(".json.gz"), tf.extractfile(m).read(), summ)
-            for name, m in members.items() if name.startswith("transcripts/") and name.endswith(".json.gz")
-        )
+    reg = summ = None
+    tl_bytes = b""
+    raw_transcripts: list[tuple[str, bytes]] = []
+    with tarfile.open(target, "r|*") as tf:
+        for m in tf:
+            if not m.isfile():
+                continue
+            name = m.name.lstrip("./")
+            if name == "registration.json":
+                reg = json.loads(tf.extractfile(m).read())
+            elif name == "summary.json":
+                summ = json.loads(tf.extractfile(m).read())
+            elif name == "timeline.jsonl":
+                tl_bytes = tf.extractfile(m).read()
+            elif name.startswith("transcripts/") and name.endswith(".json.gz"):
+                actor = name.removeprefix("transcripts/").removesuffix(".json.gz")
+                raw_transcripts.append((actor, tf.extractfile(m).read()))
+    if reg is None or summ is None:
+        raise ValueError(f"Incomplete cohort archive: {target}")
+    raw_transcripts.sort(key=lambda item: item[0])
+    yield reg, summ, tl_bytes, (
+        _transcript(actor, blob, summ) for actor, blob in raw_transcripts
+    )
 
 
 def monitor_cell(
@@ -394,11 +405,16 @@ def main() -> int:
     ap.add_argument("--require-cot", action="store_true",
                     help="Exit 1 if any cohort recorded zero CoT turns while thinking was enabled")
     args = ap.parse_args()
-    report = monitor(args.root, export_turns=args.export_turns)
-    if args.out:
-        out_path = evidence.report_path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        evidence.write_json(out_path, report)
+    try:
+        out_path = evidence.report_path(args.out) if args.out else None
+        if args.export_turns is not None:
+            evidence.report_path(args.export_turns)
+        report = monitor(args.root, export_turns=args.export_turns)
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            evidence.write_json(out_path, report)
+    except (OSError, ValueError, tarfile.TarError) as exc:
+        ap.error(str(exc))
     print(json.dumps(report, indent=2, ensure_ascii=False))
     if args.require_cot and report["summary"]["missing_cot_cells"]:
         raise SystemExit(1)

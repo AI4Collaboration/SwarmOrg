@@ -169,8 +169,8 @@ def replay(root, *, details=False):
             continue
         if cell["arm"] != "interactive" or cell["population"] < 2:
             raise ValueError(f"Unexpected arm in {cell.get('id')}")
-        rows.extend(analyze_team(reg, read("progress.jsonl"), read("timeline.jsonl"),
-                                 read("comms.json.gz")))
+        comms = read("comms.json.gz")
+        rows.extend(analyze_team(reg, read("progress.jsonl"), read("timeline.jsonl"), comms))
     if not rows:
         raise ValueError("No interactive programming projects")
 

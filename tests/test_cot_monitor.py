@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from swarmorg import axonhub_agent, cot_monitor, evidence, portfolio_pilot as pilot, run
+from swarmorg import axonhub_agent, cot_monitor, portfolio_pilot as pilot, run
 
 
 class CotMonitorTests(unittest.IsolatedAsyncioTestCase):
@@ -266,3 +266,13 @@ class CotMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1]["cot_text"], "")
         self.assertEqual(rows[0]["provider_attempts"][0]["id"], "resp_1")
         self.assertEqual(pilot.check(manifest, self.out)["timing"][solo[1]["id"]]["tokens_only_turns"], 1)
+
+        import io
+        import sys
+        with patch.object(sys, "argv", ["cot_monitor", str(self.out), "--out", str(self.out / "plan.json")]), \
+             patch.object(cot_monitor, "monitor") as mon, \
+             patch("sys.stderr", new_callable=io.StringIO) as err, \
+             self.assertRaises(SystemExit):
+            cot_monitor.main()
+        mon.assert_not_called()
+        self.assertIn("Refusing to overwrite evidence", err.getvalue())

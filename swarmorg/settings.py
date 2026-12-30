@@ -16,11 +16,14 @@ from swarmorg.scoring import unique_fields
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_STUDY_PATH = Path(__file__).with_name("config.json")
+_DEFAULTS_PATH = Path(__file__).with_name("inputs") / "runner-defaults.json"
+_CONFIG_CACHE: tuple[tuple[int, ...], dict[str, Any], dict[str, Any]] | None = None
 
 
 def _expand(obj: Any) -> Any:
     if isinstance(obj, str):
-        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1)) or (m.group(2) or ""), obj)
+        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1)) or (m.group(2) or ""), obj) if "${" in obj else obj
     if isinstance(obj, list):
         return [_expand(x) for x in obj]
     return {k: _expand(v) for k, v in obj.items()} if isinstance(obj, dict) else obj
@@ -28,11 +31,10 @@ def _expand(obj: Any) -> Any:
 
 def _runner_config(study):
     """Keep earlier schedules reproducible without duplicating deployment IDs."""
-    path = Path(__file__).with_name("inputs") / "runner-defaults.json"
-    cfg = json.loads(path.read_bytes(), object_pairs_hook=unique_fields) | study
+    cfg = json.loads(_DEFAULTS_PATH.read_bytes(), object_pairs_hook=unique_fields) | deepcopy(study)
     cfg["research"] = study["research"] | cfg.pop("archived_pilots")
     # The generic runner uses a smaller catalog and opts into extra models by design.
-    models = study["models"].copy()
+    models = deepcopy(study["models"])
     cfg["portfolio_extra_models"] = {a: models.pop(a) for a in cfg["portfolio_extra_models"]}
     ablation = cfg["turn_ablation"]
     ablation["extra_models"] = {a: models.pop(a) for a in ablation["extra_models"]}
@@ -40,9 +42,21 @@ def _runner_config(study):
     return cfg
 
 
+def _base_config() -> tuple[dict[str, Any], dict[str, Any]]:
+    global _CONFIG_CACHE
+    st_study, st_defaults = _STUDY_PATH.stat(), _DEFAULTS_PATH.stat()
+    stamp = (
+        st_study.st_ino, st_study.st_size, st_study.st_mtime_ns,
+        st_defaults.st_ino, st_defaults.st_size, st_defaults.st_mtime_ns,
+    )
+    if _CONFIG_CACHE is None or _CONFIG_CACHE[0] != stamp:
+        study = json.loads(_STUDY_PATH.read_bytes(), object_pairs_hook=unique_fields)
+        _CONFIG_CACHE = (stamp, study, _runner_config(study))
+    return _CONFIG_CACHE[1], deepcopy(_CONFIG_CACHE[2])
+
+
 def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) -> dict[str, Any]:
-    study = json.loads(Path(__file__).with_name("config.json").read_bytes(), object_pairs_hook=unique_fields)
-    cfg = _runner_config(study)
+    study, cfg = _base_config()
     if for_portfolio:
         # A partial overrides file must not silently enable topic tools.
         # Explicit legacy comparisons can still set comms.minimal to false.
