@@ -16,8 +16,9 @@ def summary(values):
 
 
 _current = ContextVar("swarmorg_step", default=None)
+_admission = ContextVar("swarmorg_admission", default=None)
 _heartbeat = ContextVar("swarmorg_heartbeat", default=None)
-_WAITS = ("model_slot_ms", "shared_slot_ms", "rpm_ms")
+_WAITS = ("model_slot_ms", "shared_slot_ms", "rpm_ms", "tpm_ms", "retry_ms")
 
 
 def heartbeat() -> None:
@@ -126,16 +127,39 @@ def step_scope(on_stream_output=None):
             _heartbeat.reset(hb_tok)
 
 
+class AdmissionWatch:
+    """One cohort's live waits, independent of whether step telemetry is enabled."""
+
+    def __init__(self):
+        self.waiters = 0
+        self.last_exit = 0.0
+
+    @contextmanager
+    def track(self):
+        token = _admission.set(self)
+        try:
+            yield
+        finally:
+            _admission.reset(token)
+
+
 @contextmanager
 def waiting(key):
     """Charge only the actual time spent at one admission gate, including cancellation."""
     row = _current.get()
+    watch = _admission.get()
+    if watch is not None:
+        watch.waiters += 1
     start = monotonic_ns()
     try:
         yield
     finally:
+        end = monotonic_ns()
+        if watch is not None:
+            watch.waiters -= 1
+            watch.last_exit = end / 1e9
         if row is not None and key in row:
-            row[key] += (monotonic_ns() - start) / 1e6
+            row[key] += (end - start) / 1e6
 
 
 def _grades(rows):

@@ -78,12 +78,13 @@ Track **completed member responses per wall-clock minute** across active teams. 
 | One model shows persistent `http_429` errors or rising attempts per step (`reported_attempts / steps`) | Lower `--model-limit MODEL=INFLIGHT[,RPM]` for that alias. Use `--rpm` for a shared quota. Leave other models free to progress. |
 | CPU or RAM saturates | Reduce simultaneous teams or move to a larger host. |
 
-If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `scripts/check-concurrency --owner "$OWNER" --population N`. Resume on a larger host with the same output directory and verify the full assignment (250 runs for Ayush, 200 for Rishit) without a population filter.
+If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `scripts/check-concurrency --owner "$OWNER" --population N`. Resume on a larger host with the same output directory and verify the full assignment (250 runs for Ayush, 150 for Rishit) without a population filter.
 
 ## Retries and resume
 
 - `--parallel auto` admits teams that fit the available CPU and memory. The default request ceiling is the greater of 128 and the number of members that can fit concurrently. The preflight prints `capacity.auto_max_inflight`.
 - Each HTTP attempt counts against the shared and per-model limits. Backoff releases both slots. A burst of 429 or 503 responses lowers concurrency. Successful responses increase it again. After repeated transport failures the adapter probes recovery with a real request after a cooldown.
+- The idle watchdog pauses while a team member waits for a model slot, shared slot, quota or retry delay. The 7,200-second run deadline keeps advancing. Inspect `timing` for actual gate waits, including `tpm_ms` for token reservations and `retry_ms` for individual retry delays. Do not add advertised backoff to measured waits.
 - `--max-attempts` defaults to three attempts per run across restarts. A retry preserves the earlier directory under `<cell>-attempt-XX`. Credential failures, billing errors and the experiment deadline stop automatic retries.
 - Resume with the [same command](../README.md#run-your-assignment), output path, checkout, image and inference settings. Completed runs are skipped. Use a fresh directory for different settings. A reused seal is checked against the source registration and summary.
 

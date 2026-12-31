@@ -400,7 +400,8 @@ async def _stream_anthropic_turn(client: ChatClient, url, payload: ActorRequest,
             if attempt == client.max_retries:
                 raise RetryExhausted(f"Messages failed after {attempt} attempts: {detail[:300]}", delay)
             if not shared:
-                await client.budget._wait(delay)
+                with pilot_timing.waiting("retry_ms"):
+                    await client.budget._wait(delay)
             continue
 
         _record_step_telemetry(timing)

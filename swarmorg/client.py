@@ -762,10 +762,12 @@ class ChatClient:
                     await self.budget._wait(delay)
                 continue
             if self.pacing.reserved(est):
-                await self.pacing.wait_for_reservation()
+                with waiting("tpm_ms"):
+                    await self.pacing.wait_for_reservation()
                 continue
             if self.gateway.reserved(est):
-                await self.gateway.wait_for_reservation()
+                with waiting("tpm_ms"):
+                    await self.gateway.wait_for_reservation()
                 continue
             async with AsyncExitStack() as slots:
                 with waiting("model_slot_ms"):
@@ -1092,7 +1094,8 @@ class ChatClient:
             if provider is not None:
                 provider["backoff_ms"] = round(1000 * delay, 3)
             if not shared_cooldown:  # All callers observe 429/503 cooldowns at dispatch.
-                await self.budget._wait(delay)
+                with waiting("retry_ms"):
+                    await self.budget._wait(delay)
 
     async def close(self) -> None:
         await self._client.aclose()

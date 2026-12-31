@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from swarmorg.pilot_scheduler import StepLimits
-from swarmorg.pilot_timing import PilotTiming, current_usage, record_api
+from swarmorg.pilot_timing import AdmissionWatch, PilotTiming, current_usage, record_api
 from swarmorg.progress import ProgressLog
 
 
@@ -53,6 +53,7 @@ class PilotTimings(unittest.IsolatedAsyncioTestCase):
     async def test_inflight_and_cancellation_are_attributed_to_the_right_gate(self):
         for model in ("a", "b"):
             timing = clock()
+            watch = AdmissionWatch()
             limits = StepLimits(["a", "b"], 1, 0, ["a=1"])
             started = asyncio.Event()
             now = 0
@@ -66,14 +67,16 @@ class PilotTimings(unittest.IsolatedAsyncioTestCase):
                 with timing.step(actor, 1):
                     await bound(actor, "prompt", {})([])
 
-            with patch("swarmorg.pilot_timing.monotonic_ns", lambda: now):
+            with watch.track(), patch("swarmorg.pilot_timing.monotonic_ns", lambda: now):
                 first = asyncio.create_task(send("a", "A"))
                 await asyncio.wait_for(started.wait(), 2)
                 second = asyncio.create_task(send(model, "B"))
                 await asyncio.sleep(0)
+                self.assertEqual(watch.waiters, 1)
                 now = 4000000000
                 second.cancel()
                 await asyncio.gather(second, return_exceptions=True)
+                self.assertEqual((watch.waiters, watch.last_exit), (0, 4.0))
                 first.cancel()
                 await asyncio.gather(first, return_exceptions=True)
             row, = [r for r in timing.steps if r["actor"] == "B"]

@@ -1320,6 +1320,51 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             if m["role"] == "tool":
                 self.assertEqual(json.loads(m["content"]).keys(), {"exit_code", "turn"})
 
+    async def test_provider_cooldown_does_not_replay_healthy_team(self):
+        self.cfg.update(cohort_seconds=3, cohort_idle_seconds=.08, size_cell={"id": "queued"})
+        client = self.client(max_retries=2)
+        client._client.post = AsyncMock(side_effect=[
+            httpx.Response(429, headers={"retry-after-ms": "220"}),
+            httpx.Response(200, json=answer()),
+            httpx.Response(200, json=answer()),
+        ])
+
+        async def cooling(req):
+            return await client.chat_completion({"model": "mock", "messages": req["messages"]})
+
+        summary = await self.run_one(cooling)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["reason"], "all_finished")
+        self.assertEqual(client._client.post.await_count, 3)
+        self.assertEqual([v["responses"] for v in summary["usage"].values()], [1, 1])
+        self.assertGreater(summary["timing"]["api"]["rpm_ms"]["p90"], 150)
+
+    async def test_short_wait_between_watchdog_ticks_gives_inference_its_idle_window(self):
+        from swarmorg.pilot_timing import waiting
+        self.cfg.update(cohort_seconds=3, cohort_idle_seconds=.16)
+
+        async def queued(req):
+            with waiting("shared_slot_ms"):
+                await asyncio.sleep(.11)
+            await asyncio.sleep(.10)
+            return answer()
+
+        summary = await self.run_one(queued)
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["reason"], "all_finished")
+
+    async def test_queued_request_still_obeys_run_deadline(self):
+        from swarmorg.pilot_timing import waiting
+        self.cfg.update(cohort_seconds=.22, cohort_idle_seconds=.08)
+
+        async def queued(req):
+            with waiting("model_slot_ms"):
+                await asyncio.Event().wait()
+
+        summary = await asyncio.wait_for(self.run_one(queued), timeout=2)
+        self.assertEqual(summary["reason"], "time_limit")
+        self.assertFalse(summary["complete"])
+
     async def test_adaptive_idle_watchdog_allows_progress_and_stops_stalled_swarms(self):
         self.cfg.update(cohort_seconds=5.0, cohort_idle_seconds=0.09, max_turns_per_agent=4)
         self.sandbox.exec_command.return_value = {"exit_code": 0, "stdout": "ok"}

@@ -17,7 +17,7 @@ from swarmorg.comms import MessageBus
 from swarmorg.evidence import write_json
 from swarmorg.identity import ModelIdentityError, response_ids
 from swarmorg.objectives import CANDIDATE_PATH
-from swarmorg.pilot_timing import PilotTiming
+from swarmorg.pilot_timing import AdmissionWatch, PilotTiming
 from swarmorg.pricing import estimate_cohort_cost, lookup_rate, resolve_cohort_model, step_cost_breakdown
 from swarmorg.progress import ProgressLog, checked_outcome
 from swarmorg.run import finish_io
@@ -397,18 +397,24 @@ async def run_agents(inputs, registration, tools, sandbox, client, out_dir, jour
             if actor in finished and finished[actor] != "cancelled":
                 await sandbox.kill_actor(actor)
 
+    admission = AdmissionWatch()
+
     async def _run_all() -> None:
         async with asyncio.TaskGroup() as group:
             if service:
                 # A job survives its submitter's exit, but not the common deadline.
                 service.group = group
-            for actor in inputs["actors"]:
-                group.create_task(_run_actor(actor))
+            with admission.track():
+                for actor in inputs["actors"]:
+                    group.create_task(_run_actor(actor))
 
     async def _watchdog(target: asyncio.Task) -> None:
         nonlocal idle_triggered, last_activity
         while not target.done():
-            if pending_arrivals or (service and service.busy):
+            # Waiting for a shared HTTP slot or a provider cooldown is not a
+            # stalled member. Inference and retry limits and the hard deadline still apply.
+            last_activity = max(last_activity, admission.last_exit)
+            if pending_arrivals or (service and service.busy) or admission.waiters:
                 last_activity = time.monotonic()
             elif service:
                 last_activity = max(last_activity, service.last_activity)

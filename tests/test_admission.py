@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from swarmorg.client import ChatClient, FatalProviderError, RequestWindow, RunBudget
+from swarmorg.pilot_timing import AdmissionWatch, PilotTiming
 
 
 def success():
@@ -177,6 +178,39 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*waiting, return_exceptions=True)
         self.assertEqual(order, [2, 3, 4])
         self.assertEqual((window.stats["queued"], window._leased), (0, 0))
+
+    async def test_token_reservation_and_individual_retry_hold_only_the_waiting_cohort(self):
+        for gate in ("tpm_ms", "retry_ms"):
+            clock = PilotTiming({})
+            watch, other = AdmissionWatch(), AdmissionWatch()
+            budget = RunBudget(gateway=RequestWindow(max_inflight=16))
+            client = self.client(budget, tpm_limit=3200)
+            blocked = asyncio.Event()
+
+            async def pause(*args):
+                blocked.set()
+                await asyncio.Event().wait()
+
+            if gate == "tpm_ms":
+                client.pacing.start(2000)
+                client.pacing.wait_for_reservation = pause
+            else:
+                client._client.post = AsyncMock(return_value=httpx.Response(502))
+                budget._wait = pause
+
+            async def request():
+                with watch.track(), clock.step("A", 1):
+                    await client.chat_completion({})
+
+            task = asyncio.create_task(request())
+            try:
+                await asyncio.wait_for(blocked.wait(), timeout=2)
+                self.assertEqual((watch.waiters, other.waiters), (1, 0))
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(watch.waiters, 0)
+            self.assertGreater(clock.steps[0][gate], 0)
 
     async def test_reservation_release_immediately_rechecks_actual_tpm(self):
         for shared in (True, False):
