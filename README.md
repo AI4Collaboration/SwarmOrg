@@ -4,17 +4,17 @@
 
 1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
 2. **One swarm tackles one research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 32**, scheduling seed **7281**, up to 20 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
-3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all five assigned models in the queue.
+3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
 ## Model assignments
 
-The [500-run plan](config.json) assigns **250 runs per person**, including 50 single-agent baselines each.
+The [450-run plan](config.json) covers **9 models × 10 problems × 5 sizes**. It includes 360 swarm runs and 90 single-agent baselines.
 
-| Owner | Assigned models and aliases | Set in your shell |
-|---|---|---|
-| **Ayush** | Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`)<br>GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`), GPT-6.1 Terra (`terra`) | `OWNER=ayush` |
-| **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`), GLM 5.3 Flash (`glm-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Qwen4 35B A3B (`qwen`) | `OWNER=rishit` |
+| Owner | Assigned models and aliases | Runs (including N = 1) | Set in your shell |
+|---|---|---|---|
+| **Ayush** | Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`)<br>GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`), GPT-6.1 Terra (`terra`) | 250 (50 solo) | `OWNER=ayush` |
+| **Rishit** | Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`)<br>Nemotron 3 Ultra 550B A55B (`ultra`), Qwen4 35B A3B (`qwen`) | 200 (40 solo) | `OWNER=rishit` |
 
 ## Selection protocol
 
@@ -54,7 +54,7 @@ python3.12 scripts/check-pilot --owner "$OWNER" --parallel auto &&
   python3.12 scripts/check-concurrency --owner "$OWNER" --rounds 9
 ```
 
-Check `capacity.fits` and set [`OPENROUTER_API_KEY`](docs/collection.md#environment-variables) outside Git. After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. Keep calibration files outside the run directory.
+Check `capacity.fits` and set [`OPENROUTER_API_KEY`](docs/collection.md#environment-variables) outside Git. After collection is authorized, run in the same shell. Resume with the same checkout, image, settings and output path. If the assignment changed, [reuse matching runs](docs/collection.md#reuse-matching-runs) before starting. Keep calibration files outside the run directory.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
@@ -65,7 +65,7 @@ python3.12 -m swarmorg.research --owner "$OWNER" --parallel auto \
 
 Inspect `review` for [output and context limits](docs/collection.md#message-integrity). Keep affected runs and their stop reasons visible in the analysis.
 
-Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. Each owner gets 300 direct size comparisons in `by_size_pair` and 200 comparisons with N = 1 in `by_size`. The [combined report](docs/research.md#combined-report) covers all 500 runs. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
+Keep `$OUT`, `$OUT-sealed`, the turn export and both reports. Use the traces to assess coordination and specialization. The [combined report](docs/research.md#combined-report) covers 540 swarm size comparisons in `by_size_pair` and 360 comparisons with N = 1 in `by_size`. [Compare at full and matched budgets](docs/research.md#measuring-uplift). A ratio above 1 favors the larger size.
 
 ```sh
 python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sealed" &&

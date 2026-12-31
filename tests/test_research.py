@@ -94,6 +94,7 @@ class ResearchPlan(unittest.TestCase):
         self.assertEqual(set(self.plan["models"]), {a for a, m in DEFAULT_MODELS.items()
                                                    if m.startswith(("anthropic/", "openai/"))})
         self.assertEqual(Counter(self.plan["models"] + other["models"]), Counter(DEFAULT_MODELS.keys()))
+        self.assertEqual(other["models"], ["neon", "ds-v4.1-flash", "ultra", "qwen"])
         openings = {}
         for plan in (self.plan, other):
             self.assertEqual(plan["tasks"], [
@@ -109,11 +110,13 @@ class ResearchPlan(unittest.TestCase):
                 "projection-design-4-16",
             ])
             self.assertEqual(plan["cells"][0]["tasks"], ["navier-stokes-enstrophy"])
-            self.assertEqual(Counter(c["tasks"][0] for c in plan["cells"]), {task: 25 for task in plan["tasks"]})
+            self.assertEqual(Counter(c["tasks"][0] for c in plan["cells"]),
+                             {task: len(plan["models"]) * 5 for task in plan["tasks"]})
             self.assertEqual(plan["populations"], [1, 4, 8, 16, 32])
             self.assertEqual(plan["turns"], 20)
             self.assertEqual(plan["population_roles"]["1"], "single-agent baseline")
-            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]), (250, 61000))
+            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]),
+                             (250, 61000) if plan is self.plan else (200, 48800))
             for c in plan["cells"]:
                 task, = c["tasks"]
                 self.assertEqual(c["graders"], 0)
@@ -179,17 +182,17 @@ class ResearchPlan(unittest.TestCase):
         with patch.object(research_report.evidence, "archive_targets", return_value=[next(iter(self.configs))]), \
                 patch.object(research_report, "_score_archive", side_effect=unverified):
             report = research_report.report(None, "all")
-        self.assertEqual(len(report["missing_runs"]), 499)
-        self.assertEqual(len(report["pairs"]), 400)
-        self.assertEqual(len(report["size_pairs"]), 600)
+        self.assertEqual(len(report["missing_runs"]), 449)
+        self.assertEqual(len(report["pairs"]), 360)
+        self.assertEqual(len(report["size_pairs"]), 540)
         self.assertEqual(set(report["by_size_pair"]), {"8/4", "16/4", "16/8", "32/4", "32/8", "32/16"})
         for modes in report["by_size_pair"].values():
-            self.assertEqual(modes["full"]["outcomes"], {"missing_run": 100})
+            self.assertEqual(modes["full"]["outcomes"], {"missing_run": 90})
             self.assertEqual(modes["matched_elapsed_ms"]["ratio_pairs"], 0)
             self.assertIsNone(modes["matched_tokens"]["median_ratio"])
         self.assertCountEqual(report["task_diagnostics"], self.plan["tasks"])
         self.assertEqual({n: row["full"]["expected"] for n, row in report["by_size"].items()},
-                         {4: 100, 8: 100, 16: 100, 32: 100})
+                         {4: 90, 8: 90, 16: 90, 32: 90})
 
     def test_swarm_ratios_use_pairwise_budgets_without_a_solo_run(self):
         task = "dispersion-square-50"

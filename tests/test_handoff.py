@@ -65,7 +65,7 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(plan["models"], models)
             self.assertEqual(plan["tasks"], study["tasks"])
             self.assertEqual(plan["populations"], study["populations"])
-            self.assertEqual(len(plan["cells"]), 250)
+            self.assertEqual(len(plan["cells"]), {"ayush": 250, "rishit": 200}[owner])
             for model in models:
                 self.assertIn(f"`{model}`", README)
         for path in (ROOT / "README.md", *(ROOT / "docs").glob("*.md")):
@@ -97,7 +97,8 @@ class HandoffTests(unittest.TestCase):
         for name, aliases in owners.items():
             plan = pilot.plan(ROOT / f"examples/size-{name}.json")
             self.assertEqual(set(plan["models"]), aliases)
-            self.assertEqual((len(aliases), len(plan["cells"]), plan["max_member_responses"]), (5, 100, 93000))
+            self.assertEqual((len(plan["cells"]), plan["max_member_responses"]),
+                             (20 * len(aliases), 18600 * len(aliases)))
             for key in ("seeds", "turns", "seconds", "populations", "population_roles", "graders", "bundles"):
                 self.assertEqual(plan[key], default[key])
             for c in plan["cells"]:
@@ -106,7 +107,7 @@ class HandoffTests(unittest.TestCase):
                 inputs = tuple(c[k] for k in ("prompt_sha256", "tools_sha256", "opening_sha256", "objective_sha256"))
                 self.assertEqual(matched.setdefault((c["bundle"], c["population"]), inputs), inputs)
         self.assertEqual([seen[c["id"]] for c in default["cells"]], default["cells"])
-        self.assertEqual(Counter(c["arm"] for c in seen.values()), {"interactive": 160, "solo": 40})
+        self.assertEqual(Counter(c["arm"] for c in seen.values()), {"interactive": 144, "solo": 36})
 
     def test_no_import_or_writes_without_explicit_consent(self):
         output = ["--out", str(self.out)]

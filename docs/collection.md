@@ -27,7 +27,7 @@ Review `missing_cot_cells` for runs with reasoning enabled and zero readable rea
 
 ## Gateway settings
 
-Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). On OpenRouter all ten use Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
+Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). All nine models use OpenRouter Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
 
 OpenRouter [routing](https://openrouter.ai/docs/guides/routing/provider-selection) requires support for the requested parameters and excludes Amazon Bedrock for GPT. Check `reasoning.supported_efforts` in the [catalog](https://openrouter.ai/api/v1/models) before changing the lineup. The request records the selected effort. A provider that offers only an on/off switch cannot establish a `high` condition.
 
@@ -41,7 +41,7 @@ Set the gateway URL and one key source before authorized collection. Keep secret
 | `OPENROUTER_API_KEY` | Unset | Preferred credential on the OpenRouter endpoint |
 | `OPENAI_API_KEY_FILE` | Unset | Alternative key file with mode `600` |
 | `OPENAI_API_KEY` | Unset | Fallback bearer token |
-| `SWARMORG_THINKING_LEVEL` | `high` | Required effort for all ten models |
+| `SWARMORG_THINKING_LEVEL` | `high` | Required effort for every model |
 | `SWARMORG_DOCKER_IMAGE` | `swarmorg-research:latest` | Use the same image across sizes |
 | `SWARMORG_MAX_RETRIES` | `10` | Maximum HTTP attempts per turn including the first send |
 | `SWARMORG_REQUEST_TIMEOUT` | `600` | Timeout in seconds per HTTP attempt |
@@ -72,12 +72,12 @@ Track **completed member responses per wall-clock minute** across active teams. 
 
 | What you observe | What to adjust |
 |---|---|
-| Pending teams, idle CPU and enough RAM for another team | Raise a restrictive `--parallel` or `--max-active-members` cap. Keep all five assigned models in the same queue so ready work can fill gaps. |
+| Pending teams, idle CPU and enough RAM for another team | Raise a restrictive `--parallel` or `--max-active-members` cap. Keep all assigned models in the same queue so ready work can fill gaps. |
 | High `admission_p90_ms`, concurrency at its cap, few 429s and spare gateway quota | Raise the binding `--max-inflight`, `--model-limit` or `SWARMORG_CLIENT_MAX_INFLIGHT` ceiling. Check `peak_shared_inflight` and `peak_model_inflight` to identify which cap binds. |
 | One model shows persistent `http_429` errors or rising attempts per step (`reported_attempts / steps`) | Lower `--model-limit MODEL=INFLIGHT[,RPM]` for that alias. Use `--rpm` for a shared quota. Leave other models free to progress. |
 | CPU or RAM saturates | Reduce simultaneous teams or move to a larger host. |
 
-If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `scripts/check-concurrency --owner "$OWNER" --population N`. Resume on a larger host with the same output directory and verify all 250 research runs per owner without a population filter.
+If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` as `--max-population` to `check-pilot`, collection and verification. If no stage fits, move to a larger host. For a multi-member stage, pass that N to `scripts/check-concurrency --owner "$OWNER" --population N`. Resume on a larger host with the same output directory and verify the full assignment (250 runs for Ayush, 200 for Rishit) without a population filter.
 
 ## Retries and resume
 
@@ -85,3 +85,31 @@ If the full design exceeds host capacity, pass `capacity.largest_fitting_stage` 
 - Each HTTP attempt counts against the shared and per-model limits. Backoff releases both slots. A burst of 429 or 503 responses lowers concurrency. Successful responses increase it again. After repeated transport failures the adapter probes recovery with a real request after a cooldown.
 - `--max-attempts` defaults to three attempts per run across restarts. A retry preserves the earlier directory under `<cell>-attempt-XX`. Credential failures, billing errors and the experiment deadline stop automatic retries.
 - Resume with the [same command](../README.md#run-your-assignment), output path, checkout, image and inference settings. Completed runs are skipped. Use a fresh directory for different settings. A reused seal is checked against the source registration and summary.
+
+## Reuse matching runs
+
+If the model roster changes, keep the entire previous run directory and its seals intact. Set `PREVIOUS` to the previous raw directory and `OUT` to a new sibling directory. With the same sandbox image, model deployments and inference settings, copy only entries that match the current plan exactly.
+
+```sh
+python3.12 - "$OWNER" "$PREVIOUS" "$OUT" <<'PYTHON'
+import json, shutil, sys
+from pathlib import Path
+from swarmorg import research
+
+owner, previous, out = sys.argv[1:]
+src, dst = Path(previous), Path(out)
+old = {c["id"]: c for c in json.loads((src / "plan.json").read_text())["cells"]}
+plan, _ = research.build(owner)
+dst.mkdir()
+(dst / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+for cell in plan["cells"]:
+    cid = cell["id"]
+    if old.get(cid) == cell:
+        for folder in [src / cid, *src.glob(cid + "-attempt-*")]:
+            if folder.is_dir():
+                shutil.copytree(folder, dst / folder.name)
+PYTHON
+python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT"
+```
+
+Check the `complete`, `pending` and `incomplete` lists before resuming. A valid partial plan exits with status 1 and a JSON report. The runner skips completed runs. Use a fresh seal directory for the current plan.
