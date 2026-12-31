@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from swarmorg import environment, portfolio, portfolio_pilot, research, run
+from swarmorg import environment, portfolio, portfolio_pilot, research, run, settings
 from swarmorg.analyze import analyze_cohort
 from swarmorg.comms import MAX_BODY_CHARS
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue
@@ -55,7 +55,8 @@ PY"""
 
 
 async def exercise(design, out, size=None, rounds=1, owner=None, scale_pilot=False):
-    plan, configs = research.build(owner, scale_pilot=scale_pilot) if owner else portfolio_pilot._build(design)
+    plan, configs = (portfolio_pilot.research_plan(owner, scale_pilot=scale_pilot)
+                     if owner else portfolio_pilot._build(design))
     n = size if size is not None else max(plan["populations"])
     max_batches = (plan["turns"] - 2) // 2
     if n not in plan["populations"] or n < 2 or not 1 <= rounds <= max_batches:
@@ -228,7 +229,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     study = parser.add_mutually_exclusive_group()
     study.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
-    study.add_argument("--owner", choices=("ayush", "rishit"), help="Single-problem research design")
+    study.add_argument("--owner", choices=settings.research_assignments(), help="Single-problem research design")
     parser.add_argument("--population", type=int, help="Registered team size (default largest)")
     parser.add_argument("--out", type=Path, help="Optional fresh evidence directory outside Git")
     parser.add_argument("--rounds", type=int, default=1, help="Synchronized batches (two turns per batch plus two final turns)")

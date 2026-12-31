@@ -71,6 +71,55 @@ class HandoffTests(unittest.TestCase):
         for path in (ROOT / "README.md", *(ROOT / "docs").glob("*.md")):
             self.assertNotRegex(path.read_text(), r"swarmorg\.portfolio_pilot|--(?:scale-pilot|screen-pilot|terra-fast)")
 
+    def test_1214_deployment_and_resume(self):
+        from importlib import import_module
+        from swarmorg import pricing, research
+
+        plan, configs = pilot.research_plan("rishit-1214")
+        job = settings.load_config()["supplements"][plan["owner"]]
+        mapping = re.search(r"export SWARMORG_MODEL_MAP='([^']+)'", README).group(1)
+        self.assertEqual(json.loads(mapping), {job["alias"]: job["model_id"]})
+        self.enterContext(patch.dict("os.environ", {"OPENAI_BASE_URL": "https://openrouter.ai/api/v1",
+                                                    "SWARMORG_MODEL_MAP": mapping}, clear=True))
+        self.enterContext(patch.object(pilot.evidence, "require_complete_source"))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.adapter.side_effect = import_module
+        team_limits = {n: max(2048, n * 512) for n in plan["populations"]}
+        self.memory.return_value = dict(budget_mb=256 * 1024, per_cohort_mb=team_limits)
+
+        def collect():
+            return asyncio.run(pilot._collect("swarmorg.axonhub_agent", self.out, plan, configs,
+                                             max_inflight=256, rpm=0, parallel=32, max_active_members=256,
+                                             model_limit=[job["alias"] + "=64"], memory_gib=None))
+
+        with self.assertRaisesRegex(ValueError, "1017 research image"):
+            collect()
+        self.image.return_value = job["image_id"]
+        wrong = {job["alias"]: "deepseek/deepseek-v4.1-flash-1017"}
+        with patch.dict("os.environ", {"SWARMORG_MODEL_MAP": json.dumps(wrong)}):
+            with self.assertRaisesRegex(ValueError, "deepseek-v4.1-flash-1214"):
+                collect()
+        self.dispatch.assert_not_called()
+
+        async def stub(make_agent, cfg, n, folder, *, sandbox_budget):
+            limits = cfg["pilot_limits"]
+            self.assertEqual((limits["model_max_inflight"], limits["reserved_mib"]), (64, team_limits[n]))
+            self.assertEqual(limits["gateway"]["deployment"], job["model_id"])
+            self.assertEqual(limits["gateway"]["thinking_level"], "high")
+            self.assertEqual(limits["gateway"]["response_ids"], ["deepseek-v4.1-flash-1214", job["model_id"]])
+            reg = run._registration(research.inputs_for(cfg, n), cfg, run.select_models(cfg)[0],
+                                    dict(image_id=job["image_id"]), run.cohort_tools(cfg), 1)
+            self.assertEqual(pricing.resolve_cohort_model(reg), "deepseek-v4.1-flash-1214")
+            folder.mkdir()
+            (folder / "registration.json").write_text(json.dumps(reg))
+            (folder / "summary.json").write_text(json.dumps(dict(complete=True, population=n)))
+
+        self.dispatch.side_effect = stub
+        self.assertTrue(collect()["ready"])
+        self.assertTrue(collect()["ready"])
+        launches = [call.args[3].name for call in self.dispatch.await_args_list]
+        self.assertEqual(launches, [cell["id"] for cell in plan["cells"]])
+
     def test_documentation_links(self):
         for path in (ROOT / "README.md", ROOT / "examples/README.md", *(ROOT / "docs").rglob("*.md")):
             for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):

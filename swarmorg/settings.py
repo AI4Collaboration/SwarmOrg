@@ -30,6 +30,11 @@ def _runner_config(study):
     path = Path(__file__).with_name("inputs") / "runner-defaults.json"
     cfg = json.loads(path.read_bytes(), object_pairs_hook=unique_fields) | study
     cfg["research"] = study["research"] | cfg.pop("archived_pilots")
+    # A separate assignment reuses the formal tasks, sizes and budgets. Keep the
+    # formal catalog and the two owners' schedules intact, including on resume.
+    cfg["research"]["owners"] = study["research"]["owners"] | {
+        name: [job["alias"]] for name, job in study.get("supplements", {}).items()
+    }
     # The generic runner uses a smaller catalog and opts into extra models by design.
     models = study["models"].copy()
     cfg["portfolio_extra_models"] = {a: models.pop(a) for a in cfg["portfolio_extra_models"]}
@@ -37,6 +42,10 @@ def _runner_config(study):
     ablation["extra_models"] = {a: models.pop(a) for a in ablation["extra_models"]}
     cfg["models"] = models
     return cfg
+
+
+def research_assignments():
+    return tuple(load_config()["research"]["owners"])
 
 
 def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) -> dict[str, Any]:
@@ -70,7 +79,7 @@ def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) 
                         raise ValueError("Only comms.minimal can be overridden")
                 cfg[key].update(value)
                 minimal_comms(cfg)
-            elif key in ("default_suite", "turn_ablation", "portfolio_main", "research",
+            elif key in ("default_suite", "turn_ablation", "portfolio_main", "research", "supplements",
                          "portfolio_extra_models", "focused", "repeats", "oss_only"):
                 if value != cfg[key]:
                     raise ValueError(f"Cannot override {key} in the focused matrix")

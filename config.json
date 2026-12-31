@@ -26,6 +26,14 @@
       "projection-design-4-16"
     ]
   },
+  "supplements": {
+    "rishit-1214": {
+      "alias": "ds-v4.1-flash-1214",
+      "model_id": "deepseek/deepseek-v4.1-flash-1214",
+      "reference": "ds-v4.1-flash",
+      "image_id": "sha256:06dc13ae3095ebf2d98f83aeef1c885ea08d6453aecb3735dad4d733903b4a2d"
+    }
+  },
   "thinking_level": "high",
   "oss_only": true,
   "models": {

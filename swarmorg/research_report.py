@@ -7,8 +7,8 @@ from pathlib import Path
 from statistics import median
 import tarfile
 
-from swarmorg import evidence, portfolio, research
-from swarmorg.portfolio_pilot import _root, validate_inputs
+from swarmorg import evidence, portfolio, settings
+from swarmorg.portfolio_pilot import _root, research_plan, validate_inputs
 from swarmorg.progress import JOURNAL, score_progress
 from swarmorg.task_selection import score_ratio
 
@@ -170,7 +170,7 @@ def sensitivity(plans, runs, pairs):
 
 def report(root, owner, *, terra_fast=False):
     """Keep denominators even for missing runs, invalid submissions and valid zero baselines."""
-    plans = [research.build(name, terra_fast=terra_fast)[0]
+    plans = [research_plan(name, terra_fast=terra_fast)[0]
              for name in (("ayush", "rishit") if owner == "all" else (owner,))]
     expected = {cell["id"]: (plan, cell) for plan in plans for cell in plan["cells"]}
     runs = {}
@@ -227,7 +227,7 @@ def report(root, owner, *, terra_fast=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sealed", type=Path)
-    parser.add_argument("--owner", choices=("ayush", "rishit", "all"), required=True)
+    parser.add_argument("--owner", choices=(*settings.research_assignments(), "all"), required=True)
     parser.add_argument("--terra-fast", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()

@@ -7,9 +7,35 @@
 3. **Ayush and Rishit use the same [research image and team memory limits](docs/research.md#setup).** Each owner tunes concurrency independently. Start with `--parallel auto` and [maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) with all assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
+## Rishit · DeepSeek 1214 cross-version comparison
+
+**Run only [`rishit-1214`](config.json) for this comparison.** Pair 50 fresh runs with the completed 1017 runs by problem and N. Use seed **7281**, **high** effort and up to 20 turns per member. All 40 swarms keep messaging, shared files and Git enabled. The other 10 runs are single-agent baselines.
+
+Keep these 50 runs separate from the 400 main runs and the earlier 1214 pilot (seed 7282). That pilot used the same agent inputs at N = 4, 8, 16 and 32 with different memory and concurrency limits.
+
+Use the [original 1017 host and saved image](docs/research.md#setup). In a fresh shell restore its `OPENAI_BASE_URL` and [OpenRouter credentials](docs/collection.md#environment-variables). Keep the gateway defaults. Preview and check the host without inference.
+
+```sh
+OWNER=rishit-1214
+OUT=../research-rishit-1214-s7281-t20
+export SWARMORG_THINKING_LEVEL=high SWARMORG_PROMPT_CACHE=openrouter
+export SWARMORG_MODEL_MAP='{"ds-v4.1-flash-1214":"deepseek/deepseek-v4.1-flash-1214"}'
+python3.12 -m swarmorg.research --owner "$OWNER"
+python3.12 scripts/check-pilot --owner "$OWNER" --parallel 32 --max-active-members 256 &&
+  python3.12 scripts/check-concurrency --owner "$OWNER" --population 32 --rounds 9
+```
+
+After both checks pass, start or resume in the same shell with the 1017 concurrency limits. Then [seal and verify](#verify-and-retain-traces) with the same `OWNER` and `OUT`.
+
+```sh
+python3.12 -m swarmorg.research --owner "$OWNER" --agent swarmorg.axonhub_agent \
+  --parallel 32 --max-active-members 256 --max-inflight 256 \
+  --model-limit ds-v4.1-flash-1214=64 --out "$OUT" --execute --allow-paid
+```
+
 ## Model assignments
 
-The [400-run plan](config.json) covers **8 models × 10 problems × 5 sizes**. It includes 320 swarm runs and 80 single-agent baselines.
+The [400-run main plan](config.json) covers **8 models × 10 problems × 5 sizes**. It includes 320 swarm runs and 80 single-agent baselines. The 50-run version comparison is separate.
 
 | Owner | Assigned models and aliases | Runs (including N = 1) | Set in your shell |
 |---|---|---|---|

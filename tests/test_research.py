@@ -36,6 +36,22 @@ class ResearchPlan(unittest.TestCase):
     def setUpClass(cls):
         cls.plan, cls.configs = research.build("ayush")
 
+    def test_1214_supplement_matches_all_1017_inputs(self):
+        main, originals = research.build("rishit")
+        plan, configs = portfolio_pilot.research_plan("rishit-1214")
+        self.assertEqual(plan["models"], ["ds-v4.1-flash-1214"])
+        self.assertEqual((plan["seeds"], plan["turns"], plan["thinking_level"]), ([7281], 20, "high"))
+        self.assertEqual((len(configs), plan["max_member_responses"]), (50, 12200))
+        self.assertEqual(Counter(c["arm"] for c in plan["cells"]), {"solo": 10, "interactive": 40})
+        self.assertTrue(configs.keys().isdisjoint(originals))
+        reference = [c for c in main["cells"] if c["model"] == "ds-v4.1-flash"]
+        for old, new in zip(reference, plan["cells"], strict=True):
+            n = old["population"]
+            a, b = originals[old["id"]], configs[new["id"]]
+            self.assertEqual(research.inputs_for(a, n), research.inputs_for(b, n))
+            self.assertEqual(run.cohort_tools(a), run.cohort_tools(b))
+            self.assertEqual(a["sandbox"], b["sandbox"])
+
     def test_source_digests_are_reused_only_within_one_plan(self):
         with patch.object(run, "file_sha256", wraps=run.file_sha256) as digest:
             current, _ = research.build("ayush")

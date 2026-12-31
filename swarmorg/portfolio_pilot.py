@@ -15,7 +15,7 @@ from pathlib import Path
 import random
 import re
 
-from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, research, run, telemetry
+from swarmorg import environment, evidence, pilot_timing, portfolio, pricing, research, run, settings, telemetry
 from swarmorg.pilot_scheduler import StepLimits, TeamQueue, dispatch, host_options, positive
 from swarmorg.scoring import unique_fields
 
@@ -172,6 +172,21 @@ def plan(design=DEFAULT, *, selected=None, seeds=None):
     return _build(design, selected, seeds)[0]
 
 
+def research_plan(owner, **options):
+    """Keep a separate version comparison in the reference model's seeded order."""
+    plan, configs = research.build(owner, **options)
+    cfg = next(iter(configs.values()))
+    if job := cfg.get("supplements", {}).get(owner):
+        reference = job["reference"]
+        owners = cfg["research"]["owners"]
+        source = next(name for name, models in owners.items() if reference in models)
+        original, _ = research.build(source)
+        order = {(c["bundle"], c["population"]): i for i, c in enumerate(original["cells"])
+                 if c["model"] == reference}
+        plan["cells"].sort(key=lambda c: order[c["bundle"], c["population"]])
+    return plan, configs
+
+
 def _root(out):
     root = Path(out).expanduser().resolve()
     if root.is_relative_to(run.REPO):
@@ -205,10 +220,10 @@ async def run_cell(bind, *, design=DEFAULT, manifest, cell_id, out, pilot_limits
     """Run one cell. bind(model, seed, bundle) returns a fresh make_agent factory."""
     confirm = manifest.get("phase") == "confirmation"
     if manifest.get("schema") == research.SCHEMA:
-        expected, configs = research.build(manifest["owner"], terra_fast=manifest["terra_fast"],
-                                           scale_pilot=manifest.get("scale_pilot", False),
-                                           screen_pilot=manifest["tasks"] if manifest.get("screen_pilot") else None,
-                                           tie_break=manifest.get("tie_break", False), astra_round=manifest.get("astra_round"))
+        expected, configs = research_plan(
+            manifest["owner"], terra_fast=manifest["terra_fast"], scale_pilot=manifest.get("scale_pilot", False),
+            screen_pilot=manifest["tasks"] if manifest.get("screen_pilot") else None,
+            tie_break=manifest.get("tie_break", False), astra_round=manifest.get("astra_round"))
     else:
         expected, configs = _build(design, manifest["populations"] if confirm else None,
                                    manifest["seeds"] if confirm else None)
@@ -444,7 +459,8 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
         queue = TeamQueue(pending, configs, parallel=parallel, memory_gib=memory_gib,
                           max_active_members=max_active_members)
         eff_inflight = max_inflight if max_inflight is not None else queue.auto_inflight
-        image = run.SwarmOrgSandbox.resolve_image(configs[pending[0]["id"]])
+        first = configs[pending[0]["id"]]
+        image = run.SwarmOrgSandbox.resolve_image(first)
         if images and image != next(iter(images))[0]:
             raise ValueError("Sandbox image changed since the previous run")
         mod = import_module(module)
@@ -454,6 +470,11 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
             raise ValueError("Define a synchronous make_agent returning an async step function")
         inspect.signature(factory).bind("member", "prompt", {}, model="model", seed=0, bundle=1)
         axonhub = module == "swarmorg.axonhub_agent"
+        if supplement := first.get("supplements", {}).get(manifest.get("owner")):
+            if image != supplement["image_id"]:
+                raise ValueError("Load the original DeepSeek 1017 research image on the collection host")
+            if not axonhub or mod.resolve_model_id(supplement["alias"]) != supplement["model_id"]:
+                raise ValueError(f"Use swarmorg.axonhub_agent with {supplement['model_id']}")
         if axonhub and manifest.get("schema") == research.SCHEMA and mod.resolve_thinking_level() != "high":
             raise ValueError("Set SWARMORG_THINKING_LEVEL=high for research runs")
         if (manifest.get("terra_fast") or manifest.get("scale_pilot") or manifest.get("screen_pilot")) and (
@@ -508,7 +529,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
 def main(*, research_mode=False):
     parser = argparse.ArgumentParser(description=research.__doc__ if research_mode else __doc__, allow_abbrev=False)
     if research_mode:
-        parser.add_argument("--owner", choices=("ayush", "rishit"), required=True)
+        parser.add_argument("--owner", choices=settings.research_assignments(), required=True)
         pilots = parser.add_argument_group("Separate pilots", "Omit these options for the formal study.")
         pilots.add_argument("--screen-pilot", nargs="+", metavar="TASK", help="Paired N=4/16 task screen")
         pilots.add_argument("--astra-round", choices=("primary", "repeat"), help="Astra-only screening round")
@@ -544,9 +565,9 @@ def main(*, research_mode=False):
     if args.seal and not (args.check or args.execute):
         parser.error("--seal requires --check DIR or --execute")
     try:
-        manifest, configs = (research.build(args.owner, terra_fast=args.terra_fast,
-                                           scale_pilot=args.scale_pilot, screen_pilot=args.screen_pilot,
-                                           tie_break=args.tie_break, astra_round=args.astra_round) if research_mode
+        manifest, configs = (research_plan(args.owner, terra_fast=args.terra_fast,
+                                          scale_pilot=args.scale_pilot, screen_pilot=args.screen_pilot,
+                                          tie_break=args.tie_break, astra_round=args.astra_round) if research_mode
                              else _build(args.design, args.selected, args.seeds))
         _check_max_population(manifest, args.max_population)
         StepLimits.validate_overrides(manifest["models"], args.max_inflight or max(128, manifest["peak_members"]),

@@ -9,7 +9,7 @@ from pathlib import Path
 import shlex
 import time
 
-from swarmorg import portfolio, portfolio_pilot, research, run
+from swarmorg import portfolio, portfolio_pilot, research, run, settings
 from swarmorg.objectives import OBJECTIVES
 from swarmorg.pilot_scheduler import TeamQueue, dispatch, host_options, stage_capacity
 from swarmorg.sandbox import SwarmOrgSandbox
@@ -62,15 +62,15 @@ async def main():
     host_options(parser)
     study = parser.add_mutually_exclusive_group()
     study.add_argument("--design", type=Path, default=portfolio_pilot.DEFAULT)
-    study.add_argument("--owner", choices=("ayush", "rishit"), help="Single-problem research design")
+    study.add_argument("--owner", choices=settings.research_assignments(), help="Single-problem research design")
     parser.add_argument("--astra-round", choices=("primary", "repeat"))
     parser.add_argument("--screen-pilot", nargs="+", metavar="TASK")
     parser.add_argument("--scale-pilot", action="store_true", help="Use the N=16/32 design with --owner ayush")
     args = parser.parse_args()
     if (args.scale_pilot or args.screen_pilot or args.astra_round) and args.owner != "ayush":
         parser.error("research pilots require --owner ayush")
-    plan, configs = (research.build(args.owner, scale_pilot=args.scale_pilot, screen_pilot=args.screen_pilot,
-                                   astra_round=args.astra_round)
+    plan, configs = (portfolio_pilot.research_plan(args.owner, scale_pilot=args.scale_pilot,
+                                                  screen_pilot=args.screen_pilot, astra_round=args.astra_round)
                      if args.owner else portfolio_pilot._build(args.design))
     portfolio_pilot._check_max_population(plan, args.max_population)
     cells = [c for c in plan["cells"] if args.max_population is None or c["population"] <= args.max_population]

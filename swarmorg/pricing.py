@@ -116,6 +116,7 @@ DEFAULT_RATES: dict[str, RateTier] = {
     ),
     "deepseek-v4.1-flash": RateTier(0.28, 0.028, 0.28, 0.42),
     "deepseek-v4.1-flash-1017": RateTier(0.28, 0.028, 0.28, 0.42),
+    "deepseek-v4.1-flash-1214": RateTier(0.15, 0.003, 0.15, 0.60),
     "nemotron-3-ultra-550b-a55b": RateTier(0.60, 0.15, 0.60, 1.80),
     # Retain historical rates for archived runs. GLM used the OSS reference tier.
     "qwen4-35b-a3b": RateTier(0.06, 0.003, 0.06, 0.36),
@@ -131,6 +132,7 @@ ALIAS_TO_CANONICAL: dict[str, str] = {
     "terra": "gpt-6.1-terra",
     "neon": "gemini-4-neon",
     "ds-v4.1-flash": "deepseek-v4.1-flash-1017",
+    "ds-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
     "ultra": "nemotron-3-ultra-550b-a55b",
     "nemotron-ultra": "nemotron-3-ultra-550b-a55b",
