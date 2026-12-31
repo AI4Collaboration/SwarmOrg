@@ -90,13 +90,13 @@ class ResearchPlan(unittest.TestCase):
                 self.assertEqual((root / "candidate.json").read_text(), text)
 
     def test_one_problem_per_member_and_owner(self):
-        other, _ = research.build("rishit")
+        other, other_configs = research.build("rishit")
         self.assertEqual(set(self.plan["models"]), {a for a, m in DEFAULT_MODELS.items()
                                                    if m.startswith(("anthropic/", "openai/"))})
         self.assertEqual(Counter(self.plan["models"] + other["models"]), Counter(DEFAULT_MODELS.keys()))
         self.assertEqual(other["models"], ["neon", "ds-v4.1-flash", "ultra"])
         openings = {}
-        for plan in (self.plan, other):
+        for plan, configs in ((self.plan, self.configs), (other, other_configs)):
             self.assertEqual(plan["tasks"], [
                 "navier-stokes-enstrophy",
                 "heilbronn-square-20",
@@ -123,11 +123,9 @@ class ResearchPlan(unittest.TestCase):
                 n = c["population"]
                 hashes = (c["opening_sha256"], c["prompt_sha256"], c["tools_sha256"])
                 self.assertEqual(openings.setdefault((task, n), hashes), hashes)
-                if plan is not self.plan:
-                    continue
-                cfg = self.configs[c["id"]]
-                if n == 32:
-                    self.assertEqual(run.cohort_memory_mb(cfg, n, 31530), 6144)
+                cfg = configs[c["id"]]
+                for pool in (31530, 1160532):
+                    self.assertEqual(run.cohort_memory_mb(cfg, n, pool), max(2048, 512 * n))
                 data = research.inputs_for(cfg, n)
                 self.assertEqual(data["stagger_seconds"], 25)
                 self.assertEqual(data["objective"], OBJECTIVES[task].metadata())
@@ -145,6 +143,28 @@ class ResearchPlan(unittest.TestCase):
                     self.assertEqual([k for k in files if k.endswith(".md")], ["/workspace/task.md"])
                     self.assertEqual(files["/workspace/task.md"], OBJECTIVES[task].task)
         self.assertEqual(len(openings), 50)
+
+    def test_swarm_size_changes_only_identity_and_roster_in_the_opening(self):
+        common = {}
+        for cell in self.plan["cells"]:
+            n = cell["population"]
+            if n == 1:
+                continue
+            cfg = self.configs[cell["id"]]
+            data = research.inputs_for(cfg, n)
+            task = data["task_id"]
+            tools = run.cohort_tools(cfg)
+            for actor in data["actors"]:
+                intro = f"You are {actor}, one of {n} participants.\n"
+                prompt, = data["prompts"][actor]
+                self.assertTrue(prompt.startswith(intro))
+                roster = f"Participants are Research01 through Research{n:02d}."
+                files = data["startup"][actor].copy()
+                self.assertIn(roster, prompt)
+                self.assertIn(roster, files["/workspace/environment.txt"])
+                files["/workspace/environment.txt"] = files["/workspace/environment.txt"].replace(roster, "")
+                opening = (prompt.removeprefix(intro).replace(roster, ""), files, tools, data["objective"])
+                self.assertEqual(opening, common.setdefault(task, opening))
 
     def test_multi_problem_and_missing_cells_are_rejected(self):
         for change in ("multi", "missing", "mismatch"):

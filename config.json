@@ -12,7 +12,7 @@
     "command_timeout_seconds": 90,
     "response_bash_seconds": 120,
     "image": "swarmorg-research:latest",
-    "account_memory_min_mb": 192,
+    "account_memory_min_mb": 512,
     "tasks": [
       "navier-stokes-enstrophy",
       "heilbronn-square-20",

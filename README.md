@@ -4,7 +4,7 @@
 
 1. **Keep all traces from every attempt.** Preserve the full raw tree, interrupted and retried attempts, sealed archives, manifests and reports outside Git. Include all [provider-returned reasoning, tools, messages and candidate versions](docs/collection.md#trace-files).
 2. **One swarm tackles one research problem per run.** Use **reasoning effort = high**, N = **1, 4, 8, 16, 32**, scheduling seed **7281**, up to 20 turns per member and 7,200 seconds per run. N = 1 is the **single-agent baseline** only.
-3. **Ayush and Rishit each tune their own concurrency.** Start with `--parallel auto`. [Maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) on your own host and gateway. Keep all assigned models in the queue.
+3. **Ayush and Rishit use the same [research image and team memory limits](docs/research.md#setup).** Each owner tunes concurrency independently. Start with `--parallel auto` and [maximize sustained responses per minute](docs/collection.md#maximize-throughput-on-your-host) with all assigned models in the queue.
 4. **Verify every authorized run.** Seal every completed run. Check trace coverage, missing results and flat scores before interpreting uplift.
 
 ## Model assignments

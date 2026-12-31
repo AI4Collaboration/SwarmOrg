@@ -2,17 +2,20 @@
 
 ## Setup
 
-Use Linux with Docker Engine and Python 3.12 or later. Run from the repository root. Use the same revision and image for all sizes. Build the `research` target on each collection host.
+Use Linux with Docker Engine and Python 3.12 or later. Run from the repository root. Keep the same checkout across sizes. Both owners should load the same saved `research` image on hosts with the same CPU architecture.
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python3.12 -m pip install -e .
 python3.12 scripts/check-ci
-docker build --target research -t swarmorg-research:latest .
 ```
 
-Follow the [owner commands](../README.md#run-your-assignment). `check-pilot --owner` probes 50 distinct task/size settings and 610 workspaces per owner. It checks each task/size combination once because all assigned models receive the same setup. The 50-point dispersion concurrency test uses nine batches of two turns and two final turns to exercise the full 20-turn budget. The scheduler reserves at least 192 MiB per member, with a 2 GiB floor per team. An N = 32 sandbox needs at least 6 GiB within the default 75% pool. Use the printed host forecast for sizing. The N = 32 stress test includes simultaneous scientific imports and arrays, local executable creation, reuse of a compiled program and a script, message pagination and three successive candidates per participant.
+For an ongoing study, export the image used for the completed runs. For a new study, build it once with `docker build --target research -t swarmorg-research:latest .`. Transfer it with `docker image save -o ../research.tar swarmorg-research:latest` on the source host and `docker image load -i ../research.tar` on the other host.
+
+Team memory is fixed at `max(2 GiB, N × 512 MiB)`. N = 1, 4, 8, 16 and 32 receive 2, 2, 4, 8 and 16 GiB respectively. The scheduler adjusts the number of concurrent teams to fit the host pool (75% by default). Keep these limits and the 2 GiB per-command limit unchanged when tuning concurrency.
+
+Follow the [owner commands](../README.md#run-your-assignment). `check-pilot --owner` probes 50 distinct task/size settings and 610 workspaces per owner. The N = 32 dispersion test exercises all 20 turns, concurrent scientific imports, executable and script reuse, message pagination and three successive candidates per participant.
 
 Each member starts with an identity such as `You are Research01, one of 32 participants.` The [opening](../swarmorg/research.py) supplies one research goal, the deadline and resources. Participants choose tools and methods. Each has a private `/workspace`. Swarms also share `/var/tmp/exports/project` and `shared.git`. Shell files persist between commands. Commands run for up to 90 seconds each and share 120 seconds per response. Run `python3 check.py [path]` for private feedback in the workspace. The host independently checks the saved `candidate.json` at each command boundary. A local check has no effect on the official result. Starts span the first 25 seconds of a multi-member run. The scheduling seed controls launch order. It does not guarantee deterministic model inference.
 
