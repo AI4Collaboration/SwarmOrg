@@ -2,7 +2,7 @@
   "research": {
     "owners": {
       "ayush": ["opus", "sonnet", "astra", "sol", "terra"],
-      "rishit": ["neon", "ds-v4.1-flash", "ultra", "qwen"]
+      "rishit": ["neon", "ds-v4.1-flash", "ultra"]
     },
     "populations": [1, 4, 8, 16, 32],
     "turns": 20,
@@ -36,7 +36,6 @@
     "terra":         { "model_id": "openai/gpt-6.1-terra" },
     "neon":          { "model_id": "google/gemini-4-neon" },
     "ds-v4.1-flash": { "model_id": "deepseek/deepseek-v4.1-flash-1017" },
-    "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" },
-    "qwen":          { "model_id": "qwen/qwen4-35b-a3b" }
+    "ultra":         { "model_id": "nvidia/nemotron-3-ultra-550b-a55b" }
   }
 }

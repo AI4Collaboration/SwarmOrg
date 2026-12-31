@@ -54,10 +54,10 @@ class SwarmOrgUnitTests(unittest.TestCase):
             "anthropic/claude-opus-5.6",
             "google/gemini-4-neon",
             "deepseek/deepseek-v4.1-flash-1017",
-            "nvidia/nemotron-3-ultra-550b-a55b", "qwen/qwen4-35b-a3b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
         })
-        self.assertEqual([m["model_id"] for m in select_models(cfg, ["ultra", "qwen"])],
-                         ["nvidia/nemotron-3-ultra-550b-a55b", "qwen/qwen4-35b-a3b"])
+        self.assertEqual([m["model_id"] for m in select_models(cfg, ["ultra", "ds-v4.1-flash"])],
+                         ["nvidia/nemotron-3-ultra-550b-a55b", "deepseek/deepseek-v4.1-flash-1017"])
         self.assertFalse(any(m.get("free_oss") for m in models))
         rows = build_suite_plan(models=models, cfg=cfg)
         actual = {(r["model_cfg"]["model_id"], r["task"], r["population"], r["repeat"]) for r in rows}

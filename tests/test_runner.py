@@ -174,23 +174,23 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         run.assert_not_called()
         self.assertFalse(list(self.root.iterdir()))
         plan = json.loads(stdout.getvalue())
-        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 450))
-        self.assertEqual(plan["max_agent_turns"], 1_296_000)
+        self.assertEqual((plan["suite"], plan["repeats"], plan["total_cohorts"]), ("focused", 3, 360))
+        self.assertEqual(plan["max_agent_turns"], 1_036_800)
         self.assertEqual((plan["max_turns_per_agent"], plan["cohort_seconds"], plan["cohort_idle_seconds"]),
                          (50, 7200, 600))
         self.assertEqual((plan["command_timeout_seconds"], plan["request_timeout_seconds"]), (30, 300))
         self.assertEqual(plan["terminal_deadlines"], {})
-        self.assertEqual(plan["pending_cohorts"], 450)
+        self.assertEqual(plan["pending_cohorts"], 360)
         self.assertIsNone(plan["api_base"])
         self.assertTrue(plan["requires_allow_paid"])
-        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 450)
-        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 180, 64: 180, 128: 90})
-        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 150, 2: 150, 3: 150})
+        self.assertEqual(len({r["cohort_id"] for r in plan["rows"]}), 360)
+        self.assertEqual(Counter(r["population"] for r in plan["rows"]), {16: 144, 64: 144, 128: 72})
+        self.assertEqual(Counter(r["repeat"] for r in plan["rows"]), {1: 120, 2: 120, 3: 120})
         self.assertEqual(Counter(r["alias"] for r in plan["rows"]), {name: 90 for name in load_config()["models"]})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["verification"] for r in plan["rows"]),
-                         {"exact_math": 150, "docker_eval": 300})
+                         {"exact_math": 120, "docker_eval": 240})
         self.assertEqual(Counter(plan["objectives"][r["task"]]["domain"] for r in plan["rows"]),
-                         {"Math & Combinatorics": 150, "Systems & Scheduling": 150, "Heuristic Algorithms": 150})
+                         {"Math & Combinatorics": 120, "Systems & Scheduling": 120, "Heuristic Algorithms": 120})
         self.assertTrue(all(r["suite"] == "focused" and r["comms_mode"] == "native" for r in plan["rows"]))
 
     def test_execution_requires_formal_scope_and_explicit_populations(self):
@@ -208,7 +208,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             list(_preflight(self.plan(), self.cfg, self.root))
 
     def test_gateway_limits_are_separate_from_agent_counts_and_per_model_limits(self):
-        args = ["swarmorg-run", "--models", "ultra", "qwen", "--tasks", "open-cap-set",
+        args = ["swarmorg-run", "--models", "ultra", "ds-v4.1-flash", "--tasks", "open-cap-set",
                 "--populations", "128", "--repeats", "1", "--out", str(self.root)]
 
         def preview(*flags):
@@ -318,13 +318,13 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
                         {"ultra": "qwen4-35b-a3b"}, {"ultra": "gateway/qwen"},
                         {"neon": "anthropic/unlisted"}, {"neon": "openai/unlisted"}, {"neon": "Qwen/unlisted"},
                         {"neon": "x-ai/grok"}, {"neon": "gateway/Qwen3"}, {"neon": "gpt-unlisted"},
-                        {"neon": "glm-5.3-flash"}, {"opus": "gpt-6.3-astra"}, {"qwen": "moonshotai/kimi-k3.1-pro"},
+                        {"neon": "glm-5.3-flash"}, {"opus": "gpt-6.3-astra"}, {"ds-v4.1-flash": "moonshotai/kimi-k3.1-pro"},
                         {"neon": "gateway/a", "opus": "gateway/A"}):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 select_models({**cfg, "model_map": mapping})
-        for target in ("qwen4-35b-a3b", "gateway/qwen4-35b-a3b"):
-            mapped, = select_models({**cfg, "model_map": {"qwen": target}}, ["qwen"])
-            self.assertEqual((mapped["catalog_id"], mapped["model_id"]), ("qwen/qwen4-35b-a3b", target))
+        for target in ("deepseek-v4.1-flash-1017", "gateway/deepseek-v4.1-flash-1017"):
+            mapped, = select_models({**cfg, "model_map": {"ds-v4.1-flash": target}}, ["ds-v4.1-flash"])
+            self.assertEqual((mapped["catalog_id"], mapped["model_id"]), ("deepseek/deepseek-v4.1-flash-1017", target))
         from swarmorg import settings as _settings
         for oai_target in ("gpt-6.3-astra", "gateway/gpt-6.3-astra"):
             _, selected = _settings.select_portfolio_models({**cfg, "model_map": {"astra": oai_target}}, ["astra"])
@@ -452,7 +452,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         path = self.root / "config.json"
         path.write_text('{"models":{"neon":{"rpm_limit":120,"max_inflight":16}}}')
         models = select_models(load_config(path))
-        self.assertEqual(len(models), 5)
+        self.assertEqual(len(models), 4)
         self.assertEqual(next(m["rpm_limit"] for m in models if m["alias"] == "neon"), 120)
         for override in ({"models": {"other": {}}}, {"models": {"neon": {"model_id": "other"}}},
                          {"models": {"opus": {"free_oss": True}}}, {"oss_only": False},

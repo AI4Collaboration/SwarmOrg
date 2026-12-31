@@ -119,7 +119,7 @@ python3.12 -m swarmorg.portfolio_pilot --check ../pilot-results
 
 ### Custom `--design` (adding `sol`, catalog models, or `N > 64`) & confirmation runs
 
-To run a different model subset (for example adding `sol` or `qwen`) or larger populations (`128`, `256`), create a design JSON outside Git and pass `--design ../custom-pilot.json` to preview, `check-pilot`, `--execute`, and `--check`:
+To run a different model subset (for example adding `sol` or `ultra`) or larger populations (`128`, `256`), create a design JSON outside Git and pass `--design ../custom-pilot.json` to preview, `check-pilot`, `--execute`, and `--check`:
 
 ```json
 {

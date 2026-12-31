@@ -83,4 +83,4 @@ Place the two owners’ sealed directories under a common directory containing o
 python3.12 -m swarmorg.research_report ../sealed --owner all --out ../combined.json
 ```
 
-The combined report covers 450 runs, 540 direct size pairs and 360 comparisons to N = 1. Ayush contributes 300 size pairs and 200 baseline comparisons. Rishit contributes 240 and 160, respectively. The report lists missing runs for partial inputs. Check [trace coverage](collection.md#reading-the-coverage-report) separately.
+The combined report covers 400 runs, 480 direct size pairs and 320 comparisons to N = 1. Ayush contributes 300 size pairs and 200 baseline comparisons. Rishit contributes 180 and 120, respectively. The report lists missing runs for partial inputs. Check [trace coverage](collection.md#reading-the-coverage-report) separately.

@@ -46,6 +46,14 @@ class PromptCacheTests(unittest.IsolatedAsyncioTestCase):
             for base in (GENERIC, "https://openrouter.ai.other.invalid/v1", "http://openrouter.ai/api/v1"):
                 self.assertEqual(resolve_api_key(api_base=base), "generic")
 
+    def test_openrouter_secret_alias_is_scoped_to_https_router(self):
+        with patch.dict(os.environ, {"OPENROUTER": "vault-fixture", "OPENAI_API_KEY": "generic"}, clear=True):
+            self.assertEqual(resolve_api_key(api_base=ROUTER), "vault-fixture")
+            for base in (GENERIC, "https://openrouter.ai.other.invalid/v1", "http://openrouter.ai/api/v1"):
+                self.assertEqual(resolve_api_key(api_base=base), "generic")
+            os.environ["OPENROUTER_API_KEY"] = "explicit"
+            self.assertEqual(resolve_api_key(api_base=ROUTER), "explicit")
+
     def client(self, base=GENERIC, **kwargs):
         c = ChatClient(api_base=base, model_id="test", api_key="fixture", **kwargs)
         self.addAsyncCleanup(c.close)

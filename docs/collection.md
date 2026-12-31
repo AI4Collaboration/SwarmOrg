@@ -27,7 +27,7 @@ Review `missing_cot_cells` for runs with reasoning enabled and zero readable rea
 
 ## Gateway settings
 
-Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). All nine models use OpenRouter Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
+Use `swarmorg.axonhub_agent` for the [assigned models](../config.json). For OpenRouter deployments, use Chat Completions with `reasoning.effort=high`. The adapter verifies response model IDs and records usage and attempt timings. AxonHub also supports native Claude Messages.
 
 OpenRouter [routing](https://openrouter.ai/docs/guides/routing/provider-selection) requires support for the requested parameters and excludes Amazon Bedrock for GPT. Check `reasoning.supported_efforts` in the [catalog](https://openrouter.ai/api/v1/models) before changing the lineup. The request records the selected effort. A provider that offers only an on/off switch cannot establish a `high` condition.
 
@@ -39,6 +39,7 @@ Set the gateway URL and one key source before authorized collection. Keep secret
 |---|---|---|
 | `OPENAI_BASE_URL` | Required | `https://openrouter.ai/api/v1` for OpenRouter |
 | `OPENROUTER_API_KEY` | Unset | Preferred credential on the OpenRouter endpoint |
+| `OPENROUTER` | Unset | Alternative credential for HTTPS requests to openrouter.ai only, when `OPENROUTER_API_KEY` is unset |
 | `OPENAI_API_KEY_FILE` | Unset | Alternative key file with mode `600` |
 | `OPENAI_API_KEY` | Unset | Fallback bearer token |
 | `SWARMORG_THINKING_LEVEL` | `high` | Required effort for every model |

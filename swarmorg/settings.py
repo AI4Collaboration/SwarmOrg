@@ -93,8 +93,9 @@ def load_config(path: str | Path | None = None, *, for_portfolio: bool = False) 
 def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
     """Use one credential for the supplied gateway, regardless of model family."""
     if key_file is None and prompt_cache.is_openrouter(api_base):
-        if key := os.getenv("OPENROUTER_API_KEY", "").strip():
-            return key
+        for name in ("OPENROUTER_API_KEY", "OPENROUTER"):
+            if key := os.getenv(name, "").strip():
+                return key
     if key_file is None and (filename := os.getenv("OPENAI_API_KEY_FILE")):
         key_file = Path(filename)
     if key_file:
@@ -107,7 +108,7 @@ def resolve_api_key(key_file: Path | None = None, *, api_base: str = "") -> str:
     if urlparse(api_base).hostname in _LOCAL_HOSTS:
         return "not-required"
     if prompt_cache.is_openrouter(api_base):
-        raise RuntimeError("Set OPENROUTER_API_KEY for OpenRouter or pass --key-file.")
+        raise RuntimeError("Set OPENROUTER_API_KEY or OPENROUTER for OpenRouter or pass --key-file.")
     raise RuntimeError("Set OPENAI_API_KEY, OPENAI_API_KEY_FILE or --key-file for the gateway.")
 
 

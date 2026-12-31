@@ -127,7 +127,7 @@ class PricingMathTests(unittest.TestCase):
         from swarmorg import axonhub_agent
 
         closed_providers = {"anthropic", "openai", "google"}
-        allowed_oss_providers = {"deepseek", "nvidia", "qwen"}
+        allowed_oss_providers = {"deepseek", "nvidia"}
 
         for cfg_rel in ("config.json", "swarmorg/config.json"):
             cfg = json.loads((Path(__file__).resolve().parents[1] / cfg_rel).read_text())
@@ -135,7 +135,7 @@ class PricingMathTests(unittest.TestCase):
             self.assertEqual({a: m["model_id"] for a, m in all_entries.items()}, axonhub_agent.DEFAULT_MODELS)
             for alias, entry in all_entries.items():
                 mid = entry["model_id"]
-                self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna", "glm-flash"})
+                self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna", "glm-flash", "qwen"})
                 self.assertNotIn(
                     mid,
                     {
@@ -158,7 +158,7 @@ class PricingMathTests(unittest.TestCase):
         self.assertEqual(oss_providers_present, allowed_oss_providers)
 
         for alias, mid in axonhub_agent.DEFAULT_MODELS.items():
-            self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna", "glm-flash"})
+            self.assertNotIn(alias, {"ds-v4-flash", "hydrogen", "haiku", "luna", "glm-flash", "qwen"})
             _, rate, _ = pricing.lookup_rate(alias)
             self.assertIsNotNone(rate, f"Missing rate for adapter model {alias}")
 
