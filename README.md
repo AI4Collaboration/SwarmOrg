@@ -1,8 +1,13 @@
 # SwarmOrg
 
+**Keep every trace from every attempt.** One problem per run, up to 20 turns per agent, reasoning effort = high.
+
+- [Rishit · independent search](#rishit-independent-search) — **228 new single-agent runs first**. Hold the additional 288 for separate approval.
+- [Ayush · main study](#ayush-assignment) — **250 runs** on the five assigned models. The N = 64 pilot stays separate.
+
 ## Ayush assignment
 
-**Collect 250 runs (5 models × 10 problems × 5 sizes). Keep all traces from every attempt.** Use [the commands below](#run-your-assignment) with `--owner ayush`.
+**Collect 250 runs (5 models × 10 problems × 5 sizes).** Use [the commands below](#run-your-assignment) with `--owner ayush`.
 
 - **Five models** — Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`), GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`) and GPT-6.1 Terra (`terra`).
 - **One swarm, one problem per run.** For each model, run all [10 problems](#selection-protocol) once at each N = **1, 4, 8, 16, 32**. That gives 40 swarm runs and 10 single-agent baselines (N = 1 only) per model.
@@ -59,9 +64,85 @@ python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sea
 
 **Ayush's upload** — Use `research-ayush-t20-headroom3-openrouter/` in the [SwarmOrg bucket](https://huggingface.co/buckets/ai4collaboration/swarmorg-rollout). Upload the contents of `$OUT/` under `raw/` and `$OUT-sealed/` under `sealed/`. Include both reports and the turn export alongside those folders. Share the folder link and verified count.
 
+## Rishit independent search
+
+**Start with Stage 1 only.** Use the [independent batches in config.json](config.json). Keep the 350 historical runs intact. Neither `--owner rishit` nor `--owner rishit-1214` selects these controls.
+
+| Stage | What it checks | Original gateway | OpenRouter | New solos |
+|---|---|---:|---:|---:|
+| **1 · Priority** | All 10 dynamic specialization cases with feedback first read after the team matched the solo score | 164 | 64 | **228** |
+| **2 · On hold** | Complete one 32-way comparison per problem, covering all seven historical deployments | 160 | 128 | **288** |
+
+Each slot is a fresh **N = 1** run with a private sandbox. A batch of K slots matches one historical K-member swarm. Use the same problem, verifier, model version, image, **reasoning effort = high**, up to **20 turns** and **7,200 seconds**. Keep the original solo score as the target. Never include that run in the independent pool. Seed 7281 controls scheduling only. Each slot starts a new provider session.
+
+Stage 1 matches the original concurrency in ten groups (1 × 4, 4 × 16 and 5 × 32). **Stop after 228.** Stage 2 needs separate approval. It reuses the 32 Neon projection-design solos from Stage 1 and adds nine groups of 32. Together they require **516 distinct solos**. Historical solo usage suggests roughly 152M tokens for Stage 1 and 126M more for Stage 2.
+
+<details>
+<summary>Exact batches by deployment</summary>
+
+| Model | Route | Stage 1 | Stage 2 additions |
+|---|---|---|---|
+| Gemini 4 Neon | original | Navier–Stokes ×16, covering ×16, projection design ×32 | — |
+| DeepSeek V4.1 Flash 1017 | original | Heilbronn ×16 and ×32 separately, star discrepancy ×32, unimodular energy ×4 | Unimodular energy ×32, erasure frame ×32 |
+| GLM 5.3 Flash | original | Komlós ×16 | Covering ×32 |
+| Nemotron 3 Ultra | original | — | Hardy–Littlewood ×32, dispersion ×32 |
+| GPT-6 Luna | OpenRouter | Heilbronn ×32 | Navier–Stokes ×32 |
+| DeepSeek V4.1 Flash 1214 | OpenRouter | Unimodular energy ×32 | Heilbronn ×32, Komlós ×32 |
+| Nemotron 3.5 Lightning | OpenRouter | — | Star discrepancy ×32 |
+
+GLM is included only to match historical cases. Flag unavailable deployments as missing. Do not substitute another version.
+
+</details>
+
+<details>
+<summary>Preview, collect, verify and upload the independent solos</summary>
+
+Update `main` with `git pull --ff-only`. Follow [setup](docs/research.md#setup) on the original host with its saved research image. Start in a fresh shell for each route. Keep the same output directory when resuming. Preview the full stage without inference.
+
+```sh
+. .venv/bin/activate
+STAGE=1
+OUT=../research-rishit-independent-s7281-t20
+export SWARMORG_THINKING_LEVEL=high SWARMORG_PROMPT_CACHE=openrouter
+python3.12 -m swarmorg.independent --stage "$STAGE"
+```
+
+Run the next two blocks once per route. Set **one** route per shell and supply its [credentials outside Git](docs/collection.md#environment-variables).
+
+- `ROUTE=original` — restore the `OPENAI_BASE_URL` and credentials used for `research-rishit-t20-headroom3-v2/`.
+- `ROUTE=openrouter` — set `export OPENAI_BASE_URL=https://openrouter.ai/api/v1` and supply `OPENROUTER_API_KEY` or `OPENROUTER`.
+
+Preflight checks local settings and host capacity. Confirm the original endpoint separately. Preflight sends no model requests. The launcher prepares all K private workspaces before starting the clock, staggering requests across 25 seconds. A 32-way batch requires 64 GiB in the sandbox pool (2 GiB per solo). Keep the original memory limits.
+
+```sh
+python3.12 -m swarmorg.independent --stage "$STAGE" --route "$ROUTE" --preflight
+```
+
+After approval, collect or resume the same route. The launcher runs one batch at a time, skips completed slots and preserves previous attempts. Use `--model ALIAS` to narrow a route if needed. On separate hosts, assign each batch once and merge the distinct raw batch folders before checking.
+
+```sh
+python3.12 -m swarmorg.independent --stage "$STAGE" --route "$ROUTE" \
+  --formal --populations 1 --out "$OUT/raw" --execute --allow-paid
+```
+
+After **both routes**, verify the whole stage. Use fresh coverage and export filenames on repeat checks.
+
+```sh
+python3.12 -m swarmorg.independent --stage "$STAGE" --check "$OUT/raw" --seal "$OUT/sealed/stage-$STAGE" &&
+  python3.12 -m swarmorg.cot_monitor "$OUT/sealed/stage-$STAGE" \
+    --out "$OUT/coverage-$STAGE.json" --export-turns "$OUT/turns-$STAGE.jsonl"
+```
+
+Stage 1 should have `ready=true`, 228 completed solos and 10 synchronized batches. Inspect `review` and `missing_usage`. Exclude split batches (`synchronized=false`) from matched wall-time estimates and flag missing token records for analysis. Keep all raw attempts, plans, sealed traces, provider-returned reasoning, tool calls and candidate versions. Upload the entire output directory under `research-rishit-independent-s7281-t20/` in the [SwarmOrg bucket](https://huggingface.co/buckets/ai4collaboration/swarmorg-rollout). Only after separate approval, repeat with `STAGE=2` for 288 additions in nine batches.
+
+</details>
+
+**Analysis.** Select the best verified candidate across the K private runs offline. Compare equal total token budgets and elapsed time separately. Include misses and report post-target gains at equal additional token budgets. Keep the selected cases separate from the ten-problem sample. A gap against independent search alone cannot establish a causal effect of specialization. [Selection and measurement](docs/research.md#independent-search-controls).
+
+
 ## Model assignments
 
-The [main plan](config.json) covers 400 runs across eight models. Ayush owns 250. Rishit owns 150 with Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`) and Nemotron 3 Ultra 550B A55B (`ultra`). Both owners use the same ten problems and five sizes. Rishit's main command uses `OWNER=rishit`.
+The [main plan](config.json) covers 400 runs across eight models. Ayush owns 250. Rishit owns 150 with Gemini 4 Neon (`neon`), DeepSeek V4.1 Flash 1017 (`ds-v4.1-flash`) and Nemotron 3 Ultra 550B A55B (`ultra`). Both owners use the same ten problems and five sizes. Rishit's 150 main runs are already collected.
 
 The [combined report](docs/research.md#combined-report) covers 480 swarm size comparisons and 320 comparisons with the single-agent baseline. [Compare full and matched budgets](docs/research.md#measuring-uplift).
 

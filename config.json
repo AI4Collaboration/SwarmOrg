@@ -34,6 +34,39 @@
       "image_id": "sha256:06dc13ae3095ebf2d98f83aeef1c885ea08d6453aecb3735dad4d733903b4a2d"
     }
   },
+  "independent_search": {
+    "historical_models": {
+      "gpt-6-luna": "openai/gpt-6-luna",
+      "glm-flash": "z-ai/glm-5.3-flash",
+      "lightning": "nvidia/nemotron-3.5-lightning"
+    },
+    "routes": {
+      "original": ["neon", "ds-v4.1-flash", "glm-flash", "ultra"],
+      "openrouter": ["gpt-6-luna", "ds-v4.1-flash-1214", "lightning"]
+    },
+    "panel_reuses": "T10-M01-N32",
+    "batches": {
+      "T01-M01-N16": {"stage": 1, "model": "neon", "task": "navier-stokes-enstrophy", "width": 16},
+      "T02-M02-N32": {"stage": 1, "model": "gpt-6-luna", "task": "heilbronn-square-20", "width": 32},
+      "T02-M03-N16": {"stage": 1, "model": "ds-v4.1-flash", "task": "heilbronn-square-20", "width": 16},
+      "T02-M03-N32": {"stage": 1, "model": "ds-v4.1-flash", "task": "heilbronn-square-20", "width": 32},
+      "T03-M03-N32": {"stage": 1, "model": "ds-v4.1-flash", "task": "star-discrepancy-100", "width": 32},
+      "T04-M05-N16": {"stage": 1, "model": "glm-flash", "task": "komlos-lower", "width": 16},
+      "T07-M01-N16": {"stage": 1, "model": "neon", "task": "covering-square-31", "width": 16},
+      "T08-M03-N04": {"stage": 1, "model": "ds-v4.1-flash", "task": "unimodular-energy-128", "width": 4},
+      "T08-M04-N32": {"stage": 1, "model": "ds-v4.1-flash-1214", "task": "unimodular-energy-128", "width": 32},
+      "T10-M01-N32": {"stage": 1, "model": "neon", "task": "projection-design-4-16", "width": 32},
+      "T01-M02-N32": {"stage": 2, "model": "gpt-6-luna", "task": "navier-stokes-enstrophy", "width": 32},
+      "T02-M04-N32": {"stage": 2, "model": "ds-v4.1-flash-1214", "task": "heilbronn-square-20", "width": 32},
+      "T03-M06-N32": {"stage": 2, "model": "lightning", "task": "star-discrepancy-100", "width": 32},
+      "T04-M04-N32": {"stage": 2, "model": "ds-v4.1-flash-1214", "task": "komlos-lower", "width": 32},
+      "T05-M07-N32": {"stage": 2, "model": "ultra", "task": "hardy-littlewood-squares", "width": 32},
+      "T06-M07-N32": {"stage": 2, "model": "ultra", "task": "dispersion-square-50", "width": 32},
+      "T07-M05-N32": {"stage": 2, "model": "glm-flash", "task": "covering-square-31", "width": 32},
+      "T08-M03-N32": {"stage": 2, "model": "ds-v4.1-flash", "task": "unimodular-energy-128", "width": 32},
+      "T09-M03-N32": {"stage": 2, "model": "ds-v4.1-flash", "task": "erasure-frame-4-12", "width": 32}
+    }
+  },
   "thinking_level": "high",
   "oss_only": true,
   "models": {

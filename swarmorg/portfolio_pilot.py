@@ -99,6 +99,11 @@ def _inputs(cfg, n):
 
 def _check_matrix(manifest):
     """Reconstruct the full product independently of launch order."""
+    if manifest.get("phase") == "independent":
+        from swarmorg.independent import build
+        if manifest != build(manifest["batch"])[0]:
+            raise ValueError("Independent batch differs from the registered plan")
+        return
     if manifest.get("schema") == research.SCHEMA:
         return research.check_matrix(manifest)
     portfolio.check_bundles(manifest["bundles"])
@@ -483,6 +488,11 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
         limits = StepLimits(manifest["models"], eff_inflight, rpm, model_limit,
                             client_limit=mod.client_limit(eff_inflight) if axonhub else None)
 
+        launch = environment._run
+        if manifest.get("phase") == "independent":
+            from swarmorg.independent import Batch
+            launch = Batch(manifest, pending, queue, mod, image)
+
         async def collect(cell):
             caps = dict(limits.settings(cell["model"]), parallel=queue.parallel, pool_mib=queue.pool,
                         reserved_mib=queue.cost[cell["id"]],
@@ -505,7 +515,7 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
             make_agent = mod.bind_chat(limits, cell) if axonhub else limits.bind(factory, cell)
             label = cell["id"] if attempt == 1 else f"{cell['id']} (attempt {attempt}/{max_attempts})"
             print(f"Starting {label}", flush=True)
-            await environment._run(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
+            await launch(make_agent, cfg, cell["population"], folder, sandbox_budget=queue.sandbox_budget)
             if _status(root, manifest, cell, images) == "complete":
                 print(f"Completed {cell['id']}", flush=True)
                 return
@@ -519,7 +529,8 @@ async def _collect(module, root, manifest, configs, *, max_inflight, rpm, model_
             return wait_s
 
         try:
-            await dispatch(queue, collect, limits.delay)
+            worker = launch.guard(collect) if manifest.get("phase") == "independent" else collect
+            await dispatch(queue, worker, limits.delay)
         finally:
             if callable(close_clients) and inspect.iscoroutinefunction(close_clients):
                 await close_clients()
