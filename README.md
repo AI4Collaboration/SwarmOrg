@@ -2,16 +2,20 @@
 
 **Keep every trace from every attempt.** One problem per run, up to 20 turns per agent, reasoning effort = high.
 
-- [Rishit · independent search](#rishit-independent-search) — **228 new single-agent runs first**. Hold the additional 288 for separate approval.
-- [Ayush · main study](#ayush-assignment) — **250 runs** on the five assigned models. The N = 64 pilot stays separate.
+| Owner | Current assignment | Where to stop |
+|---|---|---|
+| [Ayush](#ayush-assignment) | Complete the **250** single-problem runs, including 50 solo baselines | Verify and upload. No extra solos or N = 64 runs. |
+| [Rishit](#rishit-independent-search) | Collect **228** new independent solos for the historical cases | Stop after Stage 1. The additional 288 are on hold. |
 
 ## Ayush assignment
 
-**Collect 250 runs (5 models × 10 problems × 5 sizes).** Use [the commands below](#run-your-assignment) with `--owner ayush`.
+**Pull the latest main for a new collection. Use [the owner commands](#run-your-assignment) with `--owner ayush` only.** Check existing output before launching. The target is 250 total runs across the five models in [config.json](config.json). Resume only missing work.
 
 - **Five models** — Claude Opus 5.6 (`opus`), Claude Sonnet 5.6 (`sonnet`), GPT-6.3 Astra (`astra`), GPT-6.2 Sol (`sol`) and GPT-6.1 Terra (`terra`).
 - **One swarm, one problem per run.** For each model, run all [10 problems](#selection-protocol) once at each N = **1, 4, 8, 16, 32**. That gives 40 swarm runs and 10 single-agent baselines (N = 1 only) per model.
 - **Up to 20 turns per member**, **reasoning effort = high**, scheduling seed **7281**, 7,200 seconds per run. Keep messaging, shared files and Git enabled for every swarm.
+
+**Stop after verification and upload.** Keep the original 50 solo baselines as score targets. Rishit's 228 controls match specific historical teams. Once the 200 Ayush swarm traces are available, we will apply the [same role-change criterion](docs/research.md#independent-search-controls) and register any additional controls separately. Do not run `swarmorg.independent` for Ayush now.
 
 The 12 runs in [`pilot-n64-s7281/`](https://huggingface.co/buckets/ai4collaboration/swarmorg-rollout/tree/pilot-n64-s7281) belong to the completed three-project pilot (N = 64, 50 turns). **Leave that folder intact and exclude it from the 250.** If you already uploaded the single-problem runs elsewhere, share that link before starting another run.
 
@@ -29,7 +33,7 @@ export SWARMORG_PROMPT_CACHE=openrouter
 python3.12 -m swarmorg.research --owner "$OWNER"
 ```
 
-Confirm `phase=research`, `owner=ayush`, `turns=20`, `peak_members=32` and one problem in each run's `tasks` list.
+Confirm `phase=research`, `owner=ayush`, `turns=20`, `peak_members=32` and one problem in each run's `tasks` list. Each size has 50 runs. The full matrix allows up to 61,000 model responses.
 
 If you already started this assignment, keep the original checkout, image and settings. Point `OUT` at the original raw directory and run `python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT"`. If complete, skip to [verification](#verify-and-retain-traces). A partial batch returns status 1 and lists pending or incomplete runs. [Resuming](docs/collection.md#retries-and-resume) skips completed runs.
 
@@ -62,7 +66,7 @@ python3.12 -m swarmorg.research --owner "$OWNER" --check "$OUT" --seal "$OUT-sea
 
 **Ayush's completion check** — 250 sealed runs (200 swarms and 50 single-agent baselines). Confirm `ready=true`, `complete_runs=250` and `missing_runs=[]` in the progress report and `cohorts=250` in the coverage report.
 
-**Ayush's upload** — Use `research-ayush-t20-headroom3-openrouter/` in the [SwarmOrg bucket](https://huggingface.co/buckets/ai4collaboration/swarmorg-rollout). Upload the contents of `$OUT/` under `raw/` and `$OUT-sealed/` under `sealed/`. Include both reports and the turn export alongside those folders. Share the folder link and verified count.
+**Ayush's upload** — Use `research-ayush-t20-headroom3-openrouter/` in the [SwarmOrg bucket](https://huggingface.co/buckets/ai4collaboration/swarmorg-rollout). Upload the contents of `$OUT/` under `raw/` and `$OUT-sealed/` under `sealed/`. Include both reports and the turn export alongside those folders. Share the folder link and verified count. Keep this prefix separate from the independent controls.
 
 ## Rishit independent search
 

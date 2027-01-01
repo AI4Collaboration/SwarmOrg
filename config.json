@@ -35,6 +35,7 @@
     }
   },
   "independent_search": {
+    "owner": "rishit",
     "historical_models": {
       "gpt-6-luna": "openai/gpt-6-luna",
       "glm-flash": "z-ai/glm-5.3-flash",

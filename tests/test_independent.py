@@ -61,6 +61,18 @@ class ControlTests(unittest.TestCase):
                                   (2, "original"): 160, (2, "openrouter"): 128})
         self.assertEqual(len(slots), 516)
 
+    def test_ayush_stops_at_the_main_study(self):
+        formal = research.build("ayush")
+        cells = formal[0]["cells"]
+        self.assertEqual(len(cells), 250)
+        self.assertEqual(Counter(c["population"] for c in cells), {k: 50 for k in (1, 4, 8, 16, 32)})
+        self.assertEqual(formal[0]["max_member_responses"], 61000)
+        spec = settings.load_config()["independent_search"]
+        self.assertEqual(spec["owner"], "rishit")
+        self.assertTrue(set(formal[0]["models"]).isdisjoint(job["model"] for job in spec["batches"].values()))
+        with self.assertRaisesRegex(ValueError, "assigned to rishit"):
+            independent.build(next(iter(spec["batches"])), formal)
+
     def test_preview_and_selection_cannot_queue_the_main_study(self):
         with patch.object(independent, "_collect") as paid, patch.object(run, "SwarmOrgSandbox") as sandbox:
             self.assertEqual(independent.main(["--stage", "1"]), 0)

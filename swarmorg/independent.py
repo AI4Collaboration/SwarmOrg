@@ -15,9 +15,11 @@ from swarmorg.pilot_scheduler import TeamQueue
 
 def build(batch, templates=None):
     """Copy the original solo inputs. Slot IDs are replicate labels, never model seeds."""
-    base, originals = templates or research.build("rishit")
+    base, originals = templates or research.build(settings.load_config()["independent_search"]["owner"])
     cfg = next(iter(originals.values()))
     spec = cfg["independent_search"]
+    if base["owner"] != spec["owner"]:
+        raise ValueError(f"Independent controls are assigned to {spec['owner']} only")
     job = spec["batches"][batch]
     model, task, width = job["model"], job["task"], job["width"]
     route, = [name for name, aliases in spec["routes"].items() if model in aliases]
@@ -38,7 +40,7 @@ def build(batch, templates=None):
     def reference(n):
         return research._tag(model, sample["seed"], sample["bundle"], task, n, False)["id"]
 
-    return dict(base, owner="rishit-independent", phase="independent", batch=batch, stage=job["stage"],
+    return dict(base, owner=f"{spec['owner']}-independent", phase="independent", batch=batch, stage=job["stage"],
                 reference_swarm=reference(width), reference_solo=reference(1), route=route,
                 deployment=deployments[model], image_id=supplement["image_id"],
                 panel=job["stage"] == 2 or batch == spec["panel_reuses"], models=[model], tasks=[task],
@@ -180,15 +182,15 @@ def main(argv=None):
     if args.seal and not args.check:
         parser.error("--seal requires --check")
 
-    templates = research.build("rishit")
-    spec = next(iter(templates[1].values()))["independent_search"]
+    spec = settings.load_config()["independent_search"]
+    templates = research.build(spec["owner"])
     batches = [build(key, templates) for key, job in spec["batches"].items()
                if job["stage"] == args.stage and (args.model is None or args.model == job["model"])
                and (not args.route or job["model"] in spec["routes"][args.route])]
     if not batches:
         parser.error("No registered batches match the selection")
     total = sum(len(p["cells"]) for p, _ in batches)
-    print(f"Stage {args.stage} | {len(batches)} batches | {total} new solos", flush=True)
+    print(f"{spec['owner']} | Stage {args.stage} | {len(batches)} batches | {total} new solos", flush=True)
     for plan, _ in batches:
         print(plan["batch"], plan["route"], plan["models"][0], plan["deployment"], plan["tasks"][0],
               f'{plan["peak_members"]} × N=1', flush=True)
